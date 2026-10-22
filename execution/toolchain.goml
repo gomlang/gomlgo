@@ -204,8 +204,12 @@ fn list_go_package_patterns(
     toolchain: GoToolchain,
     directory: string,
     patterns: Vec[string],
+    directory_execution: bool,
 ) -> Result[GoListResult, string] {
     let command = process::Command::new(toolchain.binary).arg("list").arg("-deps").arg("-json");
+    if directory_execution {
+        let _ = command.arg("-mod=readonly").env("GOPROXY", "off").env("GOSUMDB", "off");
+    }
     if !config.tags.is_empty() {
         let _ = command.arg("-tags").arg(text::join(config.tags, ","));
     }
@@ -224,6 +228,12 @@ fn list_go_package_patterns(
     let decoded = parse_json_stream(encoded)?;
     let packages: Vec[GoListPackage] = Vec::with_capacity(decoded.len());
     for value in decoded {
+        if directory_execution && !optional_json_bool(value, "Standard") {
+            if !optional_json_strings(value, "CgoFiles")?.is_empty()
+                || !optional_json_strings(value, "SFiles")?.is_empty() {
+                return Result::Err("directory execution does not support cgo or assembly sources")
+            }
+        }
         packages.push(decode_list_package(value)?)
     }
     let root_path = listed_root_path(packages)?;
@@ -234,7 +244,7 @@ pub fn list_go_packages(config: ExecutionConfig, toolchain: GoToolchain, directo
     GoListResult,
     string,
 ] {
-    list_go_package_patterns(config, toolchain, directory, Vec::from_array(["."]))
+    list_go_package_patterns(config, toolchain, directory, Vec::from_array(["."]), false)
 }
 
 pub fn list_go_files(
@@ -243,5 +253,12 @@ pub fn list_go_files(
     directory: string,
     files: Vec[string],
 ) -> Result[GoListResult, string] {
-    list_go_package_patterns(config, toolchain, directory, files)
+    list_go_package_patterns(config, toolchain, directory, files, false)
+}
+
+pub fn list_go_directory(config: ExecutionConfig, toolchain: GoToolchain, directory: string) -> Result[
+    GoListResult,
+    string,
+] {
+    list_go_package_patterns(config, toolchain, directory, Vec::from_array(["."]), true)
 }

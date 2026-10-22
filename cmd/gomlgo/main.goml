@@ -17,6 +17,7 @@ use std::io;
 use std::num;
 use std::path;
 use std::process;
+use std::text;
 use std::crypto::hash;
 
 const CHECK_COMMAND: string = "check";
@@ -39,7 +40,7 @@ const BRIDGE_SOURCE_ENV: string = "GOMLGO_BRIDGE_SOURCE";
 
 const CACHE_ROOT_ENV: string = "GOMLGO_NATIVE_CACHE";
 
-const COMMAND_USAGE: string = "usage: gomlgo scan FILE | parse FILE | parse-expr EXPR | check FILE... | check-package DIRECTORY | run [--seed N] [--max-goroutines N] [--max-steps N] [--program-executable FILE] FILE [-- PROGRAM_ARGS...]";
+const COMMAND_USAGE: string = "usage: gomlgo scan FILE | parse FILE | parse-expr EXPR | check FILE... | check-package DIRECTORY | run [--seed N] [--max-goroutines N] [--max-steps N] [--program-executable FILE] [--tags TAGS] (FILE... | DIRECTORY) [-- PROGRAM_ARGS...]";
 
 #[go_ffi("gomlgo/nativebridge", "ReplaceProcess")]
 extern fn replace_process(
@@ -317,11 +318,7 @@ fn native_image(
     native::build_execution_image(plan)
 }
 
-fn execute_loaded(
-    result: execution::ExecutionLoadResult,
-    files: Vec[string],
-    vm_config: interpreter::VmConfig,
-) -> () {
+fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter::VmConfig) -> () {
     for value in result.diagnostics {
         write_stderr(f"{value.file}:{value.start}:{value.end}: {value.message}")
     }
@@ -329,6 +326,14 @@ fn execute_loaded(
         process::exit(1);
         return
     };
+    let sources: Vec[string] = Vec::new();
+    for package_value in program.packages {
+        if let Some(syntax) = package_value.syntax {
+            for file in syntax.files {
+                sources.push(file.name)
+            }
+        }
+    }
     let toolchain = program.toolchain;
     let lowered = bytecode::lower_unverified(program);
     for value in lowered.diagnostics {
@@ -344,7 +349,7 @@ fn execute_loaded(
             Err(_) => false,
         };
         if !catalog_installed {
-            let image = match native_image(program, files, toolchain) {
+            let image = match native_image(program, sources, toolchain) {
                 Ok(value) => value,
                 Err(message) => {
                     fail("native link failed: " + message);
@@ -385,6 +390,7 @@ fn execute_loaded(
 fn run_files(arguments: Vec[string]) -> () {
     let files: Vec[string] = Vec::new();
     let vm_config = interpreter::default_config();
+    let load_config = execution::default_config();
     let mut index = 2;
     while index < arguments.len() && arguments[index] != "--" {
         if arguments[index] == "--seed" {
@@ -433,6 +439,12 @@ fn run_files(arguments: Vec[string]) -> () {
                 },
             };
             index += 2;
+        } else if arguments[index] == "--tags" {
+            if index + 1 >= arguments.len() {
+                fail(COMMAND_USAGE)
+            }
+            load_config.tags = text::split(arguments[index + 1], ",");
+            index += 2;
         } else if arguments[index] == "--program-executable" {
             if index + 1 >= arguments.len() {
                 fail(COMMAND_USAGE)
@@ -444,11 +456,34 @@ fn run_files(arguments: Vec[string]) -> () {
             index += 1;
         }
     }
-    if files.len() != 1 {
+    if files.is_empty() {
         fail(COMMAND_USAGE)
     }
-    match execution::load_files(execution::default_config(), files) {
-        Ok(value) => execute_loaded(value, files, vm_config),
+    let mut directory_mode = false;
+    for file in files {
+        if fs::is_dir(file) {
+            directory_mode = true;
+        }
+    }
+    if directory_mode && files.len() != 1 {
+        fail("run accepts one directory or explicit Go files, not a mixture")
+    }
+    let loaded = if directory_mode {
+        let toolchain = match execution::discover_toolchain(load_config.go_binary) {
+            Ok(value) => value,
+            Err(message) => {
+                fail(message);
+                return
+            },
+        };
+        load_config.goos = toolchain.host_goos;
+        load_config.goarch = toolchain.host_goarch;
+        execution::load_directory(load_config, files[0])
+    } else {
+        execution::load_files(load_config, files)
+    };
+    match loaded {
+        Ok(value) => execute_loaded(value, vm_config),
         Err(message) => fail(message),
     }
 }

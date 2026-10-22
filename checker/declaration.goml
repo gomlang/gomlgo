@@ -5057,7 +5057,7 @@ fn initializer_order_node(state: CheckState, fact: InitializerFact) -> syntax::N
 fn sort_independent_initializers(
     facts: Vec[InitializerFact],
     visible: Vec[bool],
-    order_files: Vec[string],
+    order_files: Vec[isize],
     order_starts: Vec[isize],
     sorted: Vec[InitializerFact],
 ) -> () {
@@ -5122,20 +5122,20 @@ fn sort_initializers(state: CheckState) -> () {
     }
     let dependencies = initializer_dependency_indices(state, facts);
     let cycle_dependencies = initializer_cycle_dependencies(state, facts);
-    let order_files: Vec[string] = Vec::with_capacity(facts.len());
+    let order_files: Vec[isize] = Vec::with_capacity(facts.len());
     let order_starts: Vec[isize] = Vec::with_capacity(facts.len());
     for fact in facts {
         let node = initializer_order_node(state, fact);
         if node.value >= 0 && node.value < state.syntax.arena.nodes.len() {
             let value = syntax::node_at(state.syntax.arena, node.value);
             if value.file.value >= 0 && value.file.value < state.syntax.files.len() {
-                order_files.push(state.syntax.files[value.file.value].name)
+                order_files.push(value.file.value)
             } else {
-                order_files.push("")
+                order_files.push(-1)
             }
             order_starts.push(value.span.start)
         } else {
-            order_files.push("");
+            order_files.push(-1);
             order_starts.push(-1)
         }
     }

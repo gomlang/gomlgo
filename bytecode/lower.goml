@@ -1175,7 +1175,16 @@ fn lower_place(builder: FunctionBuilder, node: syntax::NodeId) -> Result[Option[
             emit(builder, node, InstructionKind::DereferencePlace { target, pointer })?;
             Result::Ok(Option::Some(target))
         },
-        syntax::SyntaxKind::SelectorExpr { expression, selector: _ } => {
+        syntax::SyntaxKind::SelectorExpr { expression, selector } => {
+            if execution::require_selection(builder.index, node).is_err() {
+                let object = use_object(builder, selector)?;
+                if object.value >= 0 && object.value < builder.object_globals.len() {
+                    if let Some(global) = builder.object_globals[object.value] {
+                        return Result::Ok(Option::Some(global_place(builder, node, global)?))
+                    }
+                }
+                return Result::Err("package selector is not an interpreted variable")
+            }
             let selection = execution::require_selection(builder.index, node)?;
             let expression_type = node_type(builder, expression)?;
             let underlying = go_types::underlying(builder.world, expression_type);
@@ -1413,7 +1422,25 @@ fn source_object(builder: FunctionBuilder, object: go_types::ObjectId) -> go_typ
 
 fn find_function_template(builder: FunctionBuilder, object: go_types::ObjectId) -> Option[isize] {
     let source = source_object(builder, object);
-    builder.function_template_indices[source.value]
+    if let Some(index) = builder.function_template_indices[source.value] {
+        return Option::Some(index)
+    }
+    if object.value < 0 || object.value >= builder.world.objects.len() {
+        return Option::None
+    }
+    let value = builder.world.objects[object.value];
+    if value.node.is_none() {
+        return Option::None
+    }
+    for index in 0..builder.function_templates.len() {
+        let origin = builder.world.objects[builder.function_templates[index].object.value];
+        if origin.owner.map(|owner| owner.value) == value.owner.map(|owner| owner.value)
+            && origin.node.map(|node| node.value) == value.node.map(|node| node.value)
+            && origin.name == value.name {
+            return Option::Some(index)
+        }
+    }
+    Option::None
 }
 
 fn concrete_signature(
@@ -1549,7 +1576,10 @@ fn function_for_node(builder: FunctionBuilder, node: syntax::NodeId, object: go_
         "function object has no interpreted template",
     )?;
     let source = builder.function_templates[template];
-    let arguments = instantiated_arguments(builder, node);
+    let arguments = instantiated_arguments(
+        builder,
+        canonical_instance_node(builder, node).unwrap_or(node),
+    );
     if source.type_parameters.is_empty() {
         instantiate_function(builder, object, Vec::new())
     } else if arguments.len() == source.type_parameters.len() {
@@ -2546,6 +2576,19 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
     string,
 ] {
     match node_kind(builder, node) {
+        syntax::SyntaxKind::UnaryExpr { op_pos: _, op: _, expression: _ } | syntax::SyntaxKind::BinaryExpr {
+            left: _,
+            op_pos: _,
+            op: _,
+            right: _,
+        } | syntax::SyntaxKind::ParenExpr { lparen: _, expression: _, rparen: _ } => {
+            if checker::type_fact_has_constant(node_fact(builder, node)?) {
+                return Result::Ok(Vec::from_array([emit_constant(builder, node)?]))
+            }
+        },
+        _ => {},
+    }
+    match node_kind(builder, node) {
         syntax::SyntaxKind::BasicLit { value_pos: _, value_end: _, token: _, value: _ } => {
             Result::Ok(Vec::from_array([emit_constant(builder, node)?]))
         },
@@ -2745,6 +2788,23 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
                             )
                         },
                         go_types::ObjectKind::Var => {
+                            if object.value < builder.object_globals.len() {
+                                if let Some(global) = builder.object_globals[object.value] {
+                                    let place = global_place(builder, node, global)?;
+                                    return Result::Ok(
+                                        Vec::from_array(
+                                            [
+                                                emit_load(
+                                                    builder,
+                                                    node,
+                                                    place,
+                                                    node_type(builder, node)?,
+                                                )?,
+                                            ],
+                                        ),
+                                    )
+                                }
+                            }
                             let target = new_register(builder, node_type(builder, node)?);
                             emit(
                                 builder,
@@ -5164,7 +5224,9 @@ fn lower_function(
 
 fn lower_package_initializer(
     program: execution::ExecutionProgram,
-    source: FunctionSource,
+    package_index: isize,
+    declaration: syntax::NodeId,
+    initializer_object: go_types::ObjectId,
     initializer: FunctionId,
     init_functions: Vec[FunctionId],
     object_functions: Vec[Option[FunctionId]],
@@ -5181,12 +5243,12 @@ fn lower_package_initializer(
     template_capture_objects: Vec[FunctionCaptures],
     function_capture_objects: Vec[FunctionCaptures],
 ) -> Result[BytecodeFunction, string] {
-    let package_value = program.packages[source.package_index];
+    let package_value = program.packages[package_index];
     let package_syntax = package_value.syntax.ok_or("interpreted package has no syntax")?;
-    if source.object.value < 0 || source.object.value >= program.world.objects.len() {
+    if initializer_object.value < 0 || initializer_object.value >= program.world.objects.len() {
         return Result::Err("initializer object is outside the world")
     }
-    let object = program.world.objects[source.object.value];
+    let object = program.world.objects[initializer_object.value];
     let blocks: Vec[OpenBlock] = Vec::new();
     blocks.push(
         OpenBlock {
@@ -5201,7 +5263,7 @@ fn lower_package_initializer(
         syntax: package_syntax,
         index: package_value.index,
         package_id: package_value.package_id,
-        object: source.object,
+        object: initializer_object,
         function: initializer,
         signature: object.type_id,
         object_functions,
@@ -5264,7 +5326,7 @@ fn lower_package_initializer(
     for function in init_functions {
         emit(
             builder,
-            source.declaration,
+            declaration,
             InstructionKind::Call {
                 results: Vec::new(),
                 target: CallTarget::Static(function),
@@ -5273,12 +5335,12 @@ fn lower_package_initializer(
             },
         )?
     }
-    terminate(builder, source.declaration, TerminatorKind::Return { values: Vec::new() })?;
+    terminate(builder, declaration, TerminatorKind::Return { values: Vec::new() })?;
     Result::Ok(
         BytecodeFunction {
             id: initializer,
             package_id: package_value.package_id,
-            object: source.object,
+            object: initializer_object,
             name: "$init",
             signature: object.type_id,
             register_types: builder.register_types,
@@ -5287,7 +5349,7 @@ fn lower_package_initializer(
             captures: builder.captures,
             parameters: builder.parameters,
             results: builder.results,
-            blocks: finalize_blocks(builder, source.declaration)?,
+            blocks: finalize_blocks(builder, declaration)?,
             entry: block_id(0),
         },
     )
@@ -5297,7 +5359,7 @@ fn package_bytecode(
     program: execution::ExecutionProgram,
     bytecode_functions: Vec[BytecodeFunction],
     globals: Vec[Global],
-    initializer: Option[FunctionId],
+    initializers: HashMap[isize, FunctionId],
 ) -> Vec[BytecodePackage] {
     let result: Vec[BytecodePackage] = Vec::new();
     for package_value in program.packages {
@@ -5320,11 +5382,7 @@ fn package_bytecode(
                     path: package_value.path,
                     functions,
                     globals: package_globals,
-                    initializer: if package_value.package_id.value == program.main_package.value {
-                        initializer
-                    } else {
-                        Option::None
-                    },
+                    initializer: initializers[package_value.package_id.value],
                 },
             )
         }
@@ -5568,75 +5626,78 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
         lowered,
         diagnostics,
     );
-    let initializer = if program.main_function.value >= 0
-        && program.main_function.value < object_functions.len() {
-        match object_functions[program.main_function.value] {
-            Some(_) => {
-                let mut main_source: Option[FunctionSource] = Option::None;
-                let init_functions: Vec[FunctionId] = Vec::new();
-                for source in pending {
-                    if source.object.value == program.main_function.value {
-                        main_source = Option::Some(source);
-                    } else if program.packages[source.package_index].package_id.value
-                        == program.main_package.value
-                        && source.object.value >= 0
-                        && source.object.value < program.world.objects.len()
-                        && program.world.objects[source.object.value].name == "init"
-                        && source.receiver.is_none() {
-                        init_functions.push(source.function)
-                    }
-                }
-                match main_source {
-                    Some(source) => {
-                        let function = function_id(next_function.get());
-                        next_function.set(next_function.get() + 1);
-                        match lower_package_initializer(
-                            program,
-                            source,
-                            function,
-                            init_functions,
-                            object_functions,
-                            object_globals,
-                            native_link.object_calls,
-                            native_link.calls,
-                            templates,
-                            template_indices,
-                            instances,
-                            instance_indices,
-                            pending,
-                            next_function,
-                            literal_functions,
-                            template_captures,
-                            instance_captures,
-                        ) {
-                            Ok(value) => {
-                                functions.push(value);
-                                Option::Some(function)
-                            },
-                            Err(message) => {
-                                diagnostics.push(
-                                    lower_diagnostic(
-                                        Option::Some(program.main_package),
-                                        Option::Some(program.main_function),
-                                        package_node(
-                                            program.packages[source.package_index],
-                                            source.declaration,
-                                        ),
-                                        "lowering package initializer: " + message,
-                                    ),
-                                );
-                                Option::None
-                            },
-                        }
-                    },
-                    None => Option::None,
-                }
-            },
-            None => Option::None,
+    let initializers: HashMap[isize, FunctionId] = HashMap::new();
+    for package_index in 0..program.packages.len() {
+        let package_value = program.packages[package_index];
+        if package_value.mode != execution::ExecutionMode::Interpreted {
+            continue
         }
-    } else {
-        Option::None
-    };
+        let Some(package_syntax) = package_value.syntax else {
+            continue
+        };
+        if package_syntax.files.is_empty() {
+            continue
+        }
+        let declaration = package_syntax.files[0].root;
+        let init_functions: Vec[FunctionId] = Vec::new();
+        for source in pending {
+            if source.package_index == package_index && source.object.value >= 0
+                && source.object.value < program.world.objects.len()
+                && program.world.objects[source.object.value].name == "init"
+                && source.receiver.is_none() {
+                init_functions.push(source.function)
+            }
+        }
+        let initializer_object = go_types::add_object(
+            program.world,
+            go_types::ObjectKind::Func,
+            "$init",
+            Option::Some(package_value.package_id),
+            Option::Some(package_syntax.files[0].id),
+            Option::Some(declaration),
+            0,
+            program.world.objects[program.main_function.value].type_id,
+        );
+        let function = function_id(next_function.get());
+        next_function.set(next_function.get() + 1);
+        while instance_captures.len() < next_function.get() {
+            instance_captures.push(FunctionCaptures { objects: Vec::new() })
+        }
+        match lower_package_initializer(
+            program,
+            package_index,
+            declaration,
+            initializer_object,
+            function,
+            init_functions,
+            object_functions,
+            object_globals,
+            native_link.object_calls,
+            native_link.calls,
+            templates,
+            template_indices,
+            instances,
+            instance_indices,
+            pending,
+            next_function,
+            literal_functions,
+            template_captures,
+            instance_captures,
+        ) {
+            Ok(value) => {
+                functions.push(value);
+                initializers[package_value.package_id.value] = function;
+            },
+            Err(message) => diagnostics.push(
+                lower_diagnostic(
+                    Option::Some(package_value.package_id),
+                    Option::Some(initializer_object),
+                    package_node(package_value, declaration),
+                    "lowering package initializer: " + message,
+                ),
+            ),
+        }
+    }
     lower_pending_functions(
         program,
         object_functions,
@@ -5684,9 +5745,10 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
     if !diagnostics.is_empty() {
         return LowerResult { program: Option::None, diagnostics }
     }
+    collections::sort_by(functions, |left, right| left.id.value - right.id.value);
     let bytecode = BytecodeProgram {
         world: program.world,
-        packages: package_bytecode(program, functions, globals, initializer),
+        packages: package_bytecode(program, functions, globals, initializers),
         functions,
         globals,
         object_functions,

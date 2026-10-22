@@ -209,6 +209,21 @@ func ChannelInvocationAppendReceive(invocationValue any, channelValue any) bool 
 	return true
 }
 
+func ChannelInvocationAppendSend(invocationValue any, channelValue any, sendValue any) bool {
+	invocation, ok := channelInvocationValue(invocationValue)
+	channel, valid := reflectedValue(channelValue)
+	value, valueOK := reflectedValue(sendValue)
+	if !ok || !valid || !valueOK || channel.Kind() != reflect.Chan || channel.Type().ChanDir() == reflect.RecvDir {
+		return false
+	}
+	converted, err := convertedValue(value, channel.Type().Elem(), 0)
+	if err != nil {
+		return false
+	}
+	invocation.cases = append(invocation.cases, reflect.SelectCase{Dir: reflect.SelectSend, Chan: channel, Send: converted})
+	return true
+}
+
 func ChannelInvocationAppendDefault(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
 	if !ok {
@@ -228,19 +243,27 @@ func ChannelInvocationStart(queueValue any, invocationValue any) bool {
 		return false
 	}
 	go func() {
+		invocation.result.Index = -1
+		completed := false
+		defer func() {
+			if !completed {
+				invocation.result.Panicked = true
+				invocation.result.PanicValue = recover()
+			}
+			close(invocation.done)
+			_ = queue.Submit(AsyncCompletion{Target: invocation})
+		}()
 		cases := append([]reflect.SelectCase{}, invocation.cases...)
 		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(invocation.cancel)})
+		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(queue.closed)})
 		chosen, value, open := reflect.Select(cases)
-		if chosen == len(invocation.cases) {
-			invocation.result.Index = -1
-		} else {
+		if chosen < len(invocation.cases) {
 			invocation.result.Index = chosen
 			invocation.result.Value = value
 			invocation.result.Ready = true
 			invocation.result.Open = open
 		}
-		_ = queue.Submit(AsyncCompletion{Target: invocation})
-		close(invocation.done)
+		completed = true
 	}()
 	return true
 }
@@ -297,6 +320,19 @@ func ChannelInvocationValue(invocationValue any) any {
 func ChannelInvocationOpen(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
 	return ok && invocation.result.Open
+}
+
+func ChannelInvocationPanicked(invocationValue any) bool {
+	invocation, ok := channelInvocationValue(invocationValue)
+	return ok && invocation.result.Panicked
+}
+
+func ChannelInvocationPanic(invocationValue any) any {
+	invocation, ok := channelInvocationValue(invocationValue)
+	if !ok {
+		return reflect.Value{}
+	}
+	return ValueOf(invocation.result.PanicValue)
 }
 
 func NewCallbackToken(target any, dispatch CallbackDispatch) (*CallbackToken, error) {

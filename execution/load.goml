@@ -3,6 +3,7 @@ package execution;
 use gomlgo::checker;
 use gomlgo::types as go_types;
 use std::fs;
+use std::collections;
 use std::path;
 use std::text;
 
@@ -41,8 +42,37 @@ fn visit_package(
 }
 
 fn package_order(value: GoListResult) -> Result[Vec[string], string] {
+    let reachable: Vec[string] = Vec::new();
+    visit_package(value.packages, HashMap::new(), reachable, value.root_path)?;
+    collections::sort(reachable);
     let result: Vec[string] = Vec::new();
-    visit_package(value.packages, HashMap::new(), result, value.root_path)?;
+    let initialized: HashMap[string, bool] = HashMap::new();
+    while result.len() < reachable.len() {
+        let mut selected = false;
+        for package_path in reachable {
+            if initialized[package_path].is_some() {
+                continue
+            }
+            let package_value = listed_package(value.packages, package_path).ok_or(
+                "missing package " + package_path,
+            )?;
+            let mut ready = true;
+            for dependency in package_value.imports {
+                if dependency != "C" && initialized[dependency].is_none() {
+                    ready = false;
+                }
+            }
+            if ready {
+                initialized[package_path] = true;
+                result.push(package_path);
+                selected = true;
+                break
+            }
+        }
+        if !selected {
+            return Result::Err("package dependency cycle")
+        }
+    }
     Result::Ok(result)
 }
 
@@ -298,24 +328,80 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
     ExecutionLoadResult,
     string,
 ] {
-    if files.len() != 1 {
-        return Result::Err("single-file execution requires exactly one Go source file")
+    if files.is_empty() {
+        return Result::Err("execution requires at least one Go source file")
     }
     let first = fs::canonicalize(files[0]).map_err(|error| error.to_string())?;
     let directory = path::parent(first).ok_or("Go source file has no parent directory")?;
-    let names = Vec::from_array([path::file_name(first).ok_or("Go source file has no file name")?]);
+    let names: Vec[string] = Vec::with_capacity(files.len());
+    let seen: HashMap[string, bool] = HashMap::new();
+    for file in files {
+        let canonical = fs::canonicalize(file).map_err(|error| error.to_string())?;
+        if path::parent(canonical) != Option::Some(directory) {
+            return Result::Err("Go source files must be in the same directory")
+        }
+        let name = path::file_name(canonical).ok_or("Go source file has no file name")?;
+        if !name.ends_with(".go") {
+            return Result::Err("execution requires .go source files: " + file)
+        }
+        if seen[canonical].is_some() {
+            return Result::Err("duplicate Go source file: " + file)
+        }
+        seen[canonical] = true;
+        names.push(name)
+    }
     let toolchain = discover_toolchain(config.go_binary)?;
     let listed = list_go_files(config, toolchain, directory, names)?;
+    load_standard_imports(config, listed, "explicit-file")
+}
+
+fn load_standard_imports(config: ExecutionConfig, listed: GoListResult, mode: string) -> Result[
+    ExecutionLoadResult,
+    string,
+] {
     let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
     for package_value in listed.packages {
         if package_value.import_path != listed.root_path && !package_value.standard {
             diagnostics.push(
                 linker_diagnostic(
                     listed.root_path,
-                    "single-file execution does not support non-standard import "
+                    mode + " execution does not support non-standard import "
                         + package_value.import_path,
                 ),
             )
+        }
+    }
+    if !diagnostics.is_empty() {
+        return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
+    }
+    load_checked_packages(config, listed)
+}
+
+pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
+    ExecutionLoadResult,
+    string,
+] {
+    let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
+    if !fs::is_dir(directory) {
+        return Result::Err("directory execution requires a directory")
+    }
+    let toolchain = discover_toolchain(config.go_binary)?;
+    let listed = list_go_directory(config, toolchain, directory)?;
+    let root = listed_package(listed.packages, listed.root_path).ok_or(
+        "entry package was not listed",
+    )?;
+    let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
+    for package_value in listed.packages {
+        if package_value.import_path != listed.root_path && !package_value.standard
+            && (!package_value.module_main || root.module_path == ""
+                || package_value.module_path != root.module_path) {
+            diagnostics.push(
+                linker_diagnostic(
+                    listed.root_path,
+                    "directory execution only supports imports from the entry module and standard library: "
+                        + package_value.import_path,
+                ),
+            );
         }
     }
     if !diagnostics.is_empty() {

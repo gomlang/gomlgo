@@ -119,6 +119,19 @@ extern fn new_native_channel_invocation_value() -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "ChannelInvocationAppendReceive")]
 extern fn append_native_channel_receive_value(invocation: HostValueRef, channel: HostValueRef) -> bool;
 
+#[go_ffi("gomlgo/nativebridge", "ChannelInvocationAppendSend")]
+extern fn append_native_channel_send_value(
+    invocation: HostValueRef,
+    channel: HostValueRef,
+    value: HostValueRef,
+) -> bool;
+
+#[go_ffi("gomlgo/nativebridge", "ChannelInvocationPanicked")]
+extern fn native_channel_invocation_panicked_value(invocation: HostValueRef) -> bool;
+
+#[go_ffi("gomlgo/nativebridge", "ChannelInvocationPanic")]
+extern fn native_channel_invocation_panic_value(invocation: HostValueRef) -> HostValueRef;
+
 #[go_ffi("gomlgo/nativebridge", "ChannelInvocationAppendDefault")]
 extern fn append_native_channel_default_value(invocation: HostValueRef) -> bool;
 

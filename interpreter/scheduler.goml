@@ -33,7 +33,13 @@ struct ScheduledNativeCall {
     deferred: bool,
 }
 
+struct NativeChannelCase {
+    channel: dyn HostValueMarker,
+    send: Option[dyn HostValueMarker],
+}
+
 enum ScheduledNativeChannelTarget {
+    Send,
     Receive {
         value: bytecode::RegisterId,
         ok: Option[bytecode::RegisterId],
@@ -514,9 +520,13 @@ fn find_waiting_operation(scheduler: Scheduler, current: isize, channel: isize, 
                 match goroutine.native_channel.get() {
                     Some(pending) => {
                         cancel_scheduled_native_channel(scheduler, index, pending)?;
-                        return Result::Ok(
-                            Option::Some(WaitingOperation { goroutine: index, case_index }),
-                        )
+                        if native_channel_invocation_index_value(pending.invocation.value) == -1
+                            && !native_channel_invocation_panicked_value(pending.invocation.value) {
+                            goroutine.state.set(1);
+                            return Result::Ok(
+                                Option::Some(WaitingOperation { goroutine: index, case_index }),
+                            )
+                        }
                     },
                     None => return Result::Ok(
                         Option::Some(WaitingOperation { goroutine: index, case_index }),
@@ -708,6 +718,22 @@ fn wake_channel(scheduler: Scheduler, channel: isize) -> Result[(), string] {
     Result::Ok(())
 }
 
+fn has_waiting_channel_operation(
+    scheduler: Scheduler,
+    current: isize,
+    channel: isize,
+    receive: bool,
+) -> Result[bool, string] {
+    for index in 0..scheduler.goroutines.len() {
+        let goroutine = scheduler.goroutines[index];
+        if index != current && scheduled_channel_waiter(goroutine)
+            && instruction_channel_matches(scheduler, goroutine, channel, receive, false)? >= -1 {
+            return Result::Ok(true)
+        }
+    }
+    Result::Ok(false)
+}
+
 fn select_case_ready(
     scheduler: Scheduler,
     current: isize,
@@ -723,7 +749,7 @@ fn select_case_ready(
                 let channel = checked_channel(scheduler.state, channel_id)?;
                 Result::Ok(
                     channel.closed.get() || channel_can_buffer_send(channel)
-                        || find_waiting_operation(scheduler, current, channel_id, true)?.is_some(),
+                        || has_waiting_channel_operation(scheduler, current, channel_id, true)?,
                 )
             }
         },
@@ -735,7 +761,7 @@ fn select_case_ready(
                 let channel = checked_channel(scheduler.state, channel_id)?;
                 Result::Ok(
                     channel.closed.get() || channel_has_value(channel)
-                        || find_waiting_operation(scheduler, current, channel_id, false)?.is_some(),
+                        || has_waiting_channel_operation(scheduler, current, channel_id, false)?,
                 )
             }
         },
@@ -1059,14 +1085,22 @@ fn start_native_channel(
     scheduler: Scheduler,
     goroutine_index: isize,
     owner: ScheduledFrame,
-    channels: Vec[dyn HostValueMarker],
+    channels: Vec[NativeChannelCase],
     default_case: bool,
     target: ScheduledNativeChannelTarget,
 ) -> Result[(), string] {
     let invocation = new_native_channel_invocation();
     for channel in channels {
-        if !append_native_channel_receive_value(invocation.value, channel) {
-            return Result::Err("native receive target is not a receive-capable channel")
+        let appended = match channel.send {
+            Some(value) => append_native_channel_send_value(
+                invocation.value,
+                channel.channel,
+                value,
+            ),
+            None => append_native_channel_receive_value(invocation.value, channel.channel),
+        };
+        if !appended {
+            return Result::Err("native channel case could not be appended")
         }
     }
     if default_case && !append_native_channel_default_value(invocation.value) {
@@ -1095,7 +1129,27 @@ fn complete_native_channel(
     let chosen = native_channel_invocation_index_value(pending.invocation.value);
     let host = native_channel_invocation_result_value(pending.invocation.value);
     let open = native_channel_invocation_open_value(pending.invocation.value);
+    if native_channel_invocation_panicked_value(pending.invocation.value) {
+        let type_id = native_panic_type(scheduler.state.program.world)?;
+        pending.owner.finishing.set(true);
+        pending.owner.panic.set(
+            Option::Some(
+                panic_state(
+                    PanicPayload {
+                        value: Value::Host {
+                            type_id,
+                            value: native_channel_invocation_panic_value(pending.invocation.value),
+                        },
+                        type_id,
+                        nil_interface: false,
+                    },
+                ),
+            ),
+        );
+        return Result::Ok(())
+    }
     match pending.target {
+        ScheduledNativeChannelTarget::Send => advance_scheduled(pending.owner),
         ScheduledNativeChannelTarget::Receive { value, ok, element_type } => {
             set_register(
                 pending.owner.frame,
@@ -1137,8 +1191,10 @@ fn complete_native_channel(
                         )?
                     }
                 },
-                bytecode::SelectOperation::Default => {},
-                _ => return Result::Err("native select chose a non-receive case"),
+                bytecode::SelectOperation::Default | bytecode::SelectOperation::Send {
+                    channel: _,
+                    value: _,
+                } => {},
             }
             select_case_enter(scheduler, goroutine, pending.owner, target, cases, case_index)?
         },
@@ -1425,7 +1481,7 @@ fn execute_scheduled_select(
     if !count_scheduled_step(scheduler, scheduled, instruction.location) {
         return Result::Err("instruction limit exceeded")
     }
-    let native_channels: Vec[dyn HostValueMarker] = Vec::new();
+    let native_channels: Vec[NativeChannelCase] = Vec::new();
     let native_indices: Vec[isize] = Vec::new();
     let mut default_index = -1;
     for index in 0..cases.len() {
@@ -1435,19 +1491,33 @@ fn execute_scheduled_select(
                 channel,
             )? {
                 Value::Host { type_id: _, value } => {
-                    native_channels.push(value);
+                    native_channels.push(NativeChannelCase { channel: value, send: Option::None });
                     native_indices.push(index)
                 },
                 Value::Local(LocalValue::Channel(_)) => {},
                 _ => return Result::Err("select receive source is not a channel"),
             },
-            bytecode::SelectOperation::Send { channel, value: _ } => match register(
+            bytecode::SelectOperation::Send { channel, value: send } => match register(
                 scheduled.frame,
                 channel,
             )? {
                 Value::Local(LocalValue::Channel(_)) => {},
-                Value::Host { type_id: _, value: _ } => {
-                    return Result::Err("native channel sends in mixed selects are not supported")
+                Value::Host { type_id, value } => {
+                    let element = channel_element_type(scheduler.state.program.world, type_id)?;
+                    native_channels.push(
+                        NativeChannelCase {
+                            channel: value,
+                            send: Option::Some(
+                                native_argument(
+                                    scheduler.state,
+                                    register(scheduled.frame, send)?,
+                                    element,
+                                    runtime_native_type_key(scheduler.state, element)?,
+                                )?,
+                            ),
+                        },
+                    );
+                    native_indices.push(index)
                 },
                 _ => return Result::Err("select send target is not a channel"),
             },
@@ -1459,10 +1529,10 @@ fn execute_scheduled_select(
     let ready: Vec[isize] = Vec::new();
     for index in 0..cases.len() {
         match cases[index].operation {
-            bytecode::SelectOperation::Receive { channel, value: _, ok: _ } => match register(
-                scheduled.frame,
+            bytecode::SelectOperation::Receive { channel, value: _, ok: _ } | bytecode::SelectOperation::Send {
                 channel,
-            )? {
+                value: _,
+            } => match register(scheduled.frame, channel)? {
                 Value::Host { type_id: _, value: _ } => {},
                 _ => if select_case_ready(
                     scheduler,
@@ -1474,9 +1544,6 @@ fn execute_scheduled_select(
                 },
             },
             bytecode::SelectOperation::Default => {},
-            operation => if select_case_ready(scheduler, goroutine_index, scheduled, operation)? {
-                ready.push(index)
-            },
         }
     }
     if ready.is_empty() && !native_channels.is_empty() {
@@ -1524,7 +1591,6 @@ fn execute_scheduled_select(
                     Result::Ok(Option::None)
                 },
                 SendAttempt::Blocked => {
-                    block_scheduled(scheduler.goroutines[goroutine_index], scheduled);
                     Result::Ok(Option::None)
                 },
                 SendAttempt::Panicked(payload) => panic_scheduled(
@@ -1558,7 +1624,6 @@ fn execute_scheduled_select(
                     Result::Ok(Option::None)
                 },
                 ReceiveAttempt::Blocked => {
-                    block_scheduled(scheduler.goroutines[goroutine_index], scheduled);
                     Result::Ok(Option::None)
                 },
             }
@@ -1737,6 +1802,32 @@ fn execute_scheduled_instruction(
             if !count_scheduled_step(scheduler, scheduled, instruction.location) {
                 return Result::Err("instruction limit exceeded")
             }
+            if let Value::Host { type_id, value: host } = register(scheduled.frame, channel)? {
+                let element = channel_element_type(scheduler.state.program.world, type_id)?;
+                start_native_channel(
+                    scheduler,
+                    goroutine_index,
+                    scheduled,
+                    Vec::from_array(
+                        [
+                            NativeChannelCase {
+                                channel: host,
+                                send: Option::Some(
+                                    native_argument(
+                                        scheduler.state,
+                                        register(scheduled.frame, value)?,
+                                        element,
+                                        runtime_native_type_key(scheduler.state, element)?,
+                                    )?,
+                                ),
+                            },
+                        ],
+                    ),
+                    false,
+                    ScheduledNativeChannelTarget::Send,
+                )?;
+                return Result::Ok(Option::None)
+            }
             let channel_id = scheduled_channel_id(scheduled.frame, channel)?;
             match attempt_send(
                 scheduler,
@@ -1770,7 +1861,7 @@ fn execute_scheduled_instruction(
                         scheduler,
                         goroutine_index,
                         scheduled,
-                        Vec::from_array([host]),
+                        Vec::from_array([NativeChannelCase { channel: host, send: Option::None }]),
                         false,
                         ScheduledNativeChannelTarget::Receive {
                             value,
@@ -1894,6 +1985,9 @@ fn execute_scheduled_step(scheduler: Scheduler, goroutine_index: isize) -> Resul
         None => {},
     }
     let scheduled = scheduled_top(goroutine)?;
+    if scheduled.finishing.get() {
+        return resume_scheduled_finish(scheduler, goroutine_index)
+    }
     let current = scheduled_instruction(scheduled);
     if current.message != "" {
         Result::Err(current.message)
@@ -1946,7 +2040,24 @@ fn has_blocked_goroutine(scheduler: Scheduler) -> bool {
 }
 
 fn execute_scheduled_program(state: VmState) -> Result[InvocationOutcome, string] {
-    let scheduler = new_scheduler(state);
+    execute_scheduler(new_scheduler(state))
+}
+
+fn execute_scheduler(scheduler: Scheduler) -> Result[InvocationOutcome, string] {
+    let outcome = run_scheduler(scheduler);
+    close_native_callbacks(scheduler.state);
+    close_native_completions(scheduler.native_completions);
+    for goroutine in scheduler.goroutines {
+        if let Some(pending) = goroutine.native_channel.get() {
+            let _ = cancel_native_channel_invocation_value(pending.invocation.value);
+            let _ = wait_native_channel_invocation_value(pending.invocation.value);
+        }
+    }
+    outcome
+}
+
+fn run_scheduler(scheduler: Scheduler) -> Result[InvocationOutcome, string] {
+    let state = scheduler.state;
     start_scheduler(scheduler)?;
     loop {
         let _ = poll_native_callbacks(scheduler)?;
