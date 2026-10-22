@@ -765,3 +765,306 @@ fn passes_host_backed_interfaces_directly_to_native_calls() -> () {
     testing::assert_eq(native_value_string(converted), "host");
     testing::assert(state.native_callbacks.is_empty())
 }
+
+#[test]
+fn preserves_runtime_float_conversion_bits() -> () {
+    testing::assert_eq(
+        float64_bits(widen_float32(float32_from_bits(0x3dcccccd.to_u32()))),
+        0x3fb99999a0000000.to_u64(),
+    );
+    testing::assert_eq(
+        float64_bits(widen_float32(float32_from_bits(1.to_u32()))),
+        0x36a0000000000000.to_u64(),
+    );
+    testing::assert_eq(
+        float64_bits(widen_float32(float32_from_bits(0x80000000.to_u32()))),
+        (1.to_u64() << 63),
+    );
+    testing::assert_eq(
+        float32_bits(narrow_float64(float64_from_bits((1.to_u64() << 63)))),
+        0x80000000.to_u32(),
+    );
+    testing::assert_eq(float32_bits(narrow_float64(1.0e100)), 0x7f800000.to_u32());
+    testing::assert_eq(float32_bits(narrow_float64(-1.0e100)), 0xff800000.to_u32());
+    testing::assert_eq(float32_bits(narrow_float64(1.0000000596046448)), 0x3f800000.to_u32());
+    testing::assert_eq(float32_bits(narrow_float64(1.000000059604645)), 0x3f800001.to_u32());
+    let nan = narrow_float64(float64_from_bits(0x7ff8000000000000.to_u64()));
+    testing::assert(nan != nan);
+    let wide_nan = widen_float32(nan);
+    testing::assert(wide_nan != wide_nan);
+    match complex_result(1.0e100, -1.0e100, 64) {
+        Value::Local(LocalValue::Complex { real, imaginary, width }) => {
+            testing::assert_eq(real, 0x7f800000.to_u64());
+            testing::assert_eq(imaginary, 0xff800000.to_u64());
+            testing::assert_eq(width, 64)
+        },
+        _ => testing::fail("complex result did not retain its representation"),
+    }
+}
+
+#[test]
+fn matches_go126_for_runtime_float_conversions() -> () {
+    assert_matches_go("float_conversion")
+}
+
+fn converted_integer_float_bits(bits: u64, width: isize, signed: bool, result_width: isize) -> u64 {
+    let world = go_types::new_world();
+    let source_name = if signed {
+        "int"
+    } else {
+        "uint"
+    }
+        + width.to_string();
+    let source = testing::expect_some(go_types::basic_type(world, source_name), "integer type");
+    let target = testing::expect_some(
+        go_types::basic_type(world, "float" + result_width.to_string()),
+        "float type",
+    );
+    let value = testing::expect_ok(
+        convert_value(world, integer_value(bits, width, signed), source, target),
+        "integer conversion",
+    );
+    match value {
+        Value::Local(LocalValue::Float { bits, width }) => {
+            testing::assert_eq(width, result_width);
+            bits
+        },
+        _ => {
+            testing::fail("integer conversion did not produce a floating-point value");
+            0.to_u64()
+        },
+    }
+}
+
+#[test]
+fn rounds_integers_directly_to_float32_at_even_and_odd_midpoints() -> () {
+    let unsigned = (1.to_u64() << 63) + (1.to_u64() << 39);
+    let signed = (1.to_u64() << 62) + (1.to_u64() << 38);
+    let odd = unsigned + (1.to_u64() << 40);
+    for (bits, signed, expected) in Vec::from_array(
+        [
+            (unsigned - 1, false, 0x5f000000),
+            (unsigned, false, 0x5f000000),
+            (unsigned + 1, false, 0x5f000001),
+            (odd - 1, false, 0x5f000001),
+            (odd, false, 0x5f000002),
+            (odd + 1, false, 0x5f000002),
+            (signed - 1, true, 0x5e800000),
+            (signed, true, 0x5e800000),
+            (signed + 1, true, 0x5e800001),
+            (0.to_u64() - signed + 1, true, 0xde800000),
+            (0.to_u64() - signed, true, 0xde800000),
+            (0.to_u64() - signed - 1, true, 0xde800001),
+            ((1.to_u64() << 63) - 1, true, 0x5f000000),
+            (1.to_u64() << 63, true, 0xdf000000),
+            (0.to_u64() - 1, false, 0x5f800000),
+        ],
+    ) {
+        testing::assert_eq(converted_integer_float_bits(bits, 64, signed, 32), expected.to_u64());
+    }
+}
+
+#[test]
+fn integer_float_conversion_preserves_width_sign_and_float64_rounding() -> () {
+    let midpoint = (1.to_u64() << 63) + 1024;
+    for (bits, expected) in Vec::from_array(
+        [
+            (midpoint - 1, 0x43e0000000000000.to_u64()),
+            (midpoint, 0x43e0000000000000.to_u64()),
+            (midpoint + 1, 0x43e0000000000001.to_u64()),
+            ((1.to_u64() << 63) + (1.to_u64() << 39) + 1, 0x43e0000010000000.to_u64()),
+            (0.to_u64() - 1, 0x43f0000000000000.to_u64()),
+        ],
+    ) {
+        testing::assert_eq(converted_integer_float_bits(bits, 64, false, 64), expected);
+    }
+    for width in Vec::from_array([8, 16, 32, 64]) {
+        testing::assert_eq(
+            converted_integer_float_bits(integer_mask(width), width, true, 32),
+            0xbf800000.to_u64(),
+        );
+        testing::assert_eq(
+            converted_integer_float_bits(integer_mask(width), width, true, 64),
+            (1.to_u64() << 63) | 0x3ff0000000000000.to_u64(),
+        );
+        testing::assert_eq(converted_integer_float_bits(0.to_u64(), width, false, 32), 0.to_u64());
+    }
+}
+
+#[test]
+fn matches_go126_for_integer_float_conversions() -> () {
+    assert_matches_go("integer_float_conversion")
+}
+
+#[test]
+fn verifies_local_import_initializers_and_cross_package_values() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "testdata/execute/localimports",
+    );
+    let loaded = testing::expect_ok(
+        execution::load_directory(execution::default_config(), directory),
+        "local imports failed",
+    );
+    testing::assert(loaded.diagnostics.is_empty());
+    let lowered = bytecode::lower(testing::expect_some(loaded.program, "missing program"));
+    if !lowered.diagnostics.is_empty() {
+        testing::fail(lowered.diagnostics[0].message);
+    }
+    let program = testing::expect_some(lowered.program, "missing bytecode");
+    testing::assert_eq(program.packages.len(), 6);
+    for call in program.native_calls {
+        testing::assert(!call.import_path.starts_with("example.com/localimports"));
+    }
+    for package_value in program.packages {
+        testing::assert(package_value.initializer.is_some());
+    }
+}
+
+#[test]
+fn native_select_commit_wins_over_local_waiter_claim() -> () {
+    let program = load_bytecode("mixed_select_probe");
+    testing::assert(
+        native::install_catalog(
+            testing::expect_ok(bytecode::native_manifest(program), "manifest failed"),
+        ),
+    );
+    let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
+    let scheduler = new_scheduler(state);
+    testing::expect_ok(start_scheduler(scheduler), "scheduler failed");
+    let mut blocked = false;
+    for _ in 0..1000 {
+        testing::expect_ok(poll_scheduled_native(scheduler), "native poll failed");
+        let index = next_runnable(scheduler);
+        if index >= 0 {
+            testing::expect_ok(execute_scheduled_step(scheduler, index), "step failed");
+        }
+        if scheduler.goroutines[0].native_channel.get().is_some() {
+            blocked = true;
+            break
+        }
+        if index < 0 {
+            testing::assert(await_native_completion(scheduler.native_completions));
+        }
+    }
+    testing::assert(blocked);
+    let goroutine = scheduler.goroutines[0];
+    let pending = testing::expect_some(goroutine.native_channel.get(), "missing native waiter");
+    testing::assert(
+        testing::expect_ok(has_waiting_channel_operation(scheduler, -1, 0, true), "probe failed"),
+    );
+    testing::assert(goroutine.native_channel.get().is_some());
+    testing::assert(!native_channel_invocation_ready_value(pending.invocation.value));
+    testing::assert(cancel_native_channel_invocation_value(pending.invocation.value));
+    testing::assert(wait_native_channel_invocation_value(pending.invocation.value));
+    let committed = new_native_channel_invocation();
+    testing::assert(append_native_channel_default_value(committed.value));
+    testing::assert(
+        start_native_channel_invocation_value(scheduler.native_completions.value, committed.value),
+    );
+    testing::assert(wait_native_channel_invocation_value(committed.value));
+    goroutine.native_channel.set(
+        Option::Some(
+            ScheduledNativeChannel {
+                invocation: committed,
+                owner: pending.owner,
+                target: pending.target,
+            },
+        ),
+    );
+    testing::assert(
+        testing::expect_ok(find_waiting_operation(scheduler, -1, 0, true), "claim failed").is_none(),
+    );
+    testing::assert(goroutine.native_channel.get().is_none());
+    testing::assert_eq(goroutine.state.get(), 0);
+    close_native_callbacks(state);
+    close_native_completions(scheduler.native_completions)
+}
+
+#[go_ffi("gomlgo/internal/testsupport", "IntChannel")]
+extern fn test_native_int_channel(capacity: isize, closed: bool) -> HostValueRef;
+
+#[go_ffi("gomlgo/internal/testsupport", "NilIntChannel")]
+extern fn test_native_nil_int_channel() -> HostValueRef;
+
+#[test]
+fn native_sends_and_mixed_selects_match_go() -> () {
+    let name = "native_send_select";
+    let program = load_bytecode(name);
+    let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
+    for index in 0..program.globals.len() {
+        let global = program.globals[index];
+        let object = program.world.objects[global.object.value];
+        let host = if object.name == "channel" {
+            Option::Some(test_native_int_channel(1, false))
+        } else if object.name == "closedChannel" {
+            Option::Some(test_native_int_channel(0, true))
+        } else if object.name == "nilChannel" {
+            Option::Some(test_native_nil_int_channel())
+        } else {
+            Option::None
+        };
+        if let Some(value) = host {
+            testing::expect_ok(
+                store_cell(
+                    state.memory,
+                    state.globals[index],
+                    Value::Host { type_id: global.type_id, value },
+                ),
+                "global injection failed",
+            );
+        }
+    }
+    match testing::expect_ok(execute_scheduled_program(state), "execution failed") {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail(state.stderr.to_string_utf8().unwrap_or("unexpected outcome")),
+    }
+    let reference = testing::expect_ok(
+        process::Command::new(execution::default_config().go_binary).arg("run").arg("main.go").current_dir(
+            fixture(name),
+        ).env("GOTOOLCHAIN", "local").output_structured(),
+        "Go run failed",
+    );
+    testing::assert_eq(
+        process::ExitStatus::code(process::Output::status(reference)).unwrap_or(-1),
+        0,
+    );
+    testing::assert_eq(
+        state.stderr.to_string_utf8().unwrap_or(""),
+        process::Output::stderr(reference).to_string_utf8().unwrap_or(""),
+    )
+}
+
+#[test]
+fn scheduler_errors_join_pending_native_sends() -> () {
+    let program = load_bytecode("native_waiter_cleanup");
+    let mut config = default_config();
+    config.max_steps = 2000.to_i64();
+    config.instruction_quantum = 10;
+    let state = testing::expect_ok(initialize_state(program, config), "state failed");
+    testing::expect_ok(
+        store_cell(
+            state.memory,
+            state.globals[0],
+            Value::Host {
+                type_id: program.globals[0].type_id,
+                value: test_native_nil_int_channel(),
+            },
+        ),
+        "injection failed",
+    );
+    let scheduler = new_scheduler(state);
+    match execute_scheduler(scheduler) {
+        Err(message) => testing::assert(message.contains("instruction limit")),
+        Ok(_) => testing::fail("instruction limit was ignored"),
+    }
+    let mut pending_count = 0;
+    for goroutine in scheduler.goroutines {
+        if let Some(pending) = goroutine.native_channel.get() {
+            pending_count += 1;
+            testing::assert(native_channel_invocation_ready_value(pending.invocation.value));
+            testing::assert_eq(native_channel_invocation_index_value(pending.invocation.value), -1)
+        }
+    }
+    testing::assert_eq(pending_count, 1)
+}

@@ -137,7 +137,7 @@ fn rejects_incomparable_standard_library_values_for_every_source_name() -> () {
 }
 
 #[test]
-fn rejects_multiple_entry_source_files() -> () {
+fn rejects_duplicate_entry_source_files() -> () {
     let file = path::join(
         path::join(env::current_dir_structured().unwrap_or("."), "testdata/execute/pure/control"),
         "main.go",
@@ -283,4 +283,264 @@ fn diagnoses_conflicting_and_out_of_range_type_facts() -> () {
         info,
     );
     testing::assert_eq(indexed.diagnostics.len(), 2)
+}
+
+#[test]
+fn loads_multiple_explicit_source_files_in_supplied_order() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "testdata/execute/multifile",
+    );
+    for names in Vec::from_array(
+        [Vec::from_array(["main.go", "helpers.go"]), Vec::from_array(["helpers.go", "main.go"])],
+    ) {
+        let files: Vec[string] = Vec::new();
+        for name in names {
+            files.push(path::join(directory, name))
+        }
+        let loaded = testing::expect_ok(
+            load_files(default_config(), files),
+            "multi-file loading failed",
+        );
+        testing::assert(loaded.diagnostics.is_empty());
+        let program = testing::expect_some(loaded.program, "multi-file program is missing");
+        let main = testing::expect_some(
+            execution_package_named(program.packages, "command-line-arguments"),
+            "main package is missing",
+        );
+        let syntax = testing::expect_some(main.syntax, "main syntax is missing");
+        testing::assert_eq(syntax.files.len(), 2)
+    }
+}
+
+#[test]
+fn rejects_invalid_explicit_source_file_lists() -> () {
+    testing::assert(load_files(default_config(), Vec::new()).is_err());
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/invalid-explicit-files",
+    );
+    testing::assert_ok(fs::create_dir_all(path::join(directory, "other")));
+    let main = path::join(directory, "main.go");
+    let mixed = path::join(directory, "mixed.go");
+    let other = path::join(directory, "other/helper.go");
+    let non_go = path::join(directory, "helper.txt");
+    testing::assert_ok(fs::write_file_structured(main, "package main\nfunc main() {}\n"));
+    testing::assert_ok(fs::write_file_structured(mixed, "package helper\n"));
+    testing::assert_ok(fs::write_file_structured(other, "package main\n"));
+    testing::assert_ok(fs::write_file_structured(non_go, "package main\n"));
+    for files in Vec::from_array(
+        [
+            Vec::from_array([main, path::join(directory, "./main.go")]),
+            Vec::from_array([main, other]),
+            Vec::from_array([main, non_go]),
+            Vec::from_array([main, mixed]),
+        ],
+    ) {
+        testing::assert(load_files(default_config(), files).is_err())
+    }
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
+
+#[test]
+fn keeps_imports_scoped_to_each_explicit_source_file() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/file-import-scopes",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    let main = path::join(directory, "main.go");
+    let helper = path::join(directory, "helper.go");
+    testing::assert_ok(
+        fs::write_file_structured(
+            main,
+            "package main\nimport \"strings\"\nfunc main() { println(strings.ToUpper(\"ok\"), helper()) }\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            helper,
+            "package main\nfunc helper() string { return strings.ToLower(\"NO\") }\n",
+        ),
+    );
+    let loaded = testing::expect_ok(
+        load_files(default_config(), Vec::from_array([main, helper])),
+        "file import scope loading failed",
+    );
+    testing::assert(loaded.program.is_none());
+    testing::assert(has_diagnostic(loaded, "undefined: strings"));
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
+
+#[test]
+fn loads_directory_with_go_build_selection() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "testdata/execute/directory",
+    );
+    for tags in Vec::from_array([Vec::new(), Vec::from_array(["gomlgo_directory_feature"])]) {
+        let config = default_config();
+        config.tags = tags;
+        let loaded = testing::expect_ok(
+            load_directory(config, directory),
+            "directory loading failed",
+        );
+        testing::assert(loaded.diagnostics.is_empty());
+        let program = testing::expect_some(loaded.program, "directory program is missing");
+        let main = testing::expect_some(
+            execution_package_named(program.packages, "example.com/directory"),
+            "main package is missing",
+        );
+        let syntax = testing::expect_some(main.syntax, "main syntax is missing");
+        testing::assert_eq(syntax.files.len(), 3);
+        testing::assert(syntax.files[0].name.ends_with("/a.go"));
+        testing::assert(
+            syntax.files[1].name.ends_with(
+                if tags.is_empty() {
+                    "/default.go"
+                } else {
+                    "/main.go"
+                },
+            ),
+        );
+    }
+}
+
+#[test]
+fn directory_execution_loads_entry_module_dependencies() -> () {
+    let loaded = testing::expect_ok(
+        load_directory(default_config(), fixture("basic")),
+        "directory graph loading failed",
+    );
+    testing::assert(loaded.diagnostics.is_empty());
+    let program = testing::expect_some(loaded.program, "missing program");
+    let helper = testing::expect_some(
+        execution_package_named(program.packages, "example.com/execution/helper"),
+        "missing helper",
+    );
+    testing::assert(helper.mode == ExecutionMode::Interpreted)
+}
+
+#[test]
+fn directory_execution_reports_invalid_entries() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/directory-errors",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    let module = path::join(directory, "go.mod");
+    let main = path::join(directory, "main.go");
+    testing::assert_ok(
+        fs::write_file_structured(module, "module example.com/directory-errors\n\ngo 1.26\n"),
+    );
+    testing::assert(load_directory(default_config(), directory).is_err());
+    testing::assert_ok(fs::write_file_structured(main, "package library\n"));
+    let loaded = testing::expect_ok(
+        load_directory(default_config(), directory),
+        "non-main directory loading failed",
+    );
+    testing::assert(has_diagnostic(loaded, "entry package must be named main"));
+    testing::assert_ok(fs::write_file_structured(main, "package main\n"));
+    let loaded = testing::expect_ok(
+        load_directory(default_config(), directory),
+        "missing main directory loading failed",
+    );
+    testing::assert(has_diagnostic(loaded, "main.main is not defined"));
+    testing::assert_ok(fs::write_file_structured(main, "package main\nfunc main() {}\n"));
+    let assembly = path::join(directory, "stub.s");
+    testing::assert_ok(fs::write_file_structured(assembly, ""));
+    testing::assert_eq(
+        testing::expect_err(load_directory(default_config(), directory), "assembly must fail"),
+        "directory execution does not support cgo or assembly sources",
+    );
+    testing::assert(load_directory(default_config(), main).is_err());
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
+
+#[test]
+fn local_directory_initialization_uses_ready_import_path_order() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "testdata/execute/localimports",
+    );
+    let loaded = testing::expect_ok(
+        load_directory(default_config(), directory),
+        "local imports failed",
+    );
+    testing::assert(loaded.diagnostics.is_empty());
+    let program = testing::expect_some(loaded.program, "missing local program");
+    let names: Vec[string] = Vec::new();
+    for id in program.initialization_order {
+        let package_value = program.world.packages[id.value];
+        if package_value.path.starts_with("example.com/localimports") {
+            names.push(package_value.path);
+        }
+    }
+    let expected = Vec::from_array(
+        [
+            "example.com/localimports/shared",
+            "example.com/localimports/b",
+            "example.com/localimports/values",
+            "example.com/localimports/z",
+            "example.com/localimports/a",
+            "example.com/localimports",
+        ],
+    );
+    testing::assert_eq(names.len(), expected.len());
+    for index in 0..expected.len() {
+        testing::assert_eq(names[index], expected[index]);
+    }
+}
+
+#[test]
+fn directory_execution_rejects_replaced_modules_and_dependency_assembly() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/local-import-errors",
+    );
+    let dependency = path::join(directory, "dep");
+    testing::assert_ok(fs::create_dir_all(dependency));
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "go.mod"),
+            "module example.com/local-errors\n\ngo 1.26\nrequire example.com/external v0.0.0\nreplace example.com/external => ./dep\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "main.go"),
+            "package main\nimport _ \"example.com/external\"\nfunc main() {}\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(dependency, "go.mod"),
+            "module example.com/external\n\ngo 1.26\n",
+        ),
+    );
+    testing::assert_ok(fs::write_file_structured(path::join(dependency, "dep.go"), "package dep\n"));
+    let loaded = testing::expect_ok(
+        load_directory(default_config(), directory),
+        "replaced dependency failed to list",
+    );
+    testing::assert(has_diagnostic(loaded, "only supports imports from the entry module"));
+    testing::assert(loaded.program.is_none());
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "main.go"),
+            "package main\nimport _ \"example.com/local-errors/local\"\nfunc main() {}\n",
+        ),
+    );
+    let local = path::join(directory, "local");
+    testing::assert_ok(fs::create_dir_all(local));
+    testing::assert_ok(fs::write_file_structured(path::join(local, "local.go"), "package local\n"));
+    testing::assert_ok(fs::write_file_structured(path::join(local, "stub.s"), ""));
+    testing::assert_eq(
+        testing::expect_err(
+            load_directory(default_config(), directory),
+            "dependency assembly must fail",
+        ),
+        "directory execution does not support cgo or assembly sources",
+    );
+    testing::assert_ok(fs::remove_dir_all(directory))
 }

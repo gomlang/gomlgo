@@ -11,7 +11,7 @@ mkdir -p "$output"
 "$binary" parse testdata/execute/pure/basic_values/main.go > "$output/parse.json"
 "$binary" check testdata/execute/pure/basic_values/main.go > "$output/check.json"
 
-for fixture in pure/basic_values pure/native_calls native_callback; do
+for fixture in pure/basic_values pure/float_conversion pure/integer_float_conversion pure/native_calls pure/native_send_select native_callback; do
     source_file="testdata/execute/$fixture/main.go"
     label="${fixture//\//-}"
     bash toolchain/go.sh run "$source_file" > "$output/$label.expected" 2> "$output/$label.expected.stderr"
@@ -22,3 +22,44 @@ done
 
 "$binary" run testdata/execute/pure/generated_task_scope/main.goml.go > "$output/generated-task-scope.actual"
 diff -u testdata/execute/pure/generated_task_scope/main.goml.out "$output/generated-task-scope.actual"
+
+for order in forward reverse; do
+    sources=(testdata/execute/multifile/main.go testdata/execute/multifile/helpers.go)
+    if [[ "$order" == reverse ]]; then
+        sources=("${sources[1]}" "${sources[0]}")
+    fi
+    bash toolchain/go.sh run "${sources[@]}" hello --seed helper.go > "$output/multifile-$order.expected" 2> "$output/multifile-$order.expected.stderr"
+    "$binary" run "${sources[@]}" -- hello --seed helper.go > "$output/multifile-$order.actual" 2> "$output/multifile-$order.actual.stderr"
+    diff -u "$output/multifile-$order.expected" "$output/multifile-$order.actual"
+    diff -u "$output/multifile-$order.expected.stderr" "$output/multifile-$order.actual.stderr"
+done
+
+if "$binary" run testdata/execute/multifile/main.go testdata/execute/multifile/./main.go > "$output/multifile-duplicate.stdout" 2> "$output/multifile-duplicate.stderr"; then
+    exit 1
+fi
+rg -q 'duplicate Go source file' "$output/multifile-duplicate.stdout"
+
+for tags in '' gomlgo_directory_feature; do
+    label="directory-${tags:-default}"
+    (cd testdata/execute/directory && bash "$repository_root/toolchain/go.sh" run -tags "$tags" . hello --seed helper.go) > "$output/$label.expected" 2> "$output/$label.expected.stderr"
+    "$binary" run --tags "$tags" ./testdata/execute/directory -- hello --seed helper.go > "$output/$label.actual" 2> "$output/$label.actual.stderr"
+    diff -u "$output/$label.expected" "$output/$label.actual"
+    diff -u "$output/$label.expected.stderr" "$output/$label.actual.stderr"
+    (cd testdata/execute/directory && "$binary" run --tags "$tags" . -- hello --seed helper.go) > "$output/$label-dot.actual" 2> "$output/$label-dot.actual.stderr"
+    diff -u "$output/$label.expected" "$output/$label-dot.actual"
+    diff -u "$output/$label.expected.stderr" "$output/$label-dot.actual.stderr"
+done
+
+if "$binary" run testdata/execute/directory testdata/execute/directory/main.go > "$output/directory-mixed.stdout" 2> "$output/directory-mixed.stderr"; then
+    exit 1
+fi
+rg -q 'one directory or explicit Go files' "$output/directory-mixed.stdout"
+
+"$binary" run ./testdata/execute/pure/native_calls > "$output/directory-native.actual" 2> "$output/directory-native.actual.stderr"
+diff -u "$output/pure-native_calls.expected" "$output/directory-native.actual"
+diff -u "$output/pure-native_calls.expected.stderr" "$output/directory-native.actual.stderr"
+
+(cd testdata/execute/localimports && bash "$repository_root/toolchain/go.sh" run .) > "$output/localimports.expected" 2> "$output/localimports.expected.stderr"
+"$binary" run ./testdata/execute/localimports > "$output/localimports.actual" 2> "$output/localimports.actual.stderr"
+diff -u "$output/localimports.expected" "$output/localimports.actual"
+diff -u "$output/localimports.expected.stderr" "$output/localimports.actual.stderr"

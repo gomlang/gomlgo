@@ -2,6 +2,7 @@ package nativebridge
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
 	"sync"
 	"sync/atomic"
@@ -637,4 +638,109 @@ func TestChannelInvocationSelectsDefault(t *testing.T) {
 		t.Fatalf("channel invocation index = %d", ChannelInvocationIndex(invocation))
 	}
 	InvocationQueueClose(queue)
+}
+
+func TestChannelInvocationSendOutcomes(t *testing.T) {
+	for _, mode := range []string{"buffered", "closed", "nil-default", "cancel", "shutdown"} {
+		t.Run(mode, func(t *testing.T) {
+			queue := NewInvocationQueue(1)
+			defer InvocationQueueClose(queue)
+			invocation := NewChannelInvocation()
+			channel := make(chan int, 1)
+			if mode == "closed" {
+				close(channel)
+			}
+			if mode == "nil-default" || mode == "cancel" || mode == "shutdown" {
+				channel = nil
+			}
+			if !ChannelInvocationAppendSend(invocation, ValueOf(channel), ValueOf(23)) {
+				t.Fatal("send rejected")
+			}
+			if mode == "nil-default" && !ChannelInvocationAppendDefault(invocation) {
+				t.Fatal("default rejected")
+			}
+			if !ChannelInvocationStart(queue, invocation) {
+				t.Fatal("start rejected")
+			}
+			if mode == "cancel" {
+				ChannelInvocationCancel(invocation)
+			}
+			if mode == "shutdown" {
+				InvocationQueueClose(queue)
+			}
+			if !ChannelInvocationWait(invocation) {
+				t.Fatal("join rejected")
+			}
+			switch mode {
+			case "buffered":
+				if ChannelInvocationIndex(invocation) != 0 || <-channel != 23 {
+					t.Fatal("send did not commit")
+				}
+				ChannelInvocationCancel(invocation)
+				if ChannelInvocationIndex(invocation) != 0 {
+					t.Fatal("cancellation erased committed send")
+				}
+			case "closed":
+				if !ChannelInvocationPanicked(invocation) || fmt.Sprint(ChannelInvocationPanic(invocation).(reflect.Value).Interface()) != "send on closed channel" {
+					t.Fatal("closed send did not preserve panic")
+				}
+			case "nil-default":
+				if ChannelInvocationIndex(invocation) != 1 {
+					t.Fatal("nil channel did not select default")
+				}
+			default:
+				if ChannelInvocationIndex(invocation) != -1 || ChannelInvocationPanicked(invocation) {
+					t.Fatal("canceled send committed")
+				}
+			}
+		})
+	}
+}
+
+func TestChannelInvocationCancelCannotEraseCommunication(t *testing.T) {
+	for iteration := 0; iteration < 500; iteration++ {
+		queue := NewInvocationQueue(1)
+		invocation := NewChannelInvocation()
+		channel := make(chan int, 1)
+		if !ChannelInvocationAppendSend(invocation, ValueOf(channel), ValueOf(iteration)) || !ChannelInvocationStart(queue, invocation) {
+			t.Fatal("start failed")
+		}
+		ChannelInvocationCancel(invocation)
+		ChannelInvocationWait(invocation)
+		index := ChannelInvocationIndex(invocation)
+		if index == -1 && len(channel) != 0 || index == 0 && len(channel) != 1 || index != -1 && index != 0 {
+			t.Fatalf("index %d, sent %d", index, len(channel))
+		}
+		InvocationQueueClose(queue)
+	}
+	queue := NewInvocationQueue(1)
+	defer InvocationQueueClose(queue)
+	invocation := NewChannelInvocation()
+	channel := make(chan int, 1)
+	channel <- 11
+	ChannelInvocationAppendReceive(invocation, ValueOf(channel))
+	ChannelInvocationStart(queue, invocation)
+	ChannelInvocationWait(invocation)
+	ChannelInvocationCancel(invocation)
+	if ChannelInvocationIndex(invocation) != 0 || len(channel) != 0 {
+		t.Fatal("cancellation erased committed receive")
+	}
+}
+
+func TestChannelInvocationUnbufferedSend(t *testing.T) {
+	queue := NewInvocationQueue(1)
+	defer InvocationQueueClose(queue)
+	invocation := NewChannelInvocation()
+	channel := make(chan int)
+	if !ChannelInvocationAppendSend(invocation, ValueOf(channel), ValueOf(31)) || !ChannelInvocationStart(queue, invocation) {
+		t.Fatal("send did not start")
+	}
+	if value := <-channel; value != 31 {
+		t.Fatalf("received %d", value)
+	}
+	ChannelInvocationCancel(invocation)
+	ChannelInvocationWait(invocation)
+	if ChannelInvocationIndex(invocation) != 0 {
+		t.Fatal("completed rendezvous was canceled")
+	}
 }

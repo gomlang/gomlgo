@@ -2289,9 +2289,9 @@ fn orders_independent_initializers_across_files_and_omits_zero_values() -> () {
         },
     );
     testing::assert_eq(result.diagnostics.len(), 0);
-    let expected = Vec::from_array(["B", "D", "Z"]);
+    let expected = Vec::from_array(["Z", "B", "D"]);
     testing::assert_eq(result.info.init_order.len(), expected.len());
-    testing::assert_eq(result.info.init_order[0].left.len(), 2);
+    testing::assert_eq(result.info.init_order[1].left.len(), 2);
     for index in 0..expected.len() {
         let object = testing::expect_some(
             go_types::get_object(result.world, result.info.init_order[index].left[0]),
@@ -2370,5 +2370,31 @@ fn preserves_implicit_objects_across_nested_signatures_and_local_aliases() -> ()
         testing::assert(fact.object.is_some());
         testing::assert(!nodes.contains(fact.node.value));
         nodes[fact.node.value] = true;
+    }
+}
+
+#[test]
+fn orders_dependent_initializers_by_supplied_file_order() -> () {
+    let result = check(
+        default_config(),
+        PackageInput {
+            path: "example/p",
+            files: Vec::from_array(
+                [
+                    source_file("z.go", "package p\nvar Z = A\nvar Y = 2\n"),
+                    source_file("a.go", "package p\nvar A = 1\nvar B = 3\n"),
+                ],
+            ),
+        },
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let expected = Vec::from_array(["Y", "A", "Z", "B"]);
+    testing::assert_eq(result.info.init_order.len(), expected.len());
+    for index in 0..expected.len() {
+        let object = testing::expect_some(
+            go_types::get_object(result.world, result.info.init_order[index].left[0]),
+            "missing initialized object",
+        );
+        testing::assert_eq(object.name, expected[index])
     }
 }
