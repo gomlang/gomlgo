@@ -623,7 +623,7 @@ fn node_source_text(state: CheckState, node: syntax::NodeId) -> string {
 }
 
 fn struct_type_source_text(state: CheckState, fields: syntax::NodeId) -> string {
-    let result = "struct{";
+    let mut result = "struct{";
     let values = field_list_nodes(state, fields);
     for index in 0..values.len() {
         if index > 0 {
@@ -678,7 +678,7 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
             + expression_source_text(state, index)
             + "]",
         Some(syntax::SyntaxKind::IndexListExpr { expression, lbrack: _, indices, rbrack: _ }) => {
-            let result = expression_source_text(state, expression) + "[";
+            let mut result = expression_source_text(state, expression) + "[";
             for index in 0..indices.len() {
                 if index > 0 {
                     result += ", ";
@@ -696,7 +696,7 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
             slice3,
             rbrack: _,
         }) => {
-            let result = expression_source_text(state, expression) + "[";
+            let mut result = expression_source_text(state, expression) + "[";
             match low {
                 Some(value) => {
                     result += expression_source_text(state, value);
@@ -722,7 +722,7 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
             return result + "]"
         },
         Some(syntax::SyntaxKind::CallExpr { function, lparen: _, arguments, ellipsis, rparen: _ }) => {
-            let result = expression_source_text(state, function) + "(";
+            let mut result = expression_source_text(state, function) + "(";
             for index in 0..arguments.len() {
                 if index > 0 {
                     result += ", ";
@@ -792,7 +792,7 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
     if source == "" {
         return ""
     }
-    let result = "";
+    let mut result = "";
     for item in scanner::scan(source).tokens {
         if token::equal(item.kind, token::Kind::Comment)
             || token::equal(item.kind, token::Kind::Semicolon)
@@ -848,7 +848,7 @@ fn void_expression_source_text(state: CheckState, node: syntax::NodeId) -> strin
             function,
         ) {
             Some(syntax::SyntaxKind::FuncLit { type_node, body: _ }) => {
-                let result = "(" + expression_source_text(state, type_node) + " literal)(";
+                let mut result = "(" + expression_source_text(state, type_node) + " literal)(";
                 for index in 0..arguments.len() {
                     if index > 0 {
                         result += ", ";

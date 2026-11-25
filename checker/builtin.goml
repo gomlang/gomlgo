@@ -1289,7 +1289,7 @@ fn append_byte_sequence_type(state: CheckState, value: go_types::TypeId) -> bool
 }
 
 fn diagnostic_type_string(state: CheckState, value: go_types::TypeId) -> string {
-    let rendered = go_types::format_type(state.world, value);
+    let mut rendered = go_types::format_type(state.world, value);
     let package_prefix = state.world.packages[state.package_id.value].path + ".";
     rendered = text::replace(rendered, package_prefix, "");
     for binding in state.imports {
@@ -1498,7 +1498,7 @@ fn operand_string(state: CheckState, node: syntax::NodeId, operand: Operand) -> 
     match operand.value {
         Some(value) => {
             let exact = diagnostic_constant_string(state, node, value);
-            let detail = if go_types::is_untyped(state.world, operand.type_id) {
+            let mut detail = if go_types::is_untyped(state.world, operand.type_id) {
                 go_types::format_type(state.world, operand.type_id) + " constant"
             } else {
                 "constant"
@@ -1680,7 +1680,7 @@ fn check_append_builtin(
                 false,
             )
         } else if arguments.len() != 2 {
-            let have = "(" + go_types::format_type(state.world, slice.type_id);
+            let mut have = "(" + go_types::format_type(state.world, slice.type_id);
             for index in 1..arguments.len() {
                 let value = check_expression(state, scope, arguments[index]);
                 have += ", " + call_argument_type_string(state, value);

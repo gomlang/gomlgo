@@ -13,7 +13,7 @@ archive="$cache/$asset"
 
 if test -x "$prefix/bin/goml" \
     && test -x "$prefix/bin/gomlc" \
-    && test -f "$prefix/lib/compiler/compiler-world-v2.gaf" \
+    && test -f "$prefix/lib/compiler/compiler-world.gaf" \
     && test -f "$prefix/.archive-sha256" \
     && test "$(cat "$prefix/.archive-sha256")" = "$GOML_SHA256" \
     && test "$("$prefix/bin/goml" version)" = "goml $GOML_VERSION"; then
@@ -35,7 +35,7 @@ mkdir "$staging/prefix"
 tar -xzf "$archive" --strip-components=1 -C "$staging/prefix"
 test "$("$staging/prefix/bin/goml" version)" = "goml $GOML_VERSION"
 "$staging/prefix/bin/goml" __toolchain-finalize --prefix "$staging/prefix"
-test -f "$staging/prefix/lib/compiler/compiler-world-v2.gaf"
+test -f "$staging/prefix/lib/compiler/compiler-world.gaf"
 printf '%s\n' "$GOML_SHA256" > "$staging/prefix/.archive-sha256"
 rm -rf -- "$prefix"
 mv "$staging/prefix" "$prefix"
