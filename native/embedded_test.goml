@@ -67,7 +67,7 @@ fn native_build_keeps_embedded_sources_out_of_the_compiler_arguments() -> () {
 }
 
 #[test]
-fn native_build_rejects_reserved_or_conflicting_embedded_paths() -> () {
+fn native_build_rejects_invalid_or_reserved_embedded_paths() -> () {
     for name in Vec::from_array(
         [
             "",
@@ -88,13 +88,76 @@ fn native_build_rejects_reserved_or_conflicting_embedded_paths() -> () {
         )
     }
     let one = embedded_set(1, "asset", "one");
-    testing::assert(
-        embedded_image_files(Vec::from_array([one, embedded_set(2, "asset", "two")])).is_err(),
-    );
-    let files = testing::expect_ok(
+    let repeated = embedded_set(1, "other", "two");
+    testing::assert(embedded_image_files(Vec::from_array([one, repeated])).is_err());
+    let invalid = embedded_set(2, "asset", "two");
+    invalid.files.push(("asset/nested", "three"));
+    testing::assert(embedded_image_files(Vec::from_array([one, invalid])).is_err());
+    let invalid = embedded_set(3, "asset", "two");
+    invalid.files.push(("go.mod", "malicious"));
+    testing::assert(embedded_image_files(Vec::from_array([one, invalid])).is_err())
+}
+
+#[test]
+fn compatible_filesystems_share_one_overlay() -> () {
+    let one = embedded_set(1, "asset", "one");
+    let shared = testing::expect_ok(
         embedded_image_files(Vec::from_array([one, embedded_set(2, "asset", "one")])),
         "same contents rejected",
     );
-    testing::assert(generated_file(files, "payload/0.bin").is_some());
-    testing::assert(generated_file(files, "payload/1.bin").is_none())
+    testing::assert(shared.isolated.is_none());
+    testing::assert(generated_file(shared.files, "payload/0.bin").is_some());
+    testing::assert(generated_file(shared.files, "payload/1.bin").is_none())
+}
+
+#[test]
+fn conflicting_file_and_directory_paths_use_separate_packages() -> () {
+    let a = embedded_set(1, "data", "one");
+    let b = embedded_set(2, "data/file.txt", "two");
+    for sets in Vec::from_array([Vec::from_array([a, b]), Vec::from_array([b, a])]) {
+        let resources = testing::expect_ok(
+            embedded_image_files(sets),
+            "file and directory conflict",
+        );
+        testing::assert(resources.isolated.is_some())
+    }
+}
+
+#[test]
+fn isolated_filesystems_preserve_source_boundaries_and_cache_inputs() -> () {
+    let left = embedded_set(5, "entry.go", "package left");
+    let right = embedded_set(8, "entry.go", "package right");
+    let plan = testing::expect_ok(
+        build_embedded_plan(embedded_request(), example_manifest(), Vec::from_array([left, right])),
+        "conflicting names rejected",
+    );
+    let isolated = testing::expect_some(plan.isolated_assets, "missing isolated assets");
+    testing::assert_eq(isolated.objects.len(), 2);
+    testing::assert_eq(plan.arguments[0], "list");
+    for argument in plan.arguments {
+        testing::assert(!argument.contains("entry.go"));
+        testing::assert(!argument.starts_with("-overlay"));
+        if argument.ends_with(".go") {
+            testing::assert(argument.starts_with("runner/gomlgo_generated_"))
+        }
+    }
+    let a = testing::expect_some(generated_file(plan.files, "payload/5.json"), "left config");
+    let b = testing::expect_some(generated_file(plan.files, "payload/8.json"), "right config");
+    testing::assert(a.content.contains("entry.go") && b.content.contains("entry.go"));
+    testing::assert(a.content != b.content);
+    for file in plan.files {
+        if file.relative_path.ends_with(".go") {
+            testing::assert(!file.content.contains("package left"));
+            testing::assert(!file.content.contains("package right"));
+        }
+    }
+    let changed = testing::expect_ok(
+        build_embedded_plan(
+            embedded_request(),
+            example_manifest(),
+            Vec::from_array([left, embedded_set(8, "entry.go", "changed")]),
+        ),
+        "modified files rejected",
+    );
+    testing::assert(plan.cache_key != changed.cache_key)
 }
