@@ -94,14 +94,14 @@ fn counts_zero_sized_channel_elements_without_storing_each_send() -> () {
     testing::assert(channel_buffer_receive(channel).is_err())
 }
 
-fn block_channel_sender(scheduler: Scheduler, index: isize) -> () {
+fn block_channel_operation(scheduler: Scheduler, index: isize) -> () {
     for _ in 0..100 {
         if scheduler.goroutines[index].state.get() == 1 {
             return
         }
-        testing::expect_ok(execute_scheduled_step(scheduler, index), "sender failed");
+        testing::expect_ok(execute_scheduled_step(scheduler, index), "channel operation failed");
     }
-    testing::fail("sender did not block")
+    testing::fail("channel operation did not block")
 }
 
 fn assert_channel_receive(scheduler: Scheduler, expected: isize) -> () {
@@ -117,32 +117,88 @@ fn assert_channel_receive(scheduler: Scheduler, expected: isize) -> () {
     }
 }
 
-#[test]
-fn refills_full_channel_from_blocked_direct_and_select_senders() -> () {
-    assert_matches_go("channel_refill");
-    let program = load_bytecode("channel_refill");
+fn channel_test_scheduler(name: string, goroutines: isize) -> Scheduler {
+    let program = load_bytecode(name);
     let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
     let scheduler = new_scheduler(state);
     testing::expect_ok(start_scheduler(scheduler), "scheduler failed");
     for _ in 0..100 {
-        if scheduler.goroutines.len() == 3 {
+        if scheduler.goroutines.len() == goroutines {
             break
         }
         testing::expect_ok(execute_scheduled_step(scheduler, 0), "main failed");
     }
-    testing::assert_eq(scheduler.goroutines.len(), 3);
-    let channel = state.channels[0];
-    block_channel_sender(scheduler, 1);
-    block_channel_sender(scheduler, 2);
+    testing::assert_eq(scheduler.goroutines.len(), goroutines);
+    scheduler
+}
+
+fn check_channel_refill(first: isize, second: isize) -> () {
+    let scheduler = channel_test_scheduler("channel_refill", 3);
+    let channel = scheduler.state.channels[0];
+    block_channel_operation(scheduler, first);
+    block_channel_operation(scheduler, second);
     assert_channel_receive(scheduler, 11);
     testing::assert_eq(channel_length(channel), 1);
-    testing::assert_eq(scheduler.goroutines[1].state.get(), 0);
-    testing::assert_eq(scheduler.goroutines[2].state.get(), 1);
-    assert_channel_receive(scheduler, 22);
+    testing::assert_eq(scheduler.goroutines[first].state.get(), 0);
+    testing::assert_eq(scheduler.goroutines[second].state.get(), 1);
+    assert_channel_receive(
+        scheduler,
+        if first == 1 {
+            22
+        } else {
+            33
+        },
+    );
     testing::assert_eq(channel_length(channel), 1);
-    testing::assert_eq(scheduler.goroutines[2].state.get(), 0);
-    assert_channel_receive(scheduler, 33);
+    testing::assert_eq(scheduler.goroutines[second].state.get(), 0);
+    assert_channel_receive(
+        scheduler,
+        if second == 1 {
+            22
+        } else {
+            33
+        },
+    );
     testing::assert_eq(channel_length(channel), 0);
-    close_native_callbacks(state);
+    close_native_callbacks(scheduler.state);
+    close_native_completions(scheduler.native_completions)
+}
+
+#[test]
+fn refills_full_channel_from_blocked_direct_and_select_senders() -> () {
+    assert_matches_go("channel_refill");
+    check_channel_refill(1, 2);
+    check_channel_refill(2, 1)
+}
+
+fn assert_waiting_receive(scheduler: Scheduler, id: isize, receiver: isize) -> () {
+    let channel = scheduler.state.channels[id];
+    testing::assert_eq(next_channel_waiter(channel, -1, true).unwrap_or(-1), receiver);
+    let value = integer_value(receiver.to_u64(), 64, true);
+    match testing::expect_ok(attempt_send(scheduler, 0, id, value), "send failed") {
+        SendAttempt::Sent => testing::assert_eq(scheduler.goroutines[receiver].state.get(), 0),
+        _ => testing::fail("waiting receive did not complete"),
+    }
+}
+
+#[test]
+fn removes_duplicate_and_unselected_channel_waits_without_reordering() -> () {
+    assert_matches_go("channel_select_waits");
+    let scheduler = channel_test_scheduler("channel_select_waits", 4);
+    for index in 1..4 {
+        block_channel_operation(scheduler, index);
+    }
+    let shared = scheduler.state.channels[0];
+    let queues = testing::expect_some(shared.waiters.get(), "missing shared waiters");
+    testing::assert_eq(queues.receivers.len(), 3);
+    assert_waiting_receive(scheduler, 2, 2);
+    testing::assert_eq(queues.receivers.len(), 2);
+    assert_waiting_receive(scheduler, 0, 1);
+    assert_waiting_receive(scheduler, 0, 3);
+    for channel in scheduler.state.channels {
+        testing::assert(next_channel_waiter(channel, -1, true).is_none());
+        testing::assert(next_channel_waiter(channel, -1, false).is_none());
+    }
+    close_native_callbacks(scheduler.state);
     close_native_completions(scheduler.native_completions)
 }
