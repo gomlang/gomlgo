@@ -1,0 +1,24 @@
+package checker;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn grouped_concrete_constraints_have_independent_implicit_interfaces() -> () {
+    let result = check_source(
+        "package p\nfunc F[A,B int](a A,b B){}\nfunc G[A,B ~int](a A,b B){}\nfunc H[A,B any](a A,b B){}\n",
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "F").type_id),
+        "func[A int, B int](a A, b B)",
+    );
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "G").type_id),
+        "func[A, B ~int](a A, b B)",
+    );
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "H").type_id),
+        "func[A, B any](a A, b B)",
+    )
+}
