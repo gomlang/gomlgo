@@ -6055,8 +6055,10 @@ fn invoke_prepared(
 
 fn runtime_fault(message: string) -> bool {
     message == "assignment to entry in nil map" || message == "call of nil function"
-        || message == "comparing uncomparable type"
-        || message == "hash of unhashable type"
+        || message.starts_with("comparing uncomparable type")
+        || message.starts_with("runtime error: comparing uncomparable type")
+        || message.starts_with("hash of unhashable type")
+        || message.starts_with("runtime error: hash of unhashable type")
         || message == "integer divide by zero"
         || message == "negative shift count"
         || message == "cannot be negative"

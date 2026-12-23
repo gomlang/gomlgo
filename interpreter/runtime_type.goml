@@ -1,0 +1,143 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::text;
+
+#[go_ffi("strconv", "Quote")]
+extern fn quote_runtime_tag(value: string) -> string;
+
+fn runtime_type_name(world: go_types::World, type_id: go_types::TypeId) -> string {
+    runtime_type_text(world, type_id, Vec::new())
+}
+
+fn runtime_type_text(world: go_types::World, type_id: go_types::TypeId, active: Vec[isize]) -> string {
+    let id = go_types::unalias(world, type_id);
+    for current in active {
+        if current == id.value {
+            return "<cycle>"
+        }
+    }
+    active.push(id.value);
+    let value = match go_types::type_data(world, id).kind {
+        go_types::TypeKind::Basic { basic, name, .. } => match basic {
+            go_types::BasicKind::Uint8 => "uint8",
+            go_types::BasicKind::Int32 => "int32",
+            go_types::BasicKind::UnsafePointer => "unsafe.Pointer",
+            _ => name,
+        },
+        go_types::TypeKind::Slice { element } => "[]" + runtime_type_text(world, element, active),
+        go_types::TypeKind::Array { length, element } => f"[{length}]"
+            + runtime_type_text(world, element, active),
+        go_types::TypeKind::Pointer { element } => "*" + runtime_type_text(world, element, active),
+        go_types::TypeKind::Map { key, value } => "map[" + runtime_type_text(world, key, active)
+            + "]"
+            + runtime_type_text(world, value, active),
+        go_types::TypeKind::Chan { direction, element } => {
+            let item = runtime_type_text(world, element, active);
+            if direction == 1 {
+                "chan<- " + item
+            } else if direction == 2 {
+                "<-chan " + item
+            } else if item.starts_with("<-") {
+                "chan (" + item + ")"
+            } else {
+                "chan " + item
+            }
+        },
+        go_types::TypeKind::Named { object, type_args, .. } => match go_types::get_object(
+            world,
+            object,
+        ) {
+            Some(value) => {
+                let mut name = value.name;
+                if let Some(owner) = value.owner {
+                    if let Some(pkg) = go_types::get_package(world, owner) {
+                        name = pkg.name + "." + name;
+                    }
+                }
+                if !type_args.is_empty() {
+                    let arguments: Vec[string] = Vec::with_capacity(type_args.len());
+                    for argument in type_args {
+                        arguments.push(runtime_type_text(world, argument, active))
+                    }
+                    name += "[" + text::join(arguments, ",") + "]";
+                }
+                name
+            },
+            None => "invalid type",
+        },
+        go_types::TypeKind::Signature { params, results, variadic, .. } => {
+            let inputs = runtime_tuple_text(world, params, variadic, active);
+            let outputs = runtime_tuple_text(world, results, false, active);
+            let mut signature = "func(" + text::join(inputs, ", ") + ")";
+            if outputs.len() == 1 {
+                signature += " " + outputs[0];
+            } else if !outputs.is_empty() {
+                signature += " (" + text::join(outputs, ", ") + ")";
+            }
+            signature
+        },
+        go_types::TypeKind::Struct { fields } => {
+            let parts: Vec[string] = Vec::with_capacity(fields.len());
+            for field in fields {
+                let mut part = runtime_type_text(world, field.variable.type_id, active);
+                if !field.embedded {
+                    part = field.variable.name + " " + part;
+                }
+                if field.tag != "" {
+                    part += " " + quote_runtime_tag(field.tag);
+                }
+                parts.push(part)
+            }
+            runtime_type_block("struct", parts)
+        },
+        go_types::TypeKind::Interface { .. } => {
+            let parts: Vec[string] = Vec::new();
+            for method in go_types::interface_methods(world, id) {
+                if let Some(value) = go_types::get_object(world, method) {
+                    let signature = runtime_type_text(world, value.type_id, active);
+                    if signature.starts_with("func(") {
+                        parts.push(value.name + signature.byte_slice(4, signature.byte_len()))
+                    }
+                }
+            }
+            runtime_type_block("interface", parts)
+        },
+        _ => go_types::format_type(world, id),
+    };
+    let _ = active.pop();
+    value
+}
+
+fn runtime_tuple_text(
+    world: go_types::World,
+    id: go_types::TypeId,
+    variadic: bool,
+    active: Vec[isize],
+) -> Vec[string] {
+    let parts: Vec[string] = Vec::new();
+    if let go_types::TypeKind::Tuple { variables } = go_types::type_data(world, id).kind {
+        for index in 0..variables.len() {
+            let current = variables[index].type_id;
+            if variadic && index + 1 == variables.len() {
+                if let go_types::TypeKind::Slice { element } = go_types::type_data(
+                    world,
+                    go_types::unalias(world, current),
+                ).kind {
+                    parts.push("..." + runtime_type_text(world, element, active));
+                    continue
+                }
+            }
+            parts.push(runtime_type_text(world, current, active))
+        }
+    }
+    parts
+}
+
+fn runtime_type_block(name: string, parts: Vec[string]) -> string {
+    if parts.is_empty() {
+        name + " {}"
+    } else {
+        name + " { " + text::join(parts, "; ") + " }"
+    }
+}
