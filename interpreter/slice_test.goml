@@ -16,3 +16,8 @@ fn copies_deferred_slice_arguments_at_return() -> () {
 fn appends_registers_without_changing_overlapping_arguments() -> () {
     assert_matches_go("append_arguments")
 }
+
+#[test]
+fn copies_and_clears_slices_and_maps_in_loops() -> () {
+    assert_matches_go("loop_copy")
+}
