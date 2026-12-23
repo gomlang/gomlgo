@@ -16,3 +16,7 @@ func pointers(pointer *int) unsafe.Pointer {
 
 var bytes = []byte("go")
 var array = [2]byte(bytes)
+
+func shifts[T ~int](n uint) (any, T, int) {
+	return any(1 << n), T(1.0 << n), int((1 + 0i) << n)
+}

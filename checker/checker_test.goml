@@ -2453,3 +2453,22 @@ fn records_recovered_receiver_type_parameter_uses() -> () {
     }
     testing::assert_eq(recovered, 2)
 }
+
+#[test]
+fn contextualizes_dynamic_shifts_inside_conversions() -> () {
+    let source = "package p\nfunc shifts[T ~int, U ~int | ~string](n uint) {\n_ = any(1 << n)\n_ = T(1.0 << n)\n_ = int((1 + 0i) << n)\n_ = string(1.0 << n)\n_ = string((1 << n) + 1)\n_ = bool(1 << n)\n_ = float32(1 << n + 1.2i)\n_ = T(1 << n + 1.2)\n_ = U(1 << n)\n_ = string((1) << n)\n_ = float32((1 << n) << n)\n}\n";
+    let result = check_source(source);
+    let oracle = expect_oracle(
+        typecheck_diff::run_check(
+            typecheck_diff::request(
+                "example/p",
+                Vec::from_array([typecheck_diff::SourceFile { name: "a.go", source }]),
+            ),
+        ),
+    );
+    testing::assert_eq(result.diagnostics.len(), oracle.diagnostics.len());
+    for index in 0..result.diagnostics.len() {
+        testing::assert_eq(result.diagnostics[index].start, oracle.diagnostics[index].start);
+        testing::assert_eq(result.diagnostics[index].message, oracle.diagnostics[index].message)
+    }
+}
