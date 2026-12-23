@@ -6,10 +6,10 @@ use gomlgo::types as go_types;
 fn generated_map_loop(
     builder: FunctionBuilder,
     node: syntax::NodeId,
-    local: LocalId,
+    source: RegisterId,
     needs_value: bool,
 ) -> Result[MapLoop, string] {
-    let source_type = builder.locals[local.value].type_id;
+    let source_type = builder.register_types[source.value];
     let (key, value) = match go_types::type_data(
         builder.world,
         go_types::underlying(builder.world, source_type),
@@ -17,7 +17,6 @@ fn generated_map_loop(
         go_types::TypeKind::Map { key, value } => (key, value),
         _ => return Result::Err("map iterator requires a map"),
     };
-    let source = load_generated_local(builder, node, local)?;
     start_map_loop(builder, node, source, key, value, needs_value)
 }
 
@@ -28,7 +27,8 @@ fn emit_map_iterator_loop(
     kind: CollectionIntrinsic,
     yield_function: RegisterId,
 ) -> Result[(), string] {
-    let iteration = generated_map_loop(builder, node, local, kind != CollectionIntrinsic::MapKeys)?;
+    let source = load_generated_local(builder, node, local)?;
+    let iteration = generated_map_loop(builder, node, source, kind != CollectionIntrinsic::MapKeys)?;
     let arguments: Vec[RegisterId] = Vec::new();
     if kind != CollectionIntrinsic::MapValues {
         arguments.push(iteration.key)

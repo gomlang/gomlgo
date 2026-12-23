@@ -21,17 +21,7 @@ fn emit_slice_iterator_loop(
     let source = load_generated_local(builder, node, local)?;
     let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
     let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
-    let length = new_register(builder, int_type);
-    emit(
-        builder,
-        node,
-        InstructionKind::Call {
-            results: Vec::from_array([length]),
-            target: CallTarget::Builtin(BuiltinKind::Len),
-            arguments: Vec::from_array([source]),
-            variadic: false,
-        },
-    )?;
+    let length = generated_length(builder, node, source)?;
     let zero = emit_zero(builder, node, int_type)?;
     let step = lower_range_step(builder, node, Option::None, int_type)?;
     let test = new_block(builder);
@@ -57,17 +47,7 @@ fn emit_slice_iterator_loop(
         (cursor, length)
     };
     emit(builder, node, InstructionKind::Binary { target: valid, op: BinaryOp::Less, left, right })?;
-    terminate(
-        builder,
-        node,
-        TerminatorKind::Branch {
-            condition: valid,
-            then_target: body,
-            then_arguments: Vec::new(),
-            else_target: exit,
-            else_arguments: Vec::new(),
-        },
-    )?;
+    generated_branch(builder, node, valid, body, exit)?;
     switch_to(builder, body);
     let next = new_register(builder, int_type);
     let op = if backward {

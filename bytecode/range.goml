@@ -313,6 +313,18 @@ fn lower_function_range(
     switch_to(builder, stop);
     finish_range_iteration(builder, node, local, Option::Some(0))?;
     parent.generated_functions.push(finish_function(builder, body)?);
+    call_generated_iterator(parent, node, builder, captures, state, target, range_body.exits)
+}
+
+fn call_generated_iterator(
+    parent: FunctionBuilder,
+    node: syntax::NodeId,
+    builder: FunctionBuilder,
+    captures: Vec[LocalId],
+    state: LocalId,
+    target: CallTarget,
+    exits: Vec[RangeExit],
+) -> Result[(), string] {
     emit(
         parent,
         node,
@@ -321,7 +333,7 @@ fn lower_function_range(
             parent: parent.range_body.map(|outer| outer.local),
         },
     )?;
-    let callback = new_register(parent, signature);
+    let callback = new_register(parent, builder.signature);
     emit(
         parent,
         node,
@@ -337,5 +349,5 @@ fn lower_function_range(
             variadic: false,
         },
     )?;
-    dispatch_range_exits(parent, node, state, range_body.exits)
+    dispatch_range_exits(parent, node, state, exits)
 }

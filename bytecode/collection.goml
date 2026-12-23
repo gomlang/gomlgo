@@ -12,6 +12,10 @@ enum CollectionIntrinsic {
     MapKeys,
     MapValues,
     MapAll,
+    MapClone,
+    MapCopy,
+    MapCollect,
+    MapInsert,
 }
 
 fn collection_intrinsic(import_path: string, symbol: string) -> Option[CollectionIntrinsic] {
@@ -22,6 +26,10 @@ fn collection_intrinsic(import_path: string, symbol: string) -> Option[Collectio
         ("maps", "Keys") => Option::Some(CollectionIntrinsic::MapKeys),
         ("maps", "Values") => Option::Some(CollectionIntrinsic::MapValues),
         ("maps", "All") => Option::Some(CollectionIntrinsic::MapAll),
+        ("maps", "Clone") => Option::Some(CollectionIntrinsic::MapClone),
+        ("maps", "Copy") => Option::Some(CollectionIntrinsic::MapCopy),
+        ("maps", "Collect") => Option::Some(CollectionIntrinsic::MapCollect),
+        ("maps", "Insert") => Option::Some(CollectionIntrinsic::MapInsert),
         _ => Option::None,
     }
 }
@@ -70,7 +78,19 @@ fn lower_collection_function(
     let name = "$" + parent.world.packages[owner.value].path + "." + value.name;
     let builder = generated_builder(parent, node, signature, name, Option::None)?;
     initialize_generated_signature(builder)?;
-    emit_iterator_factory(builder, node, kind)?;
+    match kind {
+        CollectionIntrinsic::MapClone | CollectionIntrinsic::MapCopy => emit_map_copy(
+            builder,
+            node,
+            kind,
+        )?,
+        CollectionIntrinsic::MapCollect | CollectionIntrinsic::MapInsert => emit_map_insert(
+            builder,
+            node,
+            kind,
+        )?,
+        _ => emit_iterator_factory(builder, node, kind)?,
+    }
     parent.generated_functions.push(finish_function(builder, node)?);
     Result::Ok(builder.function)
 }
@@ -107,6 +127,7 @@ fn emit_iterator_factory(factory: FunctionBuilder, node: syntax::NodeId, kind: C
             kind,
             yield_function,
         )?,
+        _ => return Result::Err("invalid iterator constructor"),
     }
     factory.generated_functions.push(finish_function(iterator, node)?);
     let target = new_register(factory, sequence);
@@ -152,4 +173,55 @@ fn emit_iterator_yield(
     )?;
     switch_to(builder, exit);
     Result::Ok(())
+}
+
+fn generated_length(builder: FunctionBuilder, node: syntax::NodeId, source: RegisterId) -> Result[
+    RegisterId,
+    string,
+] {
+    let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
+    let length = new_register(builder, int_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Call {
+            results: Vec::from_array([length]),
+            target: CallTarget::Builtin(BuiltinKind::Len),
+            arguments: Vec::from_array([source]),
+            variadic: false,
+        },
+    )?;
+    Result::Ok(length)
+}
+
+fn generated_branch(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    condition: RegisterId,
+    then_target: BlockId,
+    else_target: BlockId,
+) -> Result[(), string] {
+    terminate(
+        builder,
+        node,
+        TerminatorKind::Branch {
+            condition,
+            then_target,
+            then_arguments: Vec::new(),
+            else_target,
+            else_arguments: Vec::new(),
+        },
+    )
+}
+
+fn generated_equal(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    left: RegisterId,
+    right: RegisterId,
+) -> Result[RegisterId, string] {
+    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
+    let target = new_register(builder, bool_type);
+    emit(builder, node, InstructionKind::Binary { target, op: BinaryOp::Equal, left, right })?;
+    Result::Ok(target)
 }
