@@ -12,7 +12,6 @@ use std::env;
 use std::fs;
 use std::path;
 use std::text;
-use std::unicode;
 use std::utf8;
 use utf8::BytesUtf8;
 
@@ -300,7 +299,7 @@ fn source_imports(source: checker::SourceFile) -> Vec[string] {
     let result: Vec[string] = Vec::new();
     for literal in scanner::import_literals(source.source) {
         match constant::parse_string_literal(literal) {
-            Ok(constant::ConstValue::String(value)) => if valid_import_dependency(value) {
+            Ok(constant::ConstValue::String(value)) => if checker::valid_import_path(value) {
                 result.push(value)
             },
             _ => {},
@@ -390,20 +389,6 @@ fn discover_api_imports(
         }
     }
     Result::Ok(result)
-}
-
-fn valid_import_dependency(value: string) -> bool {
-    let illegal = "!\"#$%&'()*,:;<=>?[\\]^{|}`�";
-    if value == "" {
-        return false
-    }
-    for character in value.chars() {
-        if unicode::is_control(character) || unicode::is_whitespace(character)
-            || illegal.contains(character.to_string()) {
-            return false
-        }
-    }
-    true
 }
 
 fn string_in(values: Vec[string], value: string) -> bool {
@@ -666,7 +651,7 @@ fn unresolved_member(
 fn recover_imports(state: LoadState, result: checker::CheckResult) -> Option[ImportRecovery] {
     let imports: Vec[string] = Vec::new();
     for pkg in result.world.packages {
-        if !pkg.complete && valid_import_dependency(pkg.path) {
+        if !pkg.complete && checker::valid_import_path(pkg.path) {
             let mut failed = false;
             for failure in state.config.checker_config.import_errors {
                 if failure.path == pkg.path {

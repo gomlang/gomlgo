@@ -3,6 +3,7 @@ package checker;
 use gomlgo::constant;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
+use std::ascii;
 use std::text;
 use std::unicode;
 
@@ -21,49 +22,63 @@ fn import_character_code(value: char) -> string {
     result
 }
 
-fn invalid_import_character(value: string) -> Option[string] {
+fn invalid_import_character(value: string) -> Option[char] {
     let illegal = "!\"#$%&'()*,:;<=>?[\\]^{|}`�";
-    for character in value.chars() {
-        if unicode::is_control(character) || unicode::is_whitespace(character)
-            || illegal.contains(character.to_string()) {
-            return Option::Some(
-                "invalid character U+" + import_character_code(character) + f" '{character}'",
-            )
+    let mut index = 0;
+    while index < value.byte_len() {
+        let byte = value.byte_get(index);
+        if ascii::is_alphanumeric(byte) || byte == b'/' || byte == b'.' || byte == b'_'
+            || byte == b'-' {
+            index += 1;
+            continue
         }
+        let Some((character, width)) = value.decode_at(index) else {
+            return Option::Some('�')
+        };
+        if character == ' ' || !unicode::is_printable(character)
+            || illegal.contains(character.to_string()) {
+            return Option::Some(character)
+        }
+        index += width;
     }
     Option::None
 }
 
+pub fn valid_import_path(value: string) -> bool {
+    value != "" && invalid_import_character(value).is_none()
+}
+
 fn import_path(state: CheckState, node: syntax::NodeId) -> Option[string] {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::BasicLit { value_pos: _, value_end: _, token: _, value }) => if value.contains(
-            "\\xff",
-        )
-            || value.contains("\\xFF") {
-            diagnostic(state, node, "invalid import path (invalid character U+FFFD '�')", false);
-            Option::None
-        } else {
-            match constant::parse_string_literal(value) {
-                Ok(constant::ConstValue::String(value)) => if value == "" {
-                    diagnostic(state, node, "invalid import path (empty string)", false);
-                    Option::None
-                } else {
-                    match invalid_import_character(value) {
-                        Some(message) => {
-                            diagnostic(state, node, "invalid import path (" + message + ")", false);
-                            Option::None
-                        },
-                        None => Option::Some(value),
-                    }
-                },
-                _ => {
-                    diagnostic(state, node, "invalid import path", false);
-                    Option::None
-                },
-            }
-        },
-        _ => Option::None,
+    let Some(syntax::SyntaxKind::BasicLit { value, .. }) = syntax::get_kind(
+        state.syntax.arena,
+        node,
+    ) else {
+        return Option::None
+    };
+    let Ok(constant::ConstValue::String(path)) = constant::parse_string_literal(value) else {
+        diagnostic(state, node, "invalid import path", false);
+        return Option::None
+    };
+    if path == "" {
+        diagnostic(state, node, "invalid import path (empty string)", false);
+        return Option::None
     }
+    if let Some(character) = invalid_import_character(path) {
+        let display = if unicode::is_printable(character) {
+            f" '{character}'"
+        } else {
+            ""
+        };
+        diagnostic(
+            state,
+            node,
+            "invalid import path (invalid character U+" + import_character_code(character) + display
+                + ")",
+            false,
+        );
+        return Option::None
+    }
+    Option::Some(path)
 }
 
 fn package_by_path(state: CheckState, path: string) -> Option[go_types::PackageId] {
