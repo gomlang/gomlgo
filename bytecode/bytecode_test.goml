@@ -697,3 +697,34 @@ fn registers_referenced_native_globals() -> () {
     testing::assert(unexpected_eof.get());
     testing::assert(stderr.get())
 }
+
+#[test]
+fn deduplicates_aliased_and_dot_imported_globals_without_calls() -> () {
+    let result = lowered_fixture("native_global_reads");
+    if !result.diagnostics.is_empty() {
+        testing::fail(result.diagnostics[0].message);
+        return
+    }
+    let program = testing::expect_some(result.program, "bytecode program is missing");
+    let manifest = testing::expect_ok(native_manifest(program), "native manifest failed");
+    testing::assert(manifest.calls.is_empty());
+    testing::assert(manifest.types.is_empty());
+    testing::assert_eq(manifest.globals.len(), 1);
+    testing::assert_eq(manifest.globals[0].import_path, "io");
+    testing::assert_eq(manifest.globals[0].name, "EOF")
+}
+
+#[test]
+fn diagnoses_writes_and_addresses_of_native_package_variables() -> () {
+    let result = lowered_fixture("native_global_writes");
+    testing::assert(result.program.is_none());
+    testing::assert_eq(result.diagnostics.len(), 3);
+    let names = Vec::from_array(["os.Stdout", "context.Canceled", "io.EOF"]);
+    for index in 0..names.len() {
+        let diagnostic = result.diagnostics[index];
+        testing::assert(diagnostic.start >= 0 && diagnostic.end > diagnostic.start);
+        testing::assert(
+            diagnostic.message.contains("native package variable " + names[index] + " is read-only"),
+        )
+    }
+}

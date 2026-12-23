@@ -11,7 +11,7 @@ mkdir -p "$output"
 "$binary" parse testdata/execute/pure/basic_values/main.go > "$output/parse.json"
 "$binary" check testdata/execute/pure/basic_values/main.go > "$output/check.json"
 
-for fixture in pure/basic_values pure/float_conversion pure/integer_float_conversion pure/native_calls pure/native_bytes pure/native_generics pure/native_collect pure/native_send_select native_callback; do
+for fixture in pure/basic_values pure/float_conversion pure/integer_float_conversion pure/native_calls pure/native_bytes pure/native_generics pure/native_globals pure/native_global_reads pure/native_global_streams pure/native_global_image pure/native_zero_types pure/native_collect pure/native_send_select native_callback; do
     source_file="testdata/execute/$fixture/main.go"
     label="${fixture//\//-}"
     bash toolchain/go.sh run "$source_file" > "$output/$label.expected" 2> "$output/$label.expected.stderr"

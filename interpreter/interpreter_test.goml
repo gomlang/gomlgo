@@ -1021,16 +1021,25 @@ extern fn test_native_int_channel(capacity: isize, closed: bool) -> HostValueRef
 #[go_ffi("gomlgo/internal/testsupport", "NilIntChannel")]
 extern fn test_native_nil_int_channel() -> HostValueRef;
 
+fn assert_catalog_program_matches_go(name: string) -> () {
+    let program = load_bytecode(name);
+    let manifest = testing::expect_ok(bytecode::native_manifest(program), "manifest failed");
+    if let Some(message) = native::install_catalog_error(manifest) {
+        testing::fail(message);
+        return
+    }
+    assert_program_matches_go(name, program)
+}
+
+#[test]
+fn native_globals_and_sentinel_errors_match_go() -> () {
+    assert_catalog_program_matches_go("native_global_reads");
+    assert_catalog_program_matches_go("native_global_errors")
+}
+
 #[test]
 fn concurrent_nested_native_callbacks_match_go() -> () {
-    let name = "native_callback_queue";
-    let program = load_bytecode(name);
-    testing::assert(
-        native::install_catalog(
-            testing::expect_ok(bytecode::native_manifest(program), "manifest failed"),
-        ),
-    );
-    assert_program_matches_go(name, program)
+    assert_catalog_program_matches_go("native_callback_queue")
 }
 
 #[test]

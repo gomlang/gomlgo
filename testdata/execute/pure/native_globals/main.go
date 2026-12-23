@@ -1,11 +1,11 @@
 package main
 
 import (
-	"io"
-	"os"
+	stream "io"
+	process "os"
 )
 
 func main() {
-	_ = io.ErrUnexpectedEOF
-	_ = os.Stderr
+	println(stream.ErrUnexpectedEOF != nil, process.Stderr != nil)
+	println(stream.ErrUnexpectedEOF.Error(), len(process.Args))
 }
