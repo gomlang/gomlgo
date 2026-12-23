@@ -140,6 +140,19 @@ pub fn interface_methods(world: World, value: TypeId) -> Vec[ObjectId] {
     result
 }
 
+fn cached_interface_methods(world: World, value: TypeId) -> Vec[ObjectId] {
+    let resolved = underlying(world, value);
+    let revision = type_revision(world);
+    if let Some((cached, methods)) = world.interface_method_sets[resolved.value] {
+        if cached == revision {
+            return methods
+        }
+    }
+    let methods = interface_methods(world, resolved);
+    world.interface_method_sets[resolved.value] = (revision, methods);
+    methods
+}
+
 pub fn is_interface(world: World, value: TypeId) -> bool {
     match type_data(world, underlying(world, value)).kind {
         TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => true,
@@ -243,7 +256,7 @@ fn search_node(
             )
         },
         TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => {
-            let methods = interface_methods(world, value);
+            let methods = cached_interface_methods(world, value);
             for method_index in 0..methods.len() {
                 add_method_candidate(
                     world,
@@ -258,7 +271,7 @@ fn search_node(
             }
         },
         TypeKind::TypeParam { object: _, constraint, index: _ } => {
-            let methods = interface_methods(world, constraint);
+            let methods = cached_interface_methods(world, constraint);
             for method_index in 0..methods.len() {
                 add_method_candidate(
                     world,
@@ -321,7 +334,7 @@ fn search_underlying(
             }
         },
         TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => {
-            let methods = interface_methods(world, value);
+            let methods = cached_interface_methods(world, value);
             for method_index in 0..methods.len() {
                 add_method_candidate(
                     world,
@@ -416,7 +429,7 @@ fn collect_method_names_inner(
                 collect_method_names_inner(world, field.variable.type_id, visited, result)
             }
         },
-        TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => for method in interface_methods(
+        TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => for method in cached_interface_methods(
             world,
             dereferenced,
         ) {
@@ -424,7 +437,7 @@ fn collect_method_names_inner(
                 result.push(method)
             }
         },
-        TypeKind::TypeParam { object: _, constraint, index: _ } => for method in interface_methods(
+        TypeKind::TypeParam { object: _, constraint, index: _ } => for method in cached_interface_methods(
             world,
             constraint,
         ) {
@@ -552,7 +565,7 @@ pub fn implements(world: World, value: TypeId, interface_type: TypeId) -> bool {
     } else if interface_comparable(world, interface_type) && !comparable(world, value) {
         return false
     }
-    for required in interface_methods(world, interface_type) {
+    for required in cached_interface_methods(world, interface_type) {
         if !valid_object_id(world, required) {
             return false
         }

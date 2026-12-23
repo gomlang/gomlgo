@@ -203,6 +203,7 @@ pub struct World {
     pub named_method_revisions: HashMap[isize, i32],
     pub named_instances: HashMap[isize, Vec[TypeId]],
     pub named_instance_revisions: HashMap[isize, (i32, isize)],
+    interface_method_sets: HashMap[isize, (i32, Vec[ObjectId])],
     pub named_type_objects: Vec[isize],
     pub objects: Vec[Object],
     pub scopes: Vec[Scope],

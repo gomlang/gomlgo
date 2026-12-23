@@ -224,8 +224,8 @@ fn identical_interfaces(
         }
     }
     if ordinary {
-        let left_set = interface_methods(world, left_type);
-        let right_set = interface_methods(world, right_type);
+        let left_set = cached_interface_methods(world, left_type);
+        let right_set = cached_interface_methods(world, right_type);
         if left_set.len() != right_set.len() {
             return false
         }
