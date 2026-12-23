@@ -106,17 +106,18 @@ fn parse_declared_type(parser: Parser) -> (Option[ast::Node], isize, ast::Node) 
 
 fn parse_type_instance(parser: Parser, expression: ast::Node, embedded: bool) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrack);
-    if let Some(right) = eat(parser, token::Kind::Rbrack) {
+    if !embedded && (at(parser, token::Kind::Rbrack) || eof(parser)) {
+        let right = expect_and_advance(parser, token::Kind::Rbrack);
         report(
             parser,
             right.start,
-            if embedded {
-                "expected operand, found ']'"
+            if right.synthetic {
+                "expected type argument list, found " + found_token(current(parser))
             } else {
                 "expected type argument list"
             },
         );
-        return index_node(expression, left, bad_expr(right.start, right.start), Option::None, right)
+        return index_node(expression, left, bad_expr(left.end, right.start), Option::None, right)
     }
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
@@ -125,8 +126,8 @@ fn parse_type_instance(parser: Parser, expression: ast::Node, embedded: bool) ->
     } else {
         parse_type(parser)
     };
-    let (indices, _) = parse_index_tail(parser, first, false);
-    let right = expect(parser, token::Kind::Rbrack);
+    let (indices, _) = parse_index_tail(parser, first, IndexContext::TypeArguments);
+    let right = expect_and_advance(parser, token::Kind::Rbrack);
     parser.expr_level.set(saved_level);
     index_node(expression, left, first, indices, right)
 }
@@ -176,7 +177,7 @@ fn close_array_length(parser: Parser, left: token::Token, length: Option[ast::No
     if let Some(comma) = eat(parser, token::Kind::Comma) {
         report(parser, comma.start, "unexpected comma; expecting ]")
     }
-    let _ = expect(parser, token::Kind::Rbrack);
+    let _ = expect_and_advance(parser, token::Kind::Rbrack);
     parse_array_element(parser, left, length)
 }
 
@@ -198,9 +199,9 @@ fn parse_array_field_or_instance(parser: Parser, name: ast::Node) -> (bool, ast:
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
     let first = parse_expression(parser);
-    let (indices, trailing_comma) = parse_index_tail(parser, first, true);
+    let (indices, trailing_comma) = parse_index_tail(parser, first, IndexContext::ArrayField);
     parser.expr_level.set(saved_level);
-    let right = expect(parser, token::Kind::Rbrack);
+    let right = expect_and_advance(parser, token::Kind::Rbrack);
     if indices.is_none() && type_first(peek(parser)) {
         if trailing_comma >= 0 {
             report(parser, trailing_comma, "unexpected comma; expecting ]")
@@ -284,7 +285,7 @@ fn flush_unnamed_parameters(fields: Vec[ast::Node], pending: Vec[ast::Node]) -> 
 }
 
 fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
-    let opening = expect(parser, token::Kind::Lparen);
+    let opening = expect_and_advance(parser, token::Kind::Lparen);
     if let Some(closing) = eat(parser, token::Kind::Rparen) {
         field_list_node(opening.start, Option::None, closing.start)
     } else {
@@ -325,22 +326,9 @@ fn parse_parameter_list(
             && !(type_parameters && at(parser, token::Kind::Tilde)) {
             let found = current(parser);
             report(parser, found.start, "expected ')', found " + found_token(found));
-            recover_until(
-                parser,
-                Vec::from_array(
-                    [
-                        token::Kind::Comma,
-                        token::Kind::Semicolon,
-                        token::Kind::Rparen,
-                        token::Kind::Rbrack,
-                        token::Kind::Rbrace,
-                    ],
-                ),
-            );
-            if eat(parser, token::Kind::Comma).is_some() {
-                continue
-            }
-            break
+            recover_expression(parser);
+            let _ = consume_comma(parser, closing_kind, "parameter list");
+            continue
         }
         let before = cursor_position(parser);
         let (named, value) = parse_parameter(parser, pending, first, type_parameters);
@@ -366,12 +354,7 @@ fn parse_parameter_list(
                 fields.push(field_node(Option::None, type_value, Option::None))
             }
         }
-        if eat(parser, token::Kind::Comma).is_none() && !at(parser, closing_kind) {
-            report_missing_comma(parser, "parameter list");
-            if !eof(parser) {
-                let _ = advance(parser);
-            }
-        }
+        let _ = consume_comma(parser, closing_kind, "parameter list");
         if !at(parser, closing_kind) {
             let _ = ensure_progress(parser, before, "parameter list");
         }
@@ -667,8 +650,7 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Interface);
     let left = expect(parser, token::Kind::Lbrace);
     let methods: Vec[ast::Node] = Vec::new();
-    let mut incomplete = false;
-    while !at(parser, token::Kind::Rbrace) && !eof(parser) {
+    while !eof(parser) && (at(parser, token::Kind::Tilde) || type_first(peek(parser))) {
         let before = cursor_position(parser);
         if at(parser, token::Kind::Ident)
             && (token::equal(nth(parser, 1).kind, token::Kind::Lparen)
@@ -689,22 +671,18 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
                     field_node(Option::Some(Vec::from_array([name])), signature, Option::None),
                 ),
             )
-        } else if at(parser, token::Kind::Tilde) || type_first(peek(parser)) {
+        } else {
             methods.push(
                 with_comments(
                     parser,
                     field_node(Option::None, parse_interface_term(parser, true), Option::None),
                 ),
             )
-        } else {
-            report(parser, current(parser).start, "expected interface method or type term");
-            incomplete = true;
-            let _ = advance(parser);
         }
         consume_semicolon(parser);
         let _ = ensure_progress(parser, before, "interface methods");
     }
-    let right = expect(parser, token::Kind::Rbrace);
+    let right = expect_and_advance(parser, token::Kind::Rbrace);
     let field_list = field_list_node(left.start, optional_nodes(methods), right.start);
     ast::typed_node(
         ast::Kind::InterfaceType,
@@ -713,7 +691,7 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
         ast::Fields::InterfaceType {
             interface_pos: keyword.start,
             methods: field_list,
-            incomplete: incomplete,
+            incomplete: right.synthetic,
         },
     )
 }
@@ -722,7 +700,7 @@ fn parse_map_type(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Map);
     let _ = expect(parser, token::Kind::Lbrack);
     let key = parse_type(parser);
-    let _ = expect(parser, token::Kind::Rbrack);
+    let _ = expect_and_advance(parser, token::Kind::Rbrack);
     let value = parse_type(parser);
     ast::typed_node(
         ast::Kind::MapType,
@@ -761,7 +739,7 @@ fn parse_chan_type(parser: Parser) -> ast::Node {
 fn parse_parenthesized_type(parser: Parser) -> ast::Node {
     let left = expect(parser, token::Kind::Lparen);
     let type_value = parse_type(parser);
-    let right = close_parentheses(parser);
+    let right = expect_and_advance(parser, token::Kind::Rparen);
     ast::typed_node(
         ast::Kind::ParenExpr,
         left.start,
@@ -785,29 +763,8 @@ fn parse_type(parser: Parser) -> ast::Node {
             let found = current(parser);
             let start = found.start;
             report(parser, start, "expected type, found " + found_token(found));
-            if at(parser, token::Kind::Comma) || at(parser, token::Kind::Colon)
-                || at(parser, token::Kind::Semicolon)
-                || at(parser, token::Kind::Rparen)
-                || at(parser, token::Kind::Rbrack)
-                || at(parser, token::Kind::Rbrace) {
-                return bad_expr(start, start)
-            }
-            if !eof(parser) {
-                let consumed = advance(parser);
-                let mut end = consumed.end;
-                if token::equal(found.kind, token::Kind::Lbrace) {
-                    recover_until(
-                        parser,
-                        Vec::from_array(
-                            [token::Kind::Semicolon, token::Kind::Rbrace, token::Kind::Eof],
-                        ),
-                    );
-                    end = current(parser).start;
-                }
-                bad_expr(start, end)
-            } else {
-                bad_expr(start, start)
-            }
+            recover_expression(parser);
+            bad_expr(start, current(parser).start)
         },
     }
 }

@@ -178,14 +178,13 @@ fn at(parser: Parser, kind: token::Kind) -> bool {
 }
 
 fn at_any(parser: Parser, kinds: Vec[token::Kind]) -> bool {
-    let found = Ref::new(false);
     let current_kind = peek(parser);
     for kind in kinds {
         if token::equal(current_kind, kind) {
-            found.set(true)
+            return true
         }
     }
-    found.get()
+    false
 }
 
 fn eof(parser: Parser) -> bool {
@@ -237,27 +236,30 @@ fn found_token(value: token::Token) -> string {
     }
 }
 
+fn missing_token(parser: Parser, kind: token::Kind) -> token::Token {
+    let found = current(parser);
+    report(parser, found.start, "expected '" + token::name(kind) + "', found " + found_token(found));
+    token::make(kind, token::name(kind), found.start, found.start, true)
+}
+
 fn expect(parser: Parser, kind: token::Kind) -> token::Token {
-    match eat(parser, kind) {
-        Some(value) => value,
-        None => {
-            let found = current(parser);
-            report(
-                parser,
-                found.start,
-                "expected '" + token::name(kind) + "', found " + found_token(found),
-            );
-            token::make(kind, token::name(kind), found.start, found.start, true)
-        },
+    if at(parser, kind) {
+        advance(parser)
+    } else {
+        missing_token(parser, kind)
     }
 }
 
-fn close_parentheses(parser: Parser) -> token::Token {
-    let closing = expect(parser, token::Kind::Rparen);
-    if closing.synthetic && !eof(parser) {
-        let _ = advance(parser);
+fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
+    if at(parser, kind) {
+        advance(parser)
+    } else {
+        let missing = missing_token(parser, kind);
+        if !eof(parser) {
+            let _ = advance(parser);
+        }
+        missing
     }
-    closing
 }
 
 fn report(parser: Parser, offset: isize, message: string) -> () {
@@ -325,27 +327,68 @@ fn report_missing_comma(parser: Parser, context: string) -> () {
     )
 }
 
+fn consume_comma(parser: Parser, closing: token::Kind, context: string) -> Option[token::Token] {
+    if at(parser, closing) {
+        return Option::None
+    }
+    if !at(parser, token::Kind::Comma) {
+        report_missing_comma(parser, context);
+        if eof(parser) {
+            return Option::None
+        }
+    }
+    Option::Some(advance(parser))
+}
+
+fn recover_expression(parser: Parser) -> () {
+    recover_until(
+        parser,
+        Vec::from_array(
+            [
+                token::Kind::Comma,
+                token::Kind::Colon,
+                token::Kind::Semicolon,
+                token::Kind::Rparen,
+                token::Kind::Rbrack,
+                token::Kind::Rbrace,
+            ],
+        ),
+    )
+}
+
+fn recover_statement(parser: Parser) -> () {
+    recover_until(
+        parser,
+        Vec::from_array(
+            [
+                token::Kind::Break,
+                token::Kind::Const,
+                token::Kind::Continue,
+                token::Kind::Defer,
+                token::Kind::Fallthrough,
+                token::Kind::For,
+                token::Kind::Go,
+                token::Kind::Goto,
+                token::Kind::If,
+                token::Kind::Return,
+                token::Kind::Select,
+                token::Kind::Switch,
+                token::Kind::Type,
+                token::Kind::Var,
+            ],
+        ),
+    )
+}
+
 fn consume_semicolon(parser: Parser) -> () {
-    if eat(parser, token::Kind::Semicolon).is_some() {} else if !at(parser, token::Kind::Rparen)
+    if eat(parser, token::Kind::Semicolon).is_none() && !at(parser, token::Kind::Rparen)
         && !at(parser, token::Kind::Rbrace) {
         let found = current(parser);
         report(parser, found.start, "expected ';', found " + found_token(found));
-        if token::equal(found.kind, token::Kind::Lbrack) {
-            recover_until(
-                parser,
-                Vec::from_array(
-                    [
-                        token::Kind::Semicolon,
-                        token::Kind::Rparen,
-                        token::Kind::Rbrace,
-                        token::Kind::Eof,
-                    ],
-                ),
-            )
-        }
-        if !eof(parser) && !at(parser, token::Kind::Semicolon) && !at(parser, token::Kind::Rparen)
-            && !at(parser, token::Kind::Rbrace) {
+        if token::equal(found.kind, token::Kind::Comma) {
             let _ = advance(parser);
+        } else {
+            recover_statement(parser)
         }
     }
 }

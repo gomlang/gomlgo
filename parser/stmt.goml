@@ -266,15 +266,12 @@ fn parse_return_statement(parser: Parser) -> ast::Node {
 
 fn parse_branch_statement(parser: Parser) -> ast::Node {
     let keyword = advance(parser);
-    let label = if !token::equal(keyword.kind, token::Kind::Fallthrough)
-        && at(parser, token::Kind::Ident) {
-        Option::Some(ident_node(advance(parser)))
+    let label = if token::equal(keyword.kind, token::Kind::Goto)
+        || (!token::equal(keyword.kind, token::Kind::Fallthrough) && at(parser, token::Kind::Ident)) {
+        Option::Some(parse_ident(parser))
     } else {
         Option::None
     };
-    if token::equal(keyword.kind, token::Kind::Goto) && label.is_none() {
-        report(parser, current(parser).start, "expected label after goto")
-    }
     let end = match label {
         Some(value) => value.span.end,
         None => keyword.end,
@@ -731,21 +728,15 @@ fn parse_statement(parser: Parser) -> ast::Node {
         _ => if expression_first(kind) && !token::equal(kind, token::Kind::Tilde) {
             parse_labeled_or_simple(parser)
         } else {
-            let consumed = advance(parser);
-            report(parser, consumed.start, "expected statement, found " + found_token(consumed));
-            bad_stmt(consumed.start, consumed.end)
+            let found = current(parser);
+            report(parser, found.start, "expected statement, found " + found_token(found));
+            recover_statement(parser);
+            bad_stmt(found.start, current(parser).start)
         },
     };
     if !ast::kind_equal(statement.kind, ast::Kind::LabeledStmt)
-        && !ast::kind_equal(statement.kind, ast::Kind::BadStmt)
-        && eat(parser, token::Kind::Semicolon).is_none()
-        && !at(parser, token::Kind::Rbrace)
-        && !at(parser, token::Kind::Rparen) {
-        let found = current(parser);
-        report(parser, found.start, "expected ';', found " + found_token(found));
-        if token::equal(found.kind, token::Kind::Comma) {
-            let _ = advance(parser);
-        }
+        && !ast::kind_equal(statement.kind, ast::Kind::BadStmt) {
+        consume_semicolon(parser)
     }
     statement
 }

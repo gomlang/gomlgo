@@ -12,12 +12,11 @@ fn missing_ident(offset: isize) -> ast::Node {
 }
 
 fn parse_ident(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Ident) {
-        ident_node(advance(parser))
+    let name = expect_and_advance(parser, token::Kind::Ident);
+    if name.synthetic {
+        missing_ident(name.start)
     } else {
-        let found = current(parser);
-        report(parser, found.start, "expected 'IDENT', found " + found_token(found));
-        missing_ident(found.start)
+        ident_node(name)
     }
 }
 

@@ -50,7 +50,7 @@ fn parse_operand(parser: Parser) -> ast::Node {
         parser.expr_level.set(saved_level + 1);
         let expression = parse_expression(parser);
         parser.expr_level.set(saved_level);
-        let right = close_parentheses(parser);
+        let right = expect_and_advance(parser, token::Kind::Rparen);
         ast::typed_node(
             ast::Kind::ParenExpr,
             left.start,
@@ -79,12 +79,8 @@ fn parse_operand(parser: Parser) -> ast::Node {
     } else {
         let start = current(parser).start;
         report(parser, start, "expected operand, found " + found_token(current(parser)));
-        if !eof(parser) {
-            let consumed = advance(parser);
-            bad_expr(start, consumed.end)
-        } else {
-            bad_expr(start, start)
-        }
+        recover_statement(parser);
+        bad_expr(start, current(parser).start)
     }
 }
 
@@ -120,16 +116,32 @@ fn parse_selector(parser: Parser, expression: ast::Node) -> ast::Node {
     }
 }
 
-fn parse_index_tail(parser: Parser, first: ast::Node, expressions: bool) -> (
+#[derive(PartialEq, Eq)]
+enum IndexContext {
+    Expression,
+    ArrayField,
+    TypeArguments,
+}
+
+fn parse_index_tail(parser: Parser, first: ast::Node, context: IndexContext) -> (
     Option[Vec[ast::Node]],
     isize,
 ) {
     let mut indices: Option[Vec[ast::Node]] = Option::None;
-    while let Some(comma) = eat(parser, token::Kind::Comma) {
+    loop {
+        let separator = if context == IndexContext::TypeArguments {
+            consume_comma(parser, token::Kind::Rbrack, "type argument list")
+        } else {
+            eat(parser, token::Kind::Comma)
+        };
+        let comma = match separator {
+            Some(value) => value,
+            None => break,
+        };
         if at(parser, token::Kind::Rbrack) || eof(parser) {
             return (indices, comma.start)
         }
-        let next = if expressions {
+        let next = if context == IndexContext::ArrayField {
             parse_expression(parser)
         } else {
             parse_type(parser)
@@ -156,8 +168,8 @@ fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::
     } else {
         let first = parse_expression(parser);
         if !at(parser, token::Kind::Colon) {
-            let (indices, _) = parse_index_tail(parser, first, false);
-            let right = expect(parser, token::Kind::Rbrack);
+            let (indices, _) = parse_index_tail(parser, first, IndexContext::Expression);
+            let right = expect_and_advance(parser, token::Kind::Rbrack);
             parser.expr_level.set(saved_level);
             return index_node(expression, left, first, indices, right)
         }
@@ -184,7 +196,7 @@ fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::
             maximum = Option::Some(bad_expr(colon.end, current(parser).start));
         }
     }
-    let right = expect(parser, token::Kind::Rbrack);
+    let right = expect_and_advance(parser, token::Kind::Rbrack);
     parser.expr_level.set(saved_level);
     ast::typed_node(
         ast::Kind::SliceExpr,
@@ -213,16 +225,9 @@ fn parse_arguments(parser: Parser) -> (Option[Vec[ast::Node]], isize) {
         if let Some(dots) = eat(parser, token::Kind::Ellipsis) {
             ellipsis = dots.start;
         }
-        if at(parser, token::Kind::Rparen) {
+        if consume_comma(parser, token::Kind::Rparen, "argument list").is_none() {
             break
         }
-        if !at(parser, token::Kind::Comma) {
-            report_missing_comma(parser, "argument list");
-            if eof(parser) {
-                break
-            }
-        }
-        let _ = advance(parser);
         if ellipsis >= 0 || at(parser, token::Kind::Rparen) || eof(parser) {
             break
         }
@@ -235,7 +240,7 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
     let (arguments, ellipsis) = parse_arguments(parser);
-    let right = close_parentheses(parser);
+    let right = expect_and_advance(parser, token::Kind::Rparen);
     parser.expr_level.set(saved_level);
     ast::typed_node(
         ast::Kind::CallExpr,
@@ -279,20 +284,11 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node]) -> ast
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
     let elements: Vec[ast::Node] = Vec::new();
-    let mut incomplete = false;
+    let errors = parser.diagnostics.len();
     while !at(parser, token::Kind::Rbrace) && !eof(parser) {
         let before = cursor_position(parser);
-        if at(parser, token::Kind::Lbrace) || expression_first(peek(parser)) {
-            elements.push(parse_literal_element(parser))
-        } else {
-            report(parser, current(parser).start, "expected composite literal element");
-            incomplete = true;
-            let _ = advance(parser);
-        }
-        if eat(parser, token::Kind::Comma).is_some() {} else if !at(parser, token::Kind::Rbrace) {
-            report(parser, current(parser).start, "missing ',' in composite literal");
-            incomplete = true;
-        }
+        elements.push(parse_literal_element(parser));
+        let _ = consume_comma(parser, token::Kind::Rbrace, "composite literal");
         let _ = ensure_progress(parser, before, "composite literal");
     }
     let right = expect(parser, token::Kind::Rbrace);
@@ -314,7 +310,7 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node]) -> ast
                 Option::Some(elements)
             },
             rbrace: right.start,
-            incomplete: incomplete,
+            incomplete: parser.diagnostics.len() > errors,
         },
     )
 }

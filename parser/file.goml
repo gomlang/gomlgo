@@ -57,7 +57,8 @@ fn parse_import_spec(parser: Parser) -> ast::Node {
 
 fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node {
     let names = parse_identifier_list(parser);
-    let type_value = if type_first(peek(parser)) && !at(parser, token::Kind::Assign) {
+    let type_value = if !at(parser, token::Kind::Assign)
+        && (token::equal(declaration_kind, token::Kind::Var) || type_first(peek(parser))) {
         Option::Some(parse_type(parser))
     } else {
         Option::None
@@ -67,24 +68,10 @@ fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node 
     } else {
         Vec::new()
     };
-    let missing_type = token::equal(declaration_kind, token::Kind::Var) && type_value.is_none()
-        && values.is_empty();
-    if missing_type {
-        report(
-            parser,
-            current(parser).start,
-            "expected type, found " + found_token(current(parser)),
-        )
-    }
-    let effective_type = if missing_type {
-        Option::Some(bad_expr(current(parser).start, current(parser).start))
-    } else {
-        type_value
-    };
     let end = if !values.is_empty() {
         values[values.len() - 1].span.end
     } else {
-        match effective_type {
+        match type_value {
             Some(value) => value.span.end,
             None => names[names.len() - 1].span.end,
         }
@@ -96,7 +83,7 @@ fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node 
         end,
         ast::Fields::ValueSpec {
             names: names,
-            type_node: effective_type,
+            type_node: type_value,
             values: if values.is_empty() {
                 Option::None
             } else {
