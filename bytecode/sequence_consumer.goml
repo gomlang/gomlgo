@@ -1,0 +1,101 @@
+package bytecode;
+
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+
+fn generated_yield_signature(builder: FunctionBuilder, sequence: RegisterId) -> Result[
+    go_types::TypeId,
+    string,
+] {
+    let signature = builder.register_types[sequence.value];
+    let go_types::TypeKind::Signature { params, .. } = go_types::type_data(
+        builder.world,
+        go_types::underlying(builder.world, signature),
+    ).kind else {
+        return Result::Err("collection input must be an iterator")
+    };
+    let arguments = signature_tuple_variables(builder, params)?;
+    if arguments.len() != 1 {
+        return Result::Err("iterator requires one yield parameter")
+    }
+    Result::Ok(arguments[0].type_id)
+}
+
+fn emit_sequence_consumer(builder: FunctionBuilder, node: syntax::NodeId, kind: CollectionIntrinsic) -> Result[
+    (),
+    string,
+] {
+    let (parameters, results, arity) = match kind {
+        CollectionIntrinsic::MapCollect => (1, 1, 2),
+        CollectionIntrinsic::MapInsert => (2, 0, 2),
+        CollectionIntrinsic::SliceCollect => (1, 1, 1),
+        CollectionIntrinsic::SliceAppendSeq => (2, 1, 1),
+        _ => return Result::Err("invalid sequence consumer"),
+    };
+    if builder.parameters.len() != parameters || builder.results.len() != results {
+        return Result::Err("sequence consumer has an invalid signature")
+    }
+    let source = builder.parameters[parameters - 1];
+    let destination = if parameters == 1 {
+        builder.results[0]
+    } else {
+        builder.parameters[0]
+    };
+    if kind == CollectionIntrinsic::MapCollect {
+        let value = generated_map_result(builder, node, Option::None)?;
+        let target = local_place(builder, node, destination)?;
+        emit(builder, node, InstructionKind::Store { target, value })?
+    }
+    let sequence = load_generated_local(builder, node, source)?;
+    let signature = generated_yield_signature(builder, sequence)?;
+    let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
+    let state = ensure_local(builder, Option::None, "$range", int_type)?;
+    let body = generated_builder(builder, node, signature, "$consume", Option::None)?;
+    let captures: Vec[LocalId] = Vec::new();
+    let local = capture_generated_local(builder, body, captures, state)?;
+    let target = capture_generated_local(builder, body, captures, destination)?;
+    initialize_generated_signature(body)?;
+    if body.parameters.len() != arity || body.results.len() != 1 {
+        return Result::Err("collection iterator has an invalid yield signature")
+    }
+    emit(body, node, InstructionKind::RangeEnter { local })?;
+    if arity == 2 {
+        let map = load_generated_local(body, node, target)?;
+        let key = load_generated_local(body, node, body.parameters[0])?;
+        let value = load_generated_local(body, node, body.parameters[1])?;
+        emit(body, node, InstructionKind::MapSet { map, key, value })?
+    } else {
+        let place = local_place(body, node, target)?;
+        let type_id = body.locals[target.value].type_id;
+        let slice = emit_load(body, node, place, type_id)?;
+        let item = load_generated_local(body, node, body.parameters[0])?;
+        let value = new_register(body, type_id);
+        emit(
+            body,
+            node,
+            InstructionKind::Call {
+                results: Vec::from_array([value]),
+                target: CallTarget::Builtin(BuiltinKind::Append),
+                arguments: Vec::from_array([slice, item]),
+                variadic: false,
+            },
+        )?;
+        emit(body, node, InstructionKind::Store { target: place, value })?
+    }
+    finish_range_iteration(body, node, local, Option::None)?;
+    builder.generated_functions.push(finish_function(body, node)?);
+    call_generated_iterator(
+        builder,
+        node,
+        body,
+        captures,
+        state,
+        CallTarget::Dynamic(sequence),
+        Vec::new(),
+    )?;
+    if results == 1 {
+        let result = load_generated_local(builder, node, destination)?;
+        terminate(builder, node, TerminatorKind::Return { values: Vec::from_array([result]) })?
+    }
+    Result::Ok(())
+}

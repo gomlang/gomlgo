@@ -10,6 +10,8 @@ enum CollectionIntrinsic {
     SliceAll,
     SliceBackward,
     SliceChunk,
+    SliceCollect,
+    SliceAppendSeq,
     MapKeys,
     MapValues,
     MapAll,
@@ -28,6 +30,8 @@ fn collection_intrinsic(import_path: string, symbol: string) -> Option[Collectio
         ("slices", "All") => Option::Some(CollectionIntrinsic::SliceAll),
         ("slices", "Backward") => Option::Some(CollectionIntrinsic::SliceBackward),
         ("slices", "Chunk") => Option::Some(CollectionIntrinsic::SliceChunk),
+        ("slices", "Collect") => Option::Some(CollectionIntrinsic::SliceCollect),
+        ("slices", "AppendSeq") => Option::Some(CollectionIntrinsic::SliceAppendSeq),
         ("maps", "Keys") => Option::Some(CollectionIntrinsic::MapKeys),
         ("maps", "Values") => Option::Some(CollectionIntrinsic::MapValues),
         ("maps", "All") => Option::Some(CollectionIntrinsic::MapAll),
@@ -92,7 +96,7 @@ fn lower_collection_function(
             node,
             kind,
         )?,
-        CollectionIntrinsic::MapCollect | CollectionIntrinsic::MapInsert => emit_map_insert(
+        CollectionIntrinsic::MapCollect | CollectionIntrinsic::MapInsert | CollectionIntrinsic::SliceCollect | CollectionIntrinsic::SliceAppendSeq => emit_sequence_consumer(
             builder,
             node,
             kind,
