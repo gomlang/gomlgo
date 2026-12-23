@@ -65,3 +65,39 @@ fn streams_long_strings_and_nested_fields_across_output_chunks() -> () {
     );
     testing::assert(check_encoding(list) > 3)
 }
+
+#[test]
+fn visits_call_fields_in_order_after_a_large_child_flushes() -> () {
+    let name = "x".repeat(JSON_CHUNK_SIZE + 1);
+    let end = name.byte_len();
+    let function = ident(0, end, name);
+    let arguments = Vec::from_array([ident(end + 1, end + 2, "x")]);
+    let typed = typed_node(
+        Kind::CallExpr,
+        0,
+        end + 3,
+        Fields::CallExpr {
+            fun: function,
+            lparen: end,
+            args: Option::Some(arguments),
+            ellipsis: -1,
+            rparen: end + 2,
+        },
+    );
+    let named = node(
+        Kind::CallExpr,
+        0,
+        end + 3,
+        Vec::from_array(
+            [
+                field("fun", node_value(function)),
+                field("lparen", int_value(end)),
+                field("args", nodes(arguments)),
+                field("ellipsis", int_value(-1)),
+                field("rparen", int_value(end + 2)),
+            ],
+        ),
+    );
+    testing::assert_eq(encode(typed), json::encode(to_json(named)));
+    testing::assert(check_encoding(typed) > 1)
+}
