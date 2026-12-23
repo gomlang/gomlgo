@@ -573,6 +573,7 @@ pub enum LocalValue {
         writable: Option[Ref[bool]],
     },
     Map(MapHandle),
+    MapInteger(Ref[IntegerMapOperand]),
     Channel(isize),
     Function(Option[FunctionValue]),
     RangeLoop(RangeLoop),

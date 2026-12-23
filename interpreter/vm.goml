@@ -146,7 +146,7 @@ const UNMATCHABLE_MAP_HASH: u64 = 0;
 struct MapEntry {
     hash: u64,
     key: Value,
-    value: Value,
+    value: MapElement,
     generation: isize,
     next: isize,
 }
@@ -220,6 +220,7 @@ struct VmState {
     constant_values: HashMap[string, Vec[CachedConstant]],
     interface_methods: HashMap[(isize, isize), InterfaceMethod],
     frame_slots: Vec[FrameSlots],
+    unit_value: Value,
     false_value: Value,
     true_value: Value,
     empty_captures: Vec[CellId],
@@ -3495,7 +3496,7 @@ fn grow_map_buckets(entries: Vec[MapEntry], buckets: Vec[isize]) -> () {
     }
 }
 
-fn map_entry_index[K: MapKey](state: VmState, map: MapValue, key: K, hash: u64) -> Result[
+fn map_entry_index[K: MapOperand](state: VmState, map: MapValue, key: K, hash: u64) -> Result[
     (isize, isize),
     string,
 ] {
@@ -3529,7 +3530,7 @@ fn map_entry_index[K: MapKey](state: VmState, map: MapValue, key: K, hash: u64) 
     Result::Ok((-1, -1))
 }
 
-fn map_access_hash[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[u64, string] {
+fn map_access_hash[K: MapOperand](state: VmState, handle: MapHandle, key: K) -> Result[u64, string] {
     match key.key_hash(state) {
         Ok(hash) => Result::Ok(hash),
         Err(message) => {
@@ -3550,10 +3551,12 @@ fn map_access_hash[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Resu
     }
 }
 
-fn map_lookup[K: MapKey](state: VmState, handle: MapHandle, key: K, value_type: go_types::TypeId) -> Result[
-    (Value, bool),
-    string,
-] {
+fn map_lookup[K: MapOperand](
+    state: VmState,
+    handle: MapHandle,
+    key: K,
+    value_type: go_types::TypeId,
+) -> Result[(MapElement, bool), string] {
     let hash = map_access_hash(state, handle, key)?;
     if let Some(storage) = handle {
         let map = storage.get();
@@ -3563,10 +3566,13 @@ fn map_lookup[K: MapKey](state: VmState, handle: MapHandle, key: K, value_type: 
             return Result::Ok((map.entries[index].value, true))
         }
     }
-    Result::Ok((runtime_zero_value(state, value_type)?, false))
+    Result::Ok((MapElement { stored: runtime_zero_value(state, value_type)? }, false))
 }
 
-fn map_set[K: MapKey](state: VmState, handle: MapHandle, key: K, value: Value) -> Result[(), string] {
+fn map_set[K: MapOperand, V: MapOperand](state: VmState, handle: MapHandle, key: K, value: V) -> Result[
+    (),
+    string,
+] {
     let storage = handle.ok_or("assignment to entry in nil map")?;
     let hash = key.key_hash(state)?;
     let mut map = storage.get();
@@ -3575,7 +3581,7 @@ fn map_set[K: MapKey](state: VmState, handle: MapHandle, key: K, value: Value) -
     if index >= 0 {
         let mut entry = map.entries[index];
         entry.key = key.stored_key(Option::Some(entry.key));
-        entry.value = copy_value(value);
+        entry.value = value.stored_value(Option::Some(entry.value));
         map.entries[index] = entry;
         return Result::Ok(())
     }
@@ -3609,7 +3615,7 @@ fn map_set[K: MapKey](state: VmState, handle: MapHandle, key: K, value: Value) -
     let entry = MapEntry {
         hash,
         key: key.stored_key(Option::None),
-        value: copy_value(value),
+        value: value.stored_value(Option::None),
         generation: map.generation,
         next,
     };
@@ -3623,7 +3629,7 @@ fn map_set[K: MapKey](state: VmState, handle: MapHandle, key: K, value: Value) -
     Result::Ok(())
 }
 
-fn map_delete[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[(), string] {
+fn map_delete[K: MapOperand](state: VmState, handle: MapHandle, key: K) -> Result[(), string] {
     let hash = map_access_hash(state, handle, key)?;
     let Some(storage) = handle else {
         return Result::Ok(());
@@ -3640,8 +3646,8 @@ fn map_delete[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[()
         }
         map.entries[index] = MapEntry {
             hash: UNMATCHABLE_MAP_HASH,
-            key: Value::Local(LocalValue::Unit),
-            value: Value::Local(LocalValue::Unit),
+            key: state.unit_value,
+            value: MapElement { stored: state.unit_value },
             generation: 0,
             next: map.free_head,
         };
@@ -3770,7 +3776,7 @@ fn new_map_iterator(state: VmState, frame: Frame, register: isize, handle: MapHa
 }
 
 fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
-    Option[(Value, Value)],
+    Option[(Value, MapElement)],
     string,
 ] {
     if id < 0 || id >= frame.map_iterators.len() {
@@ -6650,9 +6656,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             Result::Ok(())
         },
         bytecode::InstructionKind::MapSet { map, key, value } => match register(frame, map)? {
-            Value::Local(LocalValue::Map(handle)) => match register_map_key(frame, key) {
-                Some(integer) => map_set(state, handle, integer, register(frame, value)?),
-                None => map_set(state, handle, register(frame, key)?, register(frame, value)?),
+            Value::Local(LocalValue::Map(handle)) => match integer_map_operand(frame, key) {
+                Some(integer) => store_map_register(state, frame, handle, integer, value),
+                None => store_map_register(state, frame, handle, register(frame, key)?, value),
             },
             _ => Result::Err("map assignment target is not a map"),
         },
@@ -6680,7 +6686,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 Some((entry_key, entry_value)) => {
                     set_register(frame, key, entry_key)?;
                     if let Some(target) = value {
-                        set_register(frame, target, entry_value)?
+                        set_map_result(frame, target, entry_value)?
                     }
                     set_register(frame, ok, state.true_value)
                 },
@@ -9737,6 +9743,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         constant_values: HashMap::new(),
         interface_methods: HashMap::new(),
         frame_slots: Vec::new(),
+        unit_value: Value::Local(LocalValue::Unit),
         false_value: Value::Local(LocalValue::Bool(false)),
         true_value: Value::Local(LocalValue::Bool(true)),
         empty_captures: Vec::new(),
