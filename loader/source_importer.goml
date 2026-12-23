@@ -334,39 +334,23 @@ fn package_name_from_sources(sources: Vec[checker::SourceFile], import_path: str
     parts[parts.len() - 1]
 }
 
-fn discovered_import_used(result: checker::CheckResult, import_path: string) -> bool {
-    for fact in result.info.uses {
-        match fact.object {
-            Some(object_id) => {
-                let object = result.world.objects[object_id.value];
-                match object.imported_package {
-                    Some(package_id) => if object.kind == go_types::ObjectKind::PackageName
-                        && result.world.packages[package_id.value].path == import_path {
-                        return true
-                    },
-                    None => {},
+fn record_import_paths(
+    world: go_types::World,
+    facts: Vec[checker::ObjectFact],
+    dots_only: bool,
+    paths: collections::IndexSet[string],
+) -> () {
+    for fact in facts {
+        if let Some(object_id) = fact.object {
+            let object = world.objects[object_id.value];
+            if object.kind == go_types::ObjectKind::PackageName
+                && (!dots_only || object.name == ".") {
+                if let Some(package_id) = object.imported_package {
+                    let _ = paths.insert(world.packages[package_id.value].path);
                 }
-            },
-            None => {},
+            }
         }
     }
-    for fact in result.info.defs {
-        match fact.object {
-            Some(object_id) => {
-                let object = result.world.objects[object_id.value];
-                match object.imported_package {
-                    Some(package_id) => if object.kind == go_types::ObjectKind::PackageName
-                        && object.name == "."
-                        && result.world.packages[package_id.value].path == import_path {
-                        return true
-                    },
-                    None => {},
-                }
-            },
-            None => {},
-        }
-    }
-    false
 }
 
 fn discover_api_imports(
@@ -402,9 +386,12 @@ fn discover_api_imports(
         go_types::new_world(),
         requested_names,
     );
+    let used: collections::IndexSet[string] = collections::IndexSet::new();
+    record_import_paths(checked.world, checked.info.uses, false, used);
+    record_import_paths(checked.world, checked.info.defs, true, used);
     let result: collections::IndexSet[string] = collections::IndexSet::new();
     for dependency in imports {
-        if discovered_import_used(checked, dependency) {
+        if used.contains(dependency) {
             let _ = result.insert(dependency);
         }
     }
@@ -452,6 +439,15 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
         return Result::Err("unsafe is built in")
     }
     state.loading.push(import_path);
+    let result = load_package_sources(state, import_path, allow_diagnostics);
+    let _ = state.loading.pop();
+    result
+}
+
+fn load_package_sources(state: LoadState, import_path: string, allow_diagnostics: bool) -> Result[
+    checker::CheckResult,
+    string,
+] {
     let sources = selected_sources_cached(state, import_path)?;
     let imports: collections::IndexSet[string] = collections::IndexSet::new();
     for source in sources {
@@ -474,32 +470,26 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
         },
         None => Option::None,
     };
-    let selected_imports = if api_only {
+    let selected_imports = if api_only && !imports.is_empty() {
         discover_api_imports(state, package_path, sources, imports, requested_names)?
     } else {
         imports
     };
     for dependency in selected_imports {
-        if !state.loaded.contains(dependency) {
-            match load_package(state, dependency, false) {
-                Ok(checked) => {
-                    state.world = checked.world;
-                },
-                Err(message) => if !allow_diagnostics {
-                    return Result::Err(message)
-                } else {
-                    state.config.checker_config.import_errors.push(
-                        checker::ImportFailure {
-                            path: dependency,
-                            message: if message.starts_with("package not found: ") {
-                                missing_import_message(state.config, dependency)
-                            } else {
-                                message
-                            },
-                        },
-                    )
-                },
+        if let Err(message) = load_dependency(state, dependency) {
+            if !allow_diagnostics {
+                return Result::Err(message)
             }
+            state.config.checker_config.import_errors.push(
+                checker::ImportFailure {
+                    path: dependency,
+                    message: if message.starts_with("package not found: ") {
+                        missing_import_message(state.config, dependency)
+                    } else {
+                        message
+                    },
+                },
+            )
         }
     }
     let checker_config = state.config.checker_config;
@@ -522,7 +512,6 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
         requested_names,
     );
     state.world = result.world;
-    let _ = state.loading.pop();
     let failure = if result.diagnostics.is_empty() {
         ""
     } else {
@@ -577,13 +566,17 @@ pub fn check_import_path_acceptance_in_session(session: LoadSession, import_path
     (),
     string,
 ] {
-    match session.state.loaded.get(import_path) {
+    load_dependency(session.state, import_path)
+}
+
+fn load_dependency(state: LoadState, import_path: string) -> Result[(), string] {
+    match state.loaded.get(import_path) {
         Some(package_value) => if package_value.failure == "" {
             Result::Ok(())
         } else {
             Result::Err(package_value.failure)
         },
-        None => load_package(session.state, import_path, false).map(|_| ()),
+        None => load_package(state, import_path, false).map(|_| ()),
     }
 }
 
@@ -711,6 +704,9 @@ pub fn check_sources_with_diagnostics(
                     config.checker_config.enable_alias = false;
                 } else if value.contains("// -gotypesalias=1") {
                     config.checker_config.enable_alias = true;
+                }
+                if !value.contains("// -lang=") {
+                    continue
                 }
                 for line in text::split(value, "\n") {
                     if line.starts_with("// -lang=") {
