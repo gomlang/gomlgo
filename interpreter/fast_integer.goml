@@ -1,0 +1,317 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+struct FastIntegerOperation {
+    operation: bytecode::BinaryOp,
+    left: isize,
+    right: isize,
+    target: isize,
+    width: isize,
+}
+
+struct FastIntegerStore {
+    capture: isize,
+    source: isize,
+}
+
+enum FastIntegerResult {
+    Nothing,
+    Integer {
+        source: isize,
+        layout: ScalarLayout,
+    },
+    Yield,
+}
+
+struct FastIntegerFunction {
+    inputs: Vec[ScalarLayout],
+    values: Vec[u64],
+    operations: Vec[FastIntegerOperation],
+    stores: Vec[FastIntegerStore],
+    result: FastIntegerResult,
+    steps: isize,
+}
+
+fn fast_integer_slot(slots: Vec[isize], index: isize) -> Option[isize] {
+    if index < 0 || index >= slots.len() || slots[index] < 0 {
+        Option::None
+    } else {
+        Option::Some(slots[index])
+    }
+}
+
+fn fast_integer_yield(function: bytecode::BytecodeFunction) -> bool {
+    let entry = function.blocks[0];
+    if function.captures.is_empty() || function.results.len() != 1 || entry.instructions.is_empty() {
+        return false
+    }
+    let bytecode::InstructionKind::RangeEnter { local } = entry.instructions[0].kind else {
+        return false
+    };
+    let bytecode::TerminatorKind::Jump { target, arguments } = entry.terminator.kind else {
+        return false
+    };
+    if local.value != 0 || !arguments.is_empty() || target.value <= 0
+        || target.value >= function.blocks.len() {
+        return false
+    }
+    let resume = function.blocks[target.value];
+    if !resume.parameters.is_empty() || resume.instructions.len() != 1 {
+        return false
+    }
+    let bytecode::InstructionKind::RangeYield { local, target, exit: None } = resume.instructions[0].kind else {
+        return false
+    };
+    let bytecode::TerminatorKind::Return { values } = resume.terminator.kind else {
+        return false
+    };
+    local.value == 0 && values.len() == 1 && values[0].value == target.value
+}
+
+fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFunction) -> Option[
+    FastIntegerFunction,
+] {
+    if function.entry.value != 0 || function.results.len() > 1
+        || (function.blocks.len() != 1 && function.blocks.len() != 3) {
+        return Option::None
+    }
+    let block = function.blocks[0];
+    let yielding = function.blocks.len() == 3;
+    if !block.parameters.is_empty() || block.instructions.is_empty()
+        || (yielding && !fast_integer_yield(function)) {
+        return Option::None
+    }
+    let inputs: Vec[ScalarLayout] = Vec::new();
+    let values: Vec[u64] = Vec::new();
+    let locals = empty_fast_places(function.locals.len());
+    let captures = function.captures.len();
+    for index in 0..(captures + function.parameters.len()) {
+        let local = if index < captures {
+            function.captures[index]
+        } else {
+            function.parameters[index - captures]
+        };
+        if local.value != index || index >= locals.len() {
+            return Option::None
+        }
+        let layout = scalar_layout(world, function.locals[index].type_id);
+        if layout.width <= 1 {
+            return Option::None
+        }
+        if !yielding || index != 0 {
+            locals[index] = index;
+        }
+        inputs.push(layout);
+        values.push(0.to_u64())
+    }
+    for index in inputs.len()..function.locals.len() {
+        let layout = scalar_layout(world, function.locals[index].type_id);
+        if layout.width <= 1
+            && !(yielding && index == function.results[0].value && layout.width == 1) {
+            return Option::None
+        }
+    }
+    let registers = empty_fast_places(function.register_types.len());
+    let places = empty_fast_places(function.place_count);
+    let operations: Vec[FastIntegerOperation] = Vec::new();
+    let first = if yielding {
+        1
+    } else {
+        0
+    };
+    for index in first..block.instructions.len() {
+        match block.instructions[index].kind {
+            bytecode::InstructionKind::LocalPlace { target, local } if target.value >= 0
+                && target.value < places.len()
+                && local.value >= first
+                && local.value < locals.len() => {
+                places[target.value] = local.value;
+            },
+            bytecode::InstructionKind::Load { target, source } if target.value >= 0
+                && target.value < registers.len() => {
+                let local = fast_integer_slot(places, source.value)?;
+                registers[target.value] = fast_integer_slot(locals, local)?;
+            },
+            bytecode::InstructionKind::Store { target, value } => {
+                let local = fast_integer_slot(places, target.value)?;
+                locals[local] = fast_integer_slot(registers, value.value)?;
+            },
+            bytecode::InstructionKind::RenewLocal { local } if local.value >= inputs.len()
+                && local.value < locals.len() => {
+                locals[local.value] = -1;
+            },
+            bytecode::InstructionKind::Constant { target, type_id, constant_kind, exact } if target.value
+                >= 0
+                && target.value < registers.len() => {
+                let Ok(Value::Local(LocalValue::Integer { bits, .. })) = constant_value(
+                    world,
+                    type_id,
+                    constant_kind,
+                    exact,
+                ) else {
+                    return Option::None
+                };
+                registers[target.value] = values.len();
+                values.push(bits)
+            },
+            bytecode::InstructionKind::Binary { target, op, left, right } if target.value >= 0
+                && target.value < registers.len() => {
+                match op {
+                    bytecode::BinaryOp::Add | bytecode::BinaryOp::Subtract | bytecode::BinaryOp::Multiply | bytecode::BinaryOp::BitAnd | bytecode::BinaryOp::BitOr | bytecode::BinaryOp::BitXor | bytecode::BinaryOp::AndNot => {},
+                    _ => return Option::None,
+                }
+                let layout = scalar_layout(world, function.register_types[target.value]);
+                if layout.width <= 1 {
+                    return Option::None
+                }
+                let a = fast_integer_slot(registers, left.value)?;
+                let b = fast_integer_slot(registers, right.value)?;
+                operations.push(
+                    FastIntegerOperation {
+                        operation: op,
+                        left: a,
+                        right: b,
+                        target: values.len(),
+                        width: layout.width,
+                    },
+                );
+                registers[target.value] = values.len();
+                values.push(0.to_u64())
+            },
+            _ => return Option::None,
+        }
+    }
+    let stores: Vec[FastIntegerStore] = Vec::new();
+    for index in first..captures {
+        if locals[index] != index {
+            stores.push(FastIntegerStore { capture: index, source: locals[index] })
+        }
+    }
+    let result = if yielding {
+        FastIntegerResult::Yield
+    } else {
+        let bytecode::TerminatorKind::Return { values } = block.terminator.kind else {
+            return Option::None
+        };
+        if values.len() != function.results.len() {
+            return Option::None
+        }
+        if values.is_empty() {
+            FastIntegerResult::Nothing
+        } else {
+            let source = fast_integer_slot(registers, values[0].value)?;
+            let layout = scalar_layout(world, function.register_types[values[0].value]);
+            if layout.width <= 1 {
+                return Option::None
+            }
+            FastIntegerResult::Integer { source, layout }
+        }
+    };
+    let steps = block.instructions.len()
+        + if yielding {
+            3
+        } else {
+            1
+        };
+    Option::Some(FastIntegerFunction { inputs, values, operations, stores, result, steps })
+}
+
+fn execute_fast_integer_call(
+    state: VmState,
+    frame: Frame,
+    function: FastIntegerFunction,
+    arguments: Vec[bytecode::RegisterId],
+    captures: Vec[CellId],
+    results: Vec[bytecode::RegisterId],
+) -> Option[Result[(), string]] {
+    if !fast_steps_available(state, function.steps) {
+        return Option::None
+    }
+    let values = function.values;
+    let mut first = 0;
+    if let FastIntegerResult::Yield = function.result {
+        let cell = captures[0].value;
+        if !cell_valid(state.memory, cell) {
+            return Option::None
+        }
+        let Value::Local(LocalValue::RangeLoop(active)) = cell_value(state.memory, cell) else {
+            return Option::None
+        };
+        let RangePhase::Ready = active.phase.get() else {
+            return Option::None
+        };
+        first = 1;
+    }
+    for index in first..captures.len() {
+        let cell = captures[index].value;
+        if !function.stores.is_empty() {
+            for previous in first..index {
+                if captures[previous].value == cell {
+                    return Option::None
+                }
+            }
+        }
+        if !cell_valid(state.memory, cell) {
+            return Option::None
+        }
+        let Value::Local(LocalValue::Integer { bits, width, signed }) = cell_value(
+            state.memory,
+            cell,
+        ) else {
+            return Option::None
+        };
+        let layout = function.inputs[index];
+        if width != layout.width || signed != layout.signed {
+            return Option::None
+        }
+        values[index] = bits;
+    }
+    for index in 0..arguments.len() {
+        let Ok((bits, width, signed)) = integer_register(frame, arguments[index]) else {
+            return Option::None
+        };
+        let target = captures.len() + index;
+        let layout = function.inputs[target];
+        if width != layout.width || signed != layout.signed {
+            return Option::None
+        }
+        values[target] = bits;
+    }
+    for op in function.operations {
+        let left = values[op.left];
+        let right = values[op.right];
+        let bits = match op.operation {
+            bytecode::BinaryOp::Add => left + right,
+            bytecode::BinaryOp::Subtract => left - right,
+            bytecode::BinaryOp::Multiply => left * right,
+            bytecode::BinaryOp::BitAnd => left & right,
+            bytecode::BinaryOp::BitOr => left | right,
+            bytecode::BinaryOp::BitXor => left ^ right,
+            bytecode::BinaryOp::AndNot => left & (maximum_uint64() ^ right),
+            _ => return Option::None,
+        };
+        values[op.target] = normalize_integer(bits, op.width);
+    }
+    consume_fast_steps(state, function.steps);
+    for store in function.stores {
+        let layout = function.inputs[store.capture];
+        let value = integer_value(values[store.source], layout.width, layout.signed);
+        set_cell_value(state.memory, captures[store.capture].value, value)
+    }
+    Option::Some(
+        match function.result {
+            FastIntegerResult::Nothing => Result::Ok(()),
+            FastIntegerResult::Yield => set_register(frame, results[0], state.true_value),
+            FastIntegerResult::Integer { source, layout } => set_small_integer_register(
+                state,
+                frame,
+                results[0],
+                values[source],
+                layout.width,
+                layout.signed,
+            ),
+        },
+    )
+}

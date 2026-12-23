@@ -295,6 +295,7 @@ enum FastExpression {
 
 enum FastFunction {
     Unavailable,
+    Integer(FastIntegerFunction),
     Constant {
         value: Value,
         steps: isize,
@@ -1890,7 +1891,10 @@ fn fast_binary_function(world: go_types::World, function: bytecode::BytecodeFunc
 
 fn fast_function(world: go_types::World, function: bytecode::BytecodeFunction) -> FastFunction {
     match fast_constant_function(world, function) {
-        FastFunction::Unavailable => fast_binary_function(world, function),
+        FastFunction::Unavailable => match fast_integer_function(world, function) {
+            Some(plan) => FastFunction::Integer(plan),
+            None => fast_binary_function(world, function),
+        },
         value => value,
     }
 }
@@ -2785,25 +2789,35 @@ fn fast_borrow_call_operand(
     }
 }
 
-fn execute_fast_static_call(
+fn execute_fast_call(
     state: VmState,
     frame: Frame,
     function_id: bytecode::FunctionId,
     arguments: Vec[bytecode::RegisterId],
+    captures: Vec[CellId],
     results: Vec[bytecode::RegisterId],
 ) -> Option[Result[(), string]] {
     if function_id.value < 0 || function_id.value >= state.fast_functions.len()
         || function_id.value >= state.program.functions.len()
-        || results.len() != 1 {
+        || results.len() > 1 {
         return Option::None
     }
     let function = state.program.functions[function_id.value];
-    if arguments.len() != function.parameters.len()
+    if arguments.len() != function.parameters.len() || captures.len() != function.captures.len()
+        || results.len() != function.results.len()
         || state.depth.get() >= state.config.max_call_depth {
         return Option::None
     }
     match state.fast_functions[function_id.value] {
         FastFunction::Unavailable => Option::None,
+        FastFunction::Integer(plan) => execute_fast_integer_call(
+            state,
+            frame,
+            plan,
+            arguments,
+            captures,
+            results,
+        ),
         FastFunction::Constant { value, steps } => {
             if !fast_steps_available(state, steps) {
                 return Option::None
@@ -6818,17 +6832,16 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         let location = frame_location(frame, instruction.location);
                         let outcome = match direct {
                             Some(function) => {
-                                if captures.is_empty() {
-                                    if let Some(result) = execute_fast_static_call(
-                                        state,
-                                        frame,
-                                        function,
-                                        arguments,
-                                        results,
-                                    ) {
-                                        result?;
-                                        return Result::Ok(0)
-                                    }
+                                if let Some(result) = execute_fast_call(
+                                    state,
+                                    frame,
+                                    function,
+                                    arguments,
+                                    captures,
+                                    results,
+                                ) {
+                                    result?;
+                                    return Result::Ok(0)
                                 }
                                 execute_function(
                                     state,
