@@ -1,0 +1,94 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+#[go_ffi("gomlgo/nativebridge", "NewCallbackPanicValue")]
+extern fn new_callback_panic_value(queue: HostValueRef, slot: isize) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "CallbackPanicReference")]
+extern fn callback_panic_reference(value: HostValueRef) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "CallbackPanicActive")]
+extern fn callback_panic_active(reference: HostValueRef) -> bool;
+
+#[go_ffi("gomlgo/nativebridge", "CallbackPanicSlot")]
+extern fn callback_panic_slot(queue: HostValueRef, value: HostValueRef) -> isize;
+
+struct NativeCallbackPanic {
+    reference: HostValueRef,
+    payload: Option[PanicPayload],
+}
+
+fn retain_callback_panic(queue: NativeCallbackQueue, payload: PanicPayload) -> Result[
+    HostValueRef,
+    string,
+] {
+    let slots = queue.panics;
+    let free = queue.vacant_panics;
+    if free.is_empty() && !slots.is_empty() && slots.len() == slots.capacity() {
+        for index in 0..slots.len() {
+            let reference = slots[index].reference;
+            if !callback_panic_active(reference) {
+                slots[index] = NativeCallbackPanic { reference, payload: Option::None };
+                free.push(index)
+            }
+        }
+        if free.len() * 2 < slots.len() {
+            slots.reserve(slots.len() + 1)
+        }
+    }
+    let index = free.pop().unwrap_or(slots.len());
+    let value = new_callback_panic_value(queue.value, index);
+    if !native_host_value_valid(value) {
+        return Result::Err("native callback panic queue is invalid")
+    }
+    let entry = NativeCallbackPanic {
+        reference: callback_panic_reference(value),
+        payload: Option::Some(payload),
+    };
+    if index == slots.len() {
+        slots.push(entry)
+    } else {
+        slots[index] = entry;
+    }
+    Result::Ok(value)
+}
+
+fn callback_panic_value(state: VmState, payload: PanicPayload) -> Result[HostValueRef, string] {
+    if payload.nil_interface {
+        return Result::Ok(new_native_panic_nil())
+    }
+    let (value, type_id) = match payload.value {
+        Value::Interface { dynamic_type: Some(type_id), value: Some(inner), .. } => (
+            inner.get(),
+            type_id,
+        ),
+        value => (value, payload.type_id),
+    };
+    let world = state.program.world;
+    if let Value::Host { value, .. } = value {
+        let faults = state.program.runtime_faults;
+        if type_id.value == faults.error_string.value || type_id.value == faults.panic_nil.value
+            || go_types::is_interface(world, type_id) {
+            return Result::Ok(value)
+        }
+    }
+    if let go_types::TypeKind::Basic { untyped: false, .. } = go_types::type_data(
+        world,
+        go_types::unalias(world, type_id),
+    ).kind {
+        return native_argument(state, value, type_id, native_runtime_type_key(world, type_id)?)
+    }
+    let queue = state.native_callback_queue.get().ok_or("native callback panic has no queue")?;
+    retain_callback_panic(queue, payload)
+}
+
+fn saved_callback_panic(state: VmState, value: HostValueRef) -> Option[PanicPayload] {
+    let queue = state.native_callback_queue.get()?;
+    let index = callback_panic_slot(queue.value, value);
+    if index < 0 || index >= queue.panics.len() {
+        Option::None
+    } else {
+        queue.panics[index].payload
+    }
+}

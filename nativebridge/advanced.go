@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 type CallbackInvocation struct {
@@ -710,6 +711,49 @@ func CallbackCompletionAppend(completionValue any, value any) {
 		return
 	}
 	completion.result.Values = append(completion.result.Values, Clone(ref))
+}
+
+type callbackPanic struct {
+	queue *CallbackQueue
+	slot  int
+}
+
+func NewCallbackPanicValue(queueValue any, slot int) any {
+	queue, ok := callbackQueueValue(queueValue)
+	if !ok || slot < 0 {
+		return reflect.Value{}
+	}
+	return reflect.ValueOf(&callbackPanic{queue: queue, slot: slot})
+}
+
+func callbackPanicValue(value any) *callbackPanic {
+	ref, ok := value.(reflect.Value)
+	if !ok || !ref.IsValid() || !ref.CanInterface() {
+		return nil
+	}
+	payload, _ := ref.Interface().(*callbackPanic)
+	return payload
+}
+
+func CallbackPanicReference(value any) any {
+	return weak.Make(callbackPanicValue(value))
+}
+
+func CallbackPanicActive(reference any) bool {
+	ptr, ok := reference.(weak.Pointer[callbackPanic])
+	return ok && ptr.Value() != nil
+}
+
+func CallbackPanicSlot(queueValue, value any) int {
+	payload := callbackPanicValue(value)
+	if payload == nil {
+		return -1
+	}
+	queue, ok := callbackQueueValue(queueValue)
+	if !ok || payload.queue != queue {
+		return -1
+	}
+	return payload.slot
 }
 
 func CallbackCompletionPanic(completionValue any, value any) {

@@ -5522,6 +5522,9 @@ fn native_result(
 }
 
 fn native_panic_payload(state: VmState, value: HostValueRef) -> Result[PanicPayload, string] {
+    if let Some(payload) = saved_callback_panic(state, value) {
+        return Result::Ok(payload)
+    }
     let world = state.program.world;
     let key = native_panic_value_type(value);
     if let Some(type_id) = go_types::basic_type(world, key) {

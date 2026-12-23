@@ -807,19 +807,7 @@ fn complete_native_callback(state: VmState, callback: ScheduledCallback, outcome
             }
         },
         InvocationOutcome::Panicked(payload) => {
-            let value = if payload.nil_interface {
-                new_native_panic_nil()
-            } else {
-                match payload.value {
-                    Value::Host { value, .. } => value,
-                    _ => native_argument(
-                        state,
-                        payload.value,
-                        payload.type_id,
-                        native_runtime_type_key(state.program.world, payload.type_id)?,
-                    )?,
-                }
-            };
+            let value = callback_panic_value(state, payload)?;
             set_native_callback_panic(callback.completion, NativeHostValue { value })
         },
         InvocationOutcome::Exited(code) => set_native_callback_exit(callback.completion, code),

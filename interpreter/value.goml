@@ -21,6 +21,8 @@ pub struct NativeHostValue {
 
 pub struct NativeCallbackQueue {
     pub value: HostValueRef,
+    panics: Vec[NativeCallbackPanic],
+    vacant_panics: Vec[isize],
 }
 
 pub struct NativeCallbackRequest {
@@ -251,7 +253,11 @@ extern fn set_native_callback_error_value(completion: HostValueRef, message: str
 extern fn finish_native_callback_value(completion: HostValueRef) -> bool;
 
 fn new_native_callback_queue(completion: NativeCompletionQueue, capacity: isize) -> NativeCallbackQueue {
-    NativeCallbackQueue { value: new_native_callback_queue_value(completion.value, capacity) }
+    NativeCallbackQueue {
+        value: new_native_callback_queue_value(completion.value, capacity),
+        panics: Vec::new(),
+        vacant_panics: Vec::new(),
+    }
 }
 
 fn take_native_callback_request(queue: NativeCallbackQueue) -> Option[NativeCallbackRequest] {
