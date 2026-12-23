@@ -212,3 +212,30 @@ fn includes_offending_characters_in_scanner_diagnostics() -> () {
         assert_scan_diagnostics(bytes::Bytes::from_string(source))
     }
 }
+
+#[test]
+fn validates_line_directives_at_physical_source_offsets() -> () {
+    for source in[
+        "//line example.go:0\npackage p\n",
+        "//line 世界.go:2:0\r\npackage p\n",
+        "//line file.go:3:1073741825\n//line file.go:1073741825:1\n",
+        "//line file.go:0:0\n//line file.go:3:bogus\n//line x:1  \n",
+        "//line file.go:9223372036854775808:0\n//line name:00001:00000\n",
+        "//line file.go:+3\n//line file.go:18446744073709551616:0\n//line file.go:18446744073709551615\n",
+        "package p\nvar x = /*line file.go:2:0*/1\n",
+        "/*line file.go:0*/\n/*line file.go:2\r*/\n/*line file.go:0",
+    ] {
+        assert_scan_diagnostics(bytes::Bytes::from_string(source))
+    }
+}
+
+#[test]
+fn ignores_ordinary_comments_and_accepts_line_directive_boundaries() -> () {
+    let source = bytes::Bytes::from_string(
+        " //line ignored:0\n//line missing\n//line\tignored:0\n//line name:1073741824:1073741824\r\n"
+            + "package p //line ignored:0\n//line C:/dir/file.go:1\n/*line :1:1*/var x = 0\n",
+    );
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source);
+    testing::assert(scan_bytes(source).diagnostics.is_empty())
+}
