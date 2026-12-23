@@ -583,11 +583,7 @@ func NewComplexValue(typeKey string, realBits uint64, imaginaryBits uint64) any 
 	}
 	if value.Kind() == reflect.Complex64 {
 		z := complex(math.Float32frombits(uint32(realBits)), math.Float32frombits(uint32(imaginaryBits)))
-		source := reflect.ValueOf(z)
-		if source.Type() != value.Type() {
-			source = source.Convert(value.Type())
-		}
-		value.Set(source)
+		value.Set(convertScalarValue(reflect.ValueOf(z), value.Type()))
 	} else if value.Kind() == reflect.Complex128 {
 		value.SetComplex(complex(math.Float64frombits(realBits), math.Float64frombits(imaginaryBits)))
 	} else {
@@ -740,9 +736,7 @@ func ValueFloatBits(value any) uint64 {
 
 func complex64Value(value reflect.Value) complex64 {
 	if value.CanInterface() {
-		if z, ok := value.Interface().(complex64); ok {
-			return z
-		}
+		return convertScalarValue(value, reflect.TypeFor[complex64]()).Interface().(complex64)
 	}
 	return complex64(value.Complex())
 }
