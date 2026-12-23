@@ -37,11 +37,7 @@ extern fn widen_float32(value: f32) -> f64;
 extern fn narrow_float64(value: f64) -> f32;
 
 fn float_integer_bits(bits: u64, source_width: isize, width: isize, signed: bool) -> u64 {
-    let value = if source_width == 32 {
-        widen_float32(float32_from_bits(bits.to_u32()))
-    } else {
-        float64_from_bits(bits)
-    };
+    let value = float_number_bits(bits, source_width);
     if width < 32 || (width == 32 && signed) {
         value.try_to_i32().map(|integer| integer.to_u64()).unwrap_or(1.to_u64() << 31)
     } else if width == 64 && !signed && value >= 0.0 {
@@ -603,29 +599,37 @@ fn integer_binary(
     }
 }
 
+fn float_number_bits(bits: u64, width: isize) -> f64 {
+    if width == 32 {
+        widen_float32(float32_from_bits(bits.to_u32()))
+    } else {
+        float64_from_bits(bits)
+    }
+}
+
 fn float_number(value: Value) -> Result[(f64, isize), string] {
     match value {
-        Value::Local(LocalValue::Float { bits, width }) => if width == 32 {
-            Result::Ok((widen_float32(float32_from_bits(bits.to_u32())), width))
-        } else {
-            Result::Ok((float64_from_bits(bits), width))
-        },
+        Value::Local(LocalValue::Float { bits, width }) => Result::Ok(
+            (float_number_bits(bits, width), width),
+        ),
         _ => Result::Err("value is not floating-point"),
     }
 }
 
-fn float_result(value: f64, width: isize) -> Value {
+fn float_result_bits(value: f64, width: isize) -> u64 {
     if width == 32 {
-        Value::Local(
-            LocalValue::Float { bits: float32_bits(narrow_float64(value)).to_u64(), width },
-        )
+        float32_bits(narrow_float64(value)).to_u64()
     } else {
-        Value::Local(LocalValue::Float { bits: float64_bits(value), width })
+        float64_bits(value)
     }
 }
 
-fn integer_float_result(bits: u64, width: isize, signed: bool, result_width: isize) -> Value {
-    let result = if result_width == 32 {
+fn float_result(value: f64, width: isize) -> Value {
+    Value::Local(LocalValue::Float { bits: float_result_bits(value, width), width })
+}
+
+fn integer_float_bits(bits: u64, width: isize, signed: bool, result_width: isize) -> u64 {
+    if result_width == 32 {
         let value = if signed {
             signed_integer(bits, width).to_f32()
         } else {
@@ -639,7 +643,11 @@ fn integer_float_result(bits: u64, width: isize, signed: bool, result_width: isi
             normalize_integer(bits, width).to_f64()
         };
         float64_bits(value)
-    };
+    }
+}
+
+fn integer_float_result(bits: u64, width: isize, signed: bool, result_width: isize) -> Value {
+    let result = integer_float_bits(bits, width, signed, result_width);
     Value::Local(LocalValue::Float { bits: result, width: result_width })
 }
 
@@ -667,12 +675,7 @@ fn complex_component_bits(value: Value, width: isize) -> Result[u64, string] {
             return Result::Ok(bits)
         }
     }
-    let number = builtin_float(value, width)?;
-    if width == 32 {
-        Result::Ok(float32_bits(narrow_float64(number)).to_u64())
-    } else {
-        Result::Ok(float64_bits(number))
-    }
+    Result::Ok(float_result_bits(builtin_float(value, width)?, width))
 }
 
 fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[Value, string] {
@@ -694,6 +697,43 @@ fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[V
     Result::Ok(float_result(selected, width))
 }
 
+fn float_binary_bits(op: bytecode::BinaryOp, left: f64, right: f64, width: isize) -> Result[
+    (u64, bool),
+    string,
+] {
+    let comparison = match op {
+        bytecode::BinaryOp::Add => return Result::Ok(
+            (float_result_bits(left + right, width), false),
+        ),
+        bytecode::BinaryOp::Subtract => return Result::Ok(
+            (float_result_bits(left - right, width), false),
+        ),
+        bytecode::BinaryOp::Multiply => return Result::Ok(
+            (float_result_bits(left * right, width), false),
+        ),
+        bytecode::BinaryOp::Divide => return Result::Ok(
+            (float_result_bits(left / right, width), false),
+        ),
+        bytecode::BinaryOp::Equal => left == right,
+        bytecode::BinaryOp::NotEqual => left != right,
+        bytecode::BinaryOp::Less => left < right,
+        bytecode::BinaryOp::LessEqual => left <= right,
+        bytecode::BinaryOp::Greater => left > right,
+        bytecode::BinaryOp::GreaterEqual => left >= right,
+        _ => return Result::Err("invalid floating-point binary operation"),
+    };
+    Result::Ok(
+        (
+            if comparison {
+                1.to_u64()
+            } else {
+                0.to_u64()
+            },
+            true,
+        ),
+    )
+}
+
 fn float_binary(
     op: bytecode::BinaryOp,
     left: Value,
@@ -703,54 +743,17 @@ fn float_binary(
 ) -> Result[Value, string] {
     let (left, width) = float_number(left)?;
     let (right, _) = float_number(right)?;
-    match op {
-        bytecode::BinaryOp::Add => Result::Ok(float_result(left + right, width)),
-        bytecode::BinaryOp::Subtract => Result::Ok(float_result(left - right, width)),
-        bytecode::BinaryOp::Multiply => Result::Ok(float_result(left * right, width)),
-        bytecode::BinaryOp::Divide => Result::Ok(float_result(left / right, width)),
-        bytecode::BinaryOp::Equal => Result::Ok(
-            if left == right {
-                true_value
-            } else {
+    let (bits, comparison) = float_binary_bits(op, left, right, width)?;
+    if comparison {
+        Result::Ok(
+            if bits == 0.to_u64() {
                 false_value
-            },
-        ),
-        bytecode::BinaryOp::NotEqual => Result::Ok(
-            if left != right {
-                true_value
             } else {
-                false_value
-            },
-        ),
-        bytecode::BinaryOp::Less => Result::Ok(
-            if left < right {
                 true_value
-            } else {
-                false_value
             },
-        ),
-        bytecode::BinaryOp::LessEqual => Result::Ok(
-            if left <= right {
-                true_value
-            } else {
-                false_value
-            },
-        ),
-        bytecode::BinaryOp::Greater => Result::Ok(
-            if left > right {
-                true_value
-            } else {
-                false_value
-            },
-        ),
-        bytecode::BinaryOp::GreaterEqual => Result::Ok(
-            if left >= right {
-                true_value
-            } else {
-                false_value
-            },
-        ),
-        _ => Result::Err("invalid floating-point binary operation"),
+        )
+    } else {
+        Result::Ok(Value::Local(LocalValue::Float { bits, width }))
     }
 }
 
@@ -793,6 +796,21 @@ fn complex_result(real: f64, imaginary: f64, width: isize) -> Value {
     }
 }
 
+fn complex_arithmetic(op: bytecode::BinaryOp, left: (f64, f64), right: (f64, f64)) -> Result[
+    (f64, f64),
+    string,
+] {
+    match op {
+        bytecode::BinaryOp::Add => Result::Ok((left.0 + right.0, left.1 + right.1)),
+        bytecode::BinaryOp::Subtract => Result::Ok((left.0 - right.0, left.1 - right.1)),
+        bytecode::BinaryOp::Multiply => Result::Ok(
+            (left.0 * right.0 - left.1 * right.1, left.0 * right.1 + left.1 * right.0),
+        ),
+        bytecode::BinaryOp::Divide => Result::Ok(complex_quotient(left.0, left.1, right.0, right.1)),
+        _ => Result::Err("invalid complex binary operation"),
+    }
+}
+
 fn complex_binary(
     op: bytecode::BinaryOp,
     left: Value,
@@ -802,40 +820,37 @@ fn complex_binary(
 ) -> Result[Value, string] {
     let (left, width) = complex_number(left)?;
     let (right, _) = complex_number(right)?;
-    match op {
-        bytecode::BinaryOp::Add => Result::Ok(
-            complex_result(left.0 + right.0, left.1 + right.1, width),
-        ),
-        bytecode::BinaryOp::Subtract => Result::Ok(
-            complex_result(left.0 - right.0, left.1 - right.1, width),
-        ),
-        bytecode::BinaryOp::Multiply => Result::Ok(
-            complex_result(
-                left.0 * right.0 - left.1 * right.1,
-                left.0 * right.1 + left.1 * right.0,
-                width,
-            ),
-        ),
-        bytecode::BinaryOp::Divide => {
-            let (real, imaginary) = complex_quotient(left.0, left.1, right.0, right.1);
-            Result::Ok(complex_result(real, imaginary, width))
-        },
-        bytecode::BinaryOp::Equal => Result::Ok(
-            if left.0 == right.0 && left.1 == right.1 {
+    if op == bytecode::BinaryOp::Equal || op == bytecode::BinaryOp::NotEqual {
+        let equal = left.0 == right.0 && left.1 == right.1;
+        return Result::Ok(
+            if equal == (op == bytecode::BinaryOp::Equal) {
                 true_value
             } else {
                 false_value
             },
-        ),
-        bytecode::BinaryOp::NotEqual => Result::Ok(
-            if left.0 != right.0 || left.1 != right.1 {
-                true_value
-            } else {
-                false_value
-            },
-        ),
-        _ => Result::Err("invalid complex binary operation"),
+        )
     }
+    let (real, imaginary) = complex_arithmetic(op, left, right)?;
+    Result::Ok(complex_result(real, imaginary, width))
+}
+
+fn complex64_binary_bits(op: bytecode::BinaryOp, left: u64, right: u64) -> Result[
+    (u64, bool),
+    string,
+] {
+    let left = (float_number_bits(left, 32), float_number_bits(left >> 32, 32));
+    let right = (float_number_bits(right, 32), float_number_bits(right >> 32, 32));
+    if op == bytecode::BinaryOp::Equal || op == bytecode::BinaryOp::NotEqual {
+        let equal = left.0 == right.0 && left.1 == right.1;
+        let bits = if equal == (op == bytecode::BinaryOp::Equal) {
+            1.to_u64()
+        } else {
+            0.to_u64()
+        };
+        return Result::Ok((bits, true))
+    }
+    let (real, imaginary) = complex_arithmetic(op, left, right)?;
+    Result::Ok((float_result_bits(real, 32) | (float_result_bits(imaginary, 32) << 32), false))
 }
 
 #[go_ffi("strings", "Compare")]
@@ -1119,11 +1134,7 @@ pub fn convert_value(
 }
 
 fn float_text(bits: u64, width: isize) -> string {
-    let value = if width == 32 {
-        widen_float32(float32_from_bits(bits.to_u32()))
-    } else {
-        float64_from_bits(bits)
-    };
+    let value = float_number_bits(bits, width);
     format_float(value, b'g', -1, width)
 }
 

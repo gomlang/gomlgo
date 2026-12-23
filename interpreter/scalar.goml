@@ -1,0 +1,214 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+const SCALAR_FLOAT: u64 = 0x200;
+
+const SCALAR_COMPLEX: u64 = 0x400;
+
+const SCALAR_READY: u64 = 0x100;
+
+fn scalar_value(layout: ScalarLayout, bits: u64) -> Value {
+    match layout.kind {
+        ScalarKind::Boolean => Value::Local(LocalValue::Bool(bits != 0.to_u64())),
+        ScalarKind::Float => Value::Local(LocalValue::Float { bits, width: layout.width }),
+        ScalarKind::Complex => Value::Local(
+            LocalValue::Complex { real: bits.to_u32().to_u64(), imaginary: bits >> 32, width: 64 },
+        ),
+        _ => Value::Local(LocalValue::Integer { bits, width: layout.width, signed: layout.signed }),
+    }
+}
+
+fn scalar_value_bits(layout: ScalarLayout, value: Value) -> Result[u64, string] {
+    match layout.kind {
+        ScalarKind::Boolean => match value {
+            Value::Local(LocalValue::Bool(value)) => Result::Ok(
+                if value {
+                    1.to_u64()
+                } else {
+                    0.to_u64()
+                },
+            ),
+            _ => Result::Err("scalar boolean local has a non-boolean value"),
+        },
+        ScalarKind::Float => match value {
+            Value::Local(LocalValue::Float { bits, width }) if width == layout.width => Result::Ok(
+                bits,
+            ),
+            _ => Result::Err("value is not floating-point"),
+        },
+        ScalarKind::Complex => match value {
+            Value::Local(LocalValue::Complex { real, imaginary, width: 64 }) => Result::Ok(
+                real | (imaginary << 32),
+            ),
+            _ => Result::Err("value is not complex64"),
+        },
+        _ => {
+            let (bits, _, _) = integer_bits(value)?;
+            Result::Ok(normalize_integer(bits, layout.width))
+        },
+    }
+}
+
+fn load_scalar_local(frame: Frame, local: isize, layout: ScalarLayout, target: bytecode::RegisterId) -> Result[
+    (),
+    string,
+] {
+    let bits = scalar_local_value(frame, local)?;
+    if layout.kind == ScalarKind::Integer {
+        set_integer_register(frame, target, bits, layout.width, layout.signed)
+    } else {
+        set_register(frame, target, scalar_value(layout, bits))
+    }
+}
+
+fn store_scalar_local(
+    frame: Frame,
+    local: isize,
+    layout: ScalarLayout,
+    source: bytecode::RegisterId,
+) -> Result[(), string] {
+    let bits = match layout.kind {
+        ScalarKind::Integer => {
+            let (bits, _, _) = integer_register(frame, source)?;
+            normalize_integer(bits, layout.width)
+        },
+        ScalarKind::Boolean => if boolean_register(frame, source)? {
+            1.to_u64()
+        } else {
+            0.to_u64()
+        },
+        _ => scalar_value_bits(layout, register(frame, source)?)?,
+    };
+    replace_scalar_local(frame, local, bits)
+}
+
+fn sequential_number_register(
+    world: go_types::World,
+    function: bytecode::BytecodeFunction,
+    register: bytecode::RegisterId,
+) -> bool {
+    if register.value < 0 || register.value >= function.register_types.len() {
+        return false
+    }
+    match scalar_layout(world, function.register_types[register.value]).kind {
+        ScalarKind::Integer | ScalarKind::Float => true,
+        _ => false,
+    }
+}
+
+fn sequential_floating_register(
+    world: go_types::World,
+    function: bytecode::BytecodeFunction,
+    register: bytecode::RegisterId,
+) -> bool {
+    if register.value < 0 || register.value >= function.register_types.len() {
+        return false
+    }
+    match scalar_layout(world, function.register_types[register.value]).kind {
+        ScalarKind::Float | ScalarKind::Complex => true,
+        _ => false,
+    }
+}
+
+fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
+    let code = frame.registers.len() + target;
+    frame.scalar[target] = bits;
+    frame.scalar[code] = frame.scalar[code] | SCALAR_READY;
+    frame.registers[target] = Option::None;
+}
+
+fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
+    if frame.scalar.is_empty() {
+        return false
+    }
+    let source_code = frame.scalar[frame.registers.len() + source];
+    if source_code & SCALAR_READY == 0.to_u64() {
+        return false
+    }
+    let target_code = frame.scalar[frame.registers.len() + target];
+    let source_width = (source_code & 0x7f.to_u64()).to_isize();
+    let target_width = (target_code & 0x7f.to_u64()).to_isize();
+    let source_signed = source_code & 0x80.to_u64() != 0.to_u64();
+    let bits = frame.scalar[source];
+    let result = if target_code & SCALAR_FLOAT != 0.to_u64() {
+        if source_code & SCALAR_FLOAT == 0.to_u64() {
+            integer_float_bits(bits, source_width, source_signed, target_width)
+        } else if source_width == target_width {
+            bits
+        } else {
+            float_result_bits(float_number_bits(bits, source_width), target_width)
+        }
+    } else {
+        let integer = if source_code & SCALAR_FLOAT != 0.to_u64() {
+            float_integer_bits(
+                bits,
+                source_width,
+                target_width,
+                target_code & 0x80.to_u64() != 0.to_u64(),
+            )
+        } else if source_signed && target_width > source_width {
+            signed_integer(bits, source_width).to_u64()
+        } else {
+            bits
+        };
+        normalize_integer(integer, target_width)
+    };
+    store_scalar_register_bits(frame, target, result);
+    true
+}
+
+fn execute_sequential_floating_binary(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    operation: SequentialOperation,
+) -> string {
+    let instruction = block.instructions[index];
+    if !count_step(state) {
+        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+    }
+    if !frame.scalar.is_empty() {
+        let code = frame.scalar[frame.registers.len() + operation.place];
+        let right_code = frame.scalar[frame.registers.len() + operation.source];
+        if code & SCALAR_READY != 0.to_u64() && code == right_code {
+            let left = frame.scalar[operation.place];
+            let right = frame.scalar[operation.source];
+            let op = sequential_binary_operation(operation.target % 18);
+            let target = operation.target / 18;
+            let result = if code & SCALAR_COMPLEX != 0.to_u64() {
+                complex64_binary_bits(op, left, right)
+            } else {
+                let width = (code & 0x7f.to_u64()).to_isize();
+                float_binary_bits(
+                    op,
+                    float_number_bits(left, width),
+                    float_number_bits(right, width),
+                    width,
+                )
+            };
+            match result {
+                Ok((bits, comparison)) => {
+                    let target_code = frame.scalar[frame.registers.len() + target] | SCALAR_READY;
+                    if (comparison && target_code == SCALAR_READY + 1.to_u64())
+                        || (!comparison && target_code == code) {
+                        store_scalar_register_bits(frame, target, bits);
+                        return ""
+                    }
+                },
+                Err(message) => return sequential_error_at(
+                    state,
+                    frame,
+                    instruction.location,
+                    message,
+                ),
+            }
+        }
+    }
+    match execute_instruction_effect(state, frame, instruction) {
+        Ok(_) => "",
+        Err(message) => sequential_error_at(state, frame, instruction.location, message),
+    }
+}
