@@ -1226,8 +1226,18 @@ fn identifier_operand(
                     assignable: false,
                 }
             } else if object.kind == go_types::ObjectKind::TypeName {
-                record_type_expression(state, node, object.type_id);
-                diagnostic(state, node, name + " (type) is not an expression", false);
+                if generic_parameter_count(state, object.type_id) > 0 {
+                    let _ = state.omitted_type_fact_nodes.insert(node.value);
+                    diagnostic(
+                        state,
+                        node,
+                        "cannot use generic type " + name + " without instantiation",
+                        false,
+                    )
+                } else {
+                    record_type_expression(state, node, object.type_id);
+                    diagnostic(state, node, name + " (type) is not an expression", false)
+                }
                 invalid_operand(state)
             } else if object.kind == go_types::ObjectKind::PackageName {
                 diagnostic(state, node, "use of package " + name + " not in selector", false);
@@ -1369,11 +1379,16 @@ fn conversion_target(state: CheckState, scope: go_types::ScopeId, node: syntax::
             },
             None => Option::None,
         },
-        Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => conversion_target(
-            state,
-            scope,
-            expression,
-        ).map(|_| resolve_conversion_type(state, scope, node)),
+        Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
+            let target = conversion_target(state, scope, expression)?;
+            if target.value == state.world.invalid.value {
+                Option::Some(target)
+            } else if generic_parameter_count(state, target) > 0 {
+                Option::None
+            } else {
+                Option::Some(resolve_conversion_type(state, scope, node))
+            }
+        },
         Some(syntax::SyntaxKind::StarExpr { star: _, expression }) => conversion_target(
             state,
             scope,
@@ -3565,15 +3580,28 @@ fn selector_operand(
                             selector,
                             name,
                         ) {
-                            Some(member) => Operand {
-                                type_id: member.type_id,
-                                value: if member.kind == go_types::ObjectKind::Const {
-                                    find_constant(state, member.id)
-                                } else {
-                                    Option::None
-                                },
-                                addressable: member.kind == go_types::ObjectKind::Var,
-                                assignable: member.kind == go_types::ObjectKind::Var,
+                            Some(member) => if state.generic_function_context_depth.get() == 0
+                                && member.kind == go_types::ObjectKind::Func
+                                && generic_parameter_count(state, member.type_id) > 0 {
+                                diagnostic(
+                                    state,
+                                    node,
+                                    "cannot use generic function " + package_name + "." + name
+                                        + " without instantiation",
+                                    false,
+                                );
+                                invalid_operand(state)
+                            } else {
+                                Operand {
+                                    type_id: member.type_id,
+                                    value: if member.kind == go_types::ObjectKind::Const {
+                                        find_constant(state, member.id)
+                                    } else {
+                                        Option::None
+                                    },
+                                    addressable: member.kind == go_types::ObjectKind::Var,
+                                    assignable: member.kind == go_types::ObjectKind::Var,
+                                }
                             },
                             None => invalid_operand(state),
                         },
@@ -5194,7 +5222,10 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
             name,
         ),
         Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
+            let previous = state.generic_function_context_depth.get();
+            state.generic_function_context_depth.set(0);
             let inner = check_expression(state, scope, expression);
+            state.generic_function_context_depth.set(previous);
             if node_is_void(state, expression) {
                 mark_void_node(state, node)
             }

@@ -1200,10 +1200,9 @@ fn inference_call_name(state: CheckState, node: syntax::NodeId) -> string {
     }
 }
 
-fn cannot_infer_message(state: CheckState, node: syntax::NodeId, parameter: go_types::ObjectId) -> string {
+fn cannot_infer_message(state: CheckState, prefix: string, parameter: go_types::ObjectId) -> string {
     match go_types::get_object(state.world, parameter) {
-        Some(object) => "in call to " + inference_call_name(state, node) + ", cannot infer "
-            + object.name
+        Some(object) => prefix + "cannot infer " + object.name
             + match object.node {
                 Some(declaration) => " (declared at " + source_position_string(state, declaration)
                     + ")",
@@ -2698,7 +2697,16 @@ fn infer_signature(
             Some(value) => arguments.push(default_inferred_type(state, value)),
             None => {
                 let argument_diagnostics = take_diagnostics_from(state, argument_diagnostic_start);
-                diagnostic(state, node, cannot_infer_message(state, node, binding.object), false);
+                diagnostic(
+                    state,
+                    node,
+                    cannot_infer_message(
+                        state,
+                        "in call to " + inference_call_name(state, node) + ", ",
+                        binding.object,
+                    ),
+                    false,
+                );
                 for value in argument_diagnostics {
                     state.diagnostics.push(value)
                 }
@@ -3802,25 +3810,40 @@ fn check_explicit_instance(
     } else {
         match inferred_explicit {
             Some(inferred) => instantiate_checked(state, node, origin.type_id, inferred),
-            None => match partial_signature(state, origin.type_id, arguments) {
-                Some(result) => {
-                    state.partial_instances.push(
-                        PartialInstance {
-                            type_id: result,
-                            origin: origin.type_id,
-                            explicit_arguments: copied_type_ids(arguments),
-                            inferred_arguments: partial_inference_arguments(
-                                state,
-                                explicit_bindings,
-                            ),
-                        },
-                    );
-                    result
-                },
-                None => {
-                    diagnostic(state, node, "partial type arguments require a function", false);
-                    state.world.invalid
-                },
+            None => if state.generic_function_context_depth.get() == 0 {
+                for binding in explicit_bindings {
+                    if binding.type_id.is_none() {
+                        diagnostic(
+                            state,
+                            node,
+                            cannot_infer_message(state, "", binding.object),
+                            false,
+                        );
+                        break
+                    }
+                }
+                state.world.invalid
+            } else {
+                match partial_signature(state, origin.type_id, arguments) {
+                    Some(result) => {
+                        state.partial_instances.push(
+                            PartialInstance {
+                                type_id: result,
+                                origin: origin.type_id,
+                                explicit_arguments: copied_type_ids(arguments),
+                                inferred_arguments: partial_inference_arguments(
+                                    state,
+                                    explicit_bindings,
+                                ),
+                            },
+                        );
+                        result
+                    },
+                    None => {
+                        diagnostic(state, node, "partial type arguments require a function", false);
+                        state.world.invalid
+                    },
+                }
             },
         }
     };
