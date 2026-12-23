@@ -974,101 +974,94 @@ fn omit_indirect_cycle_facts(state: CheckState, node: syntax::NodeId, expression
     }
 }
 
+fn check_recovered_indices(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    expression: syntax::NodeId,
+    indices: Vec[syntax::NodeId],
+) -> () {
+    if incomplete_import_selector(state, scope, expression) {
+        for index in indices {
+            let _ = resolve_type(state, scope, index);
+        }
+    } else {
+        for index in indices {
+            if conversion_target(state, scope, index).is_none() {
+                let _ = check_expression(state, scope, index);
+            }
+        }
+    }
+}
+
 fn check_index_expression(
     state: CheckState,
     scope: go_types::ScopeId,
     node: syntax::NodeId,
     expression: syntax::NodeId,
-    index: syntax::NodeId,
+    indices: Vec[syntax::NodeId],
     base: Operand,
 ) -> Operand {
     let recursive = record_active_value_type_cycle(state, base.type_id, true);
     if recursive {
         omit_indirect_cycle_facts(state, node, expression)
     }
-    match go_types::get_type(state.world, core_type_id(state, base.type_id)) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Map { key, value } }) => {
-            let index_operand = check_expression(state, scope, index);
-            if index_operand.type_id.value == state.world.invalid.value {} else if !argument_assignable(
+    let Some((element, addressable, length, map_key)) = indexed_type(state, base.type_id) else {
+        if !recursive {
+            diagnostic(
                 state,
-                index_operand,
-                key,
-            ) {
-                report_assignment_failure(state, index, index_operand, key, "map index")
-            } else {
-                update_contextual_operand_fact(state, index, index_operand, key)
-            }
-            return Operand {
-                type_id: value,
-                value: Option::None,
-                addressable: false,
-                assignable: true,
-            }
-        },
-        _ => {},
-    }
-    let pointer_to_array = pointer_array(state, core_type_id(state, base.type_id)).is_some();
-    let indexed = indexed_type(state, base.type_id);
-    let index_value = if recursive {
-        let _ = check_expression(state, scope, index);
-        Option::None
-    } else {
-        match indexed {
-            Some((_, _, _, Some(key))) => {
-                let index_operand = check_expression(state, scope, index);
-                if index_operand.type_id.value == state.world.invalid.value {} else if !argument_assignable(
-                    state,
-                    index_operand,
-                    key,
-                ) {
-                    report_assignment_failure(state, index, index_operand, key, "map index")
-                } else {
-                    update_contextual_operand_fact(state, index, index_operand, key)
-                }
-                Option::None
-            },
-            Some(_) => constant_index(state, scope, index, false),
-            None => {
-                let _ = check_expression(state, scope, index);
-                Option::None
-            },
+                expression,
+                "cannot index " + operand_string(state, expression, base),
+                false,
+            )
         }
+        check_recovered_indices(state, scope, expression, indices);
+        return invalid_operand(state)
     };
-    match indexed {
-        Some((element, addressable, length, map_key)) => {
-            let length = match (length, base.value) {
-                (Some(length), _) => Option::Some(length),
-                (None, Some(constant::ConstValue::String(value))) => Option::Some(
-                    value.len().to_i64(),
-                ),
-                _ => Option::None,
-            };
-            match (index_value, length) {
-                (Some(index_value), Some(length)) => if index_value.to_i64() >= length {
-                    report_index_out_of_bounds(state, index, index_value, length)
-                },
-                _ => {},
+    if indices.is_empty() {
+        return invalid_operand(state)
+    }
+    if indices.len() > 1 {
+        diagnostic(state, indices[1], "invalid operation: more than one index", false)
+    }
+    let index = indices[0];
+    if let Some(key) = map_key {
+        let operand = check_expression(state, scope, index);
+        if operand.type_id.value != state.world.invalid.value {
+            if argument_assignable(state, operand, key) {
+                update_contextual_operand_fact(state, index, operand, key)
+            } else {
+                report_assignment_failure(state, index, operand, key, "map index")
             }
-            Operand {
-                type_id: element,
-                value: Option::None,
-                addressable: addressable
-                    && (pointer_to_array || base.addressable || length.is_none()),
-                assignable: map_key.is_some()
-                    || (addressable && (pointer_to_array || base.addressable || length.is_none())),
+        }
+        return Operand {
+            type_id: element,
+            value: Option::None,
+            addressable: false,
+            assignable: true,
+        }
+    }
+    if recursive {
+        let _ = check_expression(state, scope, index);
+    } else if let Some(value) = constant_index(state, scope, index, false) {
+        let limit = match (length, base.value) {
+            (Some(length), _) => Option::Some(length),
+            (None, Some(constant::ConstValue::String(value))) => Option::Some(value.len().to_i64()),
+            _ => Option::None,
+        };
+        if let Some(limit) = limit {
+            if value.to_i64() >= limit {
+                report_index_out_of_bounds(state, index, value, limit)
             }
-        },
-        None => {
-            if base.type_id.value != state.world.invalid.value && !recursive {
-                diagnostic(
-                    state,
-                    expression,
-                    "cannot index " + operand_string(state, expression, base),
-                    false,
-                )
-            }
-            invalid_operand(state)
-        },
+        }
+    }
+    let can_assign = addressable
+        && (base.addressable || length.is_none()
+            || pointer_array(state, core_type_id(state, base.type_id)).is_some());
+    Operand {
+        type_id: element,
+        value: Option::None,
+        addressable: can_assign,
+        assignable: can_assign,
     }
 }
 

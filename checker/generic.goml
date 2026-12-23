@@ -3658,38 +3658,15 @@ fn check_index_or_instance(
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() - 1);
     if !valid_value_arity(state, expression, origin, false, "value or type")
         || origin.type_id.value == state.world.invalid.value {
-        if incomplete_import_selector(state, scope, expression) {
-            for argument in argument_nodes {
-                let _ = resolve_type(state, scope, argument);
-            }
-        } else {
-            for argument in argument_nodes {
-                match conversion_target(state, scope, argument) {
-                    Some(_) => {},
-                    None => {
-                        let _ = check_expression(state, scope, argument);
-                    },
-                }
-            }
-        }
+        check_recovered_indices(state, scope, expression, argument_nodes);
         return invalid_operand(state)
     }
     if generic_parameter_count(state, origin.type_id) == 0 {
-        if argument_nodes.is_empty() {
-            if indexed_type(state, origin.type_id).is_none() {
-                diagnostic(
-                    state,
-                    expression,
-                    "cannot index " + operand_string(state, expression, origin),
-                    false,
-                )
-            }
-            return invalid_operand(state)
-        }
-        if argument_nodes.len() > 1 {
-            diagnostic(state, argument_nodes[1], "invalid operation: more than one index", false)
-        }
-        return check_index_expression(state, scope, node, expression, argument_nodes[0], origin)
+        let depth = state.generic_function_context_depth.get();
+        state.generic_function_context_depth.set(0);
+        let result = check_index_expression(state, scope, node, expression, argument_nodes, origin);
+        state.generic_function_context_depth.set(depth);
+        return result
     } else if argument_nodes.is_empty() {
         return invalid_operand(state)
     }
