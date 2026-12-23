@@ -1027,12 +1027,13 @@ fn update_contextual_operand_fact(
                 } else if go_types::is_interface(state.world, target) {
                     match default_type_for_kind(state, basic_kind(state, operand.type_id)) {
                         Some(type_id) => {
-                            let rounded = constant::round_constant(
+                            if let Some(rounded) = constant::round_constant(
                                 value,
                                 basic_kind(state, type_id),
                                 state.config.sizes,
-                            ).unwrap_or(value);
-                            update_operand_fact(state, node, type_id, Option::Some(rounded))
+                            ) {
+                                update_operand_fact(state, node, type_id, Option::Some(rounded))
+                            }
                         },
                         None => {},
                     }
@@ -1801,17 +1802,12 @@ fn check_conversion(
             }
             Operand { type_id: target, value: Option::None, addressable: false, assignable: false }
         } else {
-            let implementation_detail = interface_implementation_detail(
-                state,
-                source.type_id,
-                target,
-            );
             let type_parameter_detail = type_parameter_conversion_failure(
                 state,
                 source.type_id,
                 target,
             );
-            let assignment_detail = type_parameter_assignment_failure(state, source.type_id, target);
+            let assignment_detail = assignment_failure_cause(state, source.type_id, target);
             diagnostic(
                 state,
                 arguments[0],
@@ -1824,14 +1820,10 @@ fn check_conversion(
                             } else {
                                 "\n\t" + assignment_detail
                             }
-                    } else if implementation_detail == "" {
+                    } else if assignment_detail == "" {
                         ""
                     } else {
-                        ": " + implementation_type_string(state, source.type_id)
-                            + " does not implement "
-                            + implementation_type_string(state, target)
-                            + " "
-                            + implementation_detail
+                        ": " + assignment_detail
                     },
                 false,
             );
@@ -1971,6 +1963,106 @@ fn type_parameter_conversion_failure(
     ""
 }
 
+fn assignment_failure_cause(state: CheckState, source: go_types::TypeId, target: go_types::TypeId) -> string {
+    if go_types::is_type_parameter(state.world, source) {
+        return type_parameter_assignment_failure(state, source, target)
+    }
+    let pointer = !go_types::is_type_parameter(state.world, target)
+        && pointer_to_interface_type(state, target);
+    if pointer || go_types::is_interface(state.world, target) {
+        let detail = if pointer {
+            "(type " + implementation_type_string(state, target)
+                + " is pointer to interface, not interface)"
+        } else {
+            interface_implementation_detail(state, source, target)
+        };
+        if detail == "" {
+            return ""
+        }
+        return implementation_type_string(state, source) + " does not implement "
+            + implementation_type_string(state, target)
+            + " "
+            + detail
+    }
+    if go_types::is_interface(state.world, source)
+        && go_types::implements(state.world, target, source) {
+        return "need type assertion"
+    }
+    type_parameter_assignment_failure(state, source, target)
+}
+
+fn report_assignment_failure(
+    state: CheckState,
+    node: syntax::NodeId,
+    operand: Operand,
+    target: go_types::TypeId,
+    context: string,
+) -> () {
+    let mut source = operand;
+    let mut expected = target;
+    if go_types::is_untyped(state.world, operand.type_id)
+        && go_types::is_interface(state.world, target) {
+        let type_id = default_operand_type(state, operand);
+        if let Some(value) = operand.value {
+            match constant::round_constant(value, basic_kind(state, type_id), state.config.sizes) {
+                Some(rounded) => {
+                    source = Operand {
+                        type_id,
+                        value: Option::Some(rounded),
+                        addressable: false,
+                        assignable: false,
+                    };
+                    update_operand_fact(state, node, type_id, source.value)
+                },
+                None => {
+                    expected = type_id;
+                },
+            }
+        } else {
+            source = Operand {
+                type_id,
+                value: Option::None,
+                addressable: operand.addressable,
+                assignable: operand.assignable,
+            };
+        }
+    }
+    let suffix = if go_types::is_untyped(state.world, source.type_id) {
+        match source.value {
+            Some(value) => if !go_types::is_type_parameter(state.world, expected)
+                && go_types::is_numeric(state.world, source.type_id)
+                && go_types::is_numeric(state.world, expected) {
+                if go_types::is_integer(state.world, expected)
+                    && constant::constant_to_integer(value).is_none() {
+                    " (truncated)"
+                } else {
+                    " (overflows)"
+                }
+            } else {
+                ""
+            },
+            None => "",
+        }
+    } else {
+        let detail = assignment_failure_cause(state, source.type_id, expected);
+        if detail == "" {
+            ""
+        } else {
+            ": " + detail
+        }
+    };
+    diagnostic(
+        state,
+        node,
+        "cannot use " + operand_string(state, node, source) + " as "
+            + diagnostic_type_string(state, expected)
+            + " value in "
+            + context
+            + suffix,
+        false,
+    )
+}
+
 fn argument_assignable(state: CheckState, source: Operand, target: go_types::TypeId) -> bool {
     if target.value == state.world.invalid.value {
         return true
@@ -1980,15 +2072,18 @@ fn argument_assignable(state: CheckState, source: Operand, target: go_types::Typ
         return true
     }
     match source.value {
-        Some(value) => if go_types::is_type_parameter(state.world, target) {
+        Some(value) => if !go_types::is_untyped(state.world, source.type_id) {
+            go_types::assignable_types(state.world, source.type_id, target)
+        } else if go_types::is_type_parameter(state.world, target) {
             constant_assignable_to_type_parameter(state, value, target)
         } else if go_types::is_interface(state.world, target) {
-            let source_type = default_type_for_kind(state, basic_kind(state, source.type_id)).unwrap_or(
-                source.type_id,
-            );
-            go_types::implements(state.world, source_type, target)
-        } else if !go_types::is_untyped(state.world, source.type_id) {
-            go_types::assignable_types(state.world, source.type_id, target)
+            let source_type = default_operand_type(state, source);
+            constant::constant_representable(
+                value,
+                basic_kind(state, source_type),
+                state.config.sizes,
+            )
+                && go_types::implements(state.world, source_type, target)
         } else if (go_types::is_numeric(state.world, source.type_id)
             && go_types::is_numeric(state.world, target))
             || (is_boolean_type(state, source.type_id) && is_boolean_type(state, target))
@@ -2642,57 +2737,12 @@ fn check_call(
                 } else if checked_arguments[index].type_id.value != state.world.invalid.value
                     && target.value != state.world.invalid.value
                     && !argument_assignable(state, checked_arguments[index], target) {
-                    let implementation_detail = interface_implementation_detail(
-                        state,
-                        checked_arguments[index].type_id,
-                        target,
-                    );
-                    let constant_detail = match checked_arguments[index].value {
-                        Some(value) => if go_types::is_numeric(
-                            state.world,
-                            checked_arguments[index].type_id,
-                        )
-                            && go_types::is_numeric(state.world, target)
-                            && constant::round_constant(
-                                value,
-                                basic_kind(state, target),
-                                state.config.sizes,
-                            ).is_none() {
-                            if go_types::is_integer(state.world, target)
-                                && constant::constant_to_integer(value).is_none() {
-                                " (truncated)"
-                            } else {
-                                " (overflows)"
-                            }
-                        } else {
-                            ""
-                        },
-                        None => "",
-                    };
-                    diagnostic(
+                    report_assignment_failure(
                         state,
                         argument_node,
-                        "cannot use "
-                            + operand_string(state, argument_node, checked_arguments[index])
-                            + " as "
-                            + diagnostic_type_string(state, target)
-                            + " value in argument to "
-                            + expression_source_text(state, function_node)
-                            + constant_detail
-                            + if implementation_detail == "" {
-                                ""
-                            } else {
-                                ": "
-                                    + implementation_type_string(
-                                        state,
-                                        checked_arguments[index].type_id,
-                                    )
-                                    + " does not implement "
-                                    + implementation_type_string(state, target)
-                                    + " "
-                                    + implementation_detail
-                            },
-                        false,
+                        checked_arguments[index],
+                        target,
+                        "argument to " + expression_source_text(state, function_node),
                     )
                 }
             }

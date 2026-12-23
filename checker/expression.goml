@@ -107,36 +107,7 @@ fn check_composite_element(
         operand,
         target,
     ) {
-        let truncated = match operand.value {
-            Some(_) => go_types::is_numeric(state.world, operand.type_id)
-                && go_types::is_integer(state.world, target)
-                && !go_types::is_integer(state.world, operand.type_id),
-            None => false,
-        };
-        let implementation_detail = interface_implementation_detail(state, operand.type_id, target);
-        diagnostic(
-            state,
-            node,
-            "cannot use " + operand_string(state, node, operand) + " as "
-                + diagnostic_type_string(state, target)
-                + " value in "
-                + context
-                + if truncated {
-                    " (truncated)"
-                } else {
-                    ""
-                }
-                + if implementation_detail == "" {
-                    ""
-                } else {
-                    ": " + implementation_type_string(state, operand.type_id)
-                        + " does not implement "
-                        + implementation_type_string(state, target)
-                        + " "
-                        + implementation_detail
-                },
-            false,
-        )
+        report_assignment_failure(state, node, operand, target, context)
     }
     operand
 }
@@ -1008,14 +979,7 @@ fn check_index_expression(
                 index_operand,
                 key,
             ) {
-                diagnostic(
-                    state,
-                    index,
-                    "cannot use " + operand_string(state, index, index_operand) + " as "
-                        + diagnostic_type_string(state, key)
-                        + " value in map index",
-                    false,
-                )
+                report_assignment_failure(state, index, index_operand, key, "map index")
             } else {
                 update_contextual_operand_fact(state, index, index_operand, key)
             }
@@ -1042,14 +1006,7 @@ fn check_index_expression(
                     index_operand,
                     key,
                 ) {
-                    diagnostic(
-                        state,
-                        index,
-                        "cannot use " + operand_string(state, index, index_operand) + " as "
-                            + diagnostic_type_string(state, key)
-                            + " value in map index",
-                        false,
-                    )
+                    report_assignment_failure(state, index, index_operand, key, "map index")
                 } else {
                     update_contextual_operand_fact(state, index, index_operand, key)
                 }

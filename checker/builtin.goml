@@ -1738,14 +1738,7 @@ fn check_append_builtin(
     } else {
         for value in expanded_values {
             if !argument_assignable(state, value, element) {
-                diagnostic(
-                    state,
-                    arguments[0],
-                    "cannot use " + operand_string(state, arguments[0], value) + " as "
-                        + diagnostic_type_string(state, element)
-                        + " value in argument to append",
-                    false,
-                )
+                report_assignment_failure(state, arguments[0], value, element, "argument to append")
             }
         }
         for index in 1..arguments.len() {
@@ -1772,13 +1765,12 @@ fn check_append_builtin(
             } else if state.diagnostics.len() > diagnostic_count {
                 valid_result = false;
             } else if !argument_assignable(state, value, element) {
-                diagnostic(
+                report_assignment_failure(
                     state,
                     arguments[index],
-                    "cannot use " + operand_string(state, arguments[index], value) + " as "
-                        + go_types::format_type(state.world, element)
-                        + " value in argument to append",
-                    false,
+                    value,
+                    element,
+                    "argument to append",
                 )
             }
         }
@@ -1890,13 +1882,12 @@ fn check_delete_builtin(
                 };
                 if !argument_assignable(state, adjusted_key, key) {
                     valid = false;
-                    diagnostic(
+                    report_assignment_failure(
                         state,
                         key_node,
-                        "cannot use " + operand_string(state, key_node, adjusted_key) + " as "
-                            + diagnostic_type_string(state, key)
-                            + " value in argument to delete",
-                        false,
+                        adjusted_key,
+                        key,
+                        "argument to delete",
                     )
                 } else {
                     update_contextual_operand_fact(state, key_node, key_value, key)

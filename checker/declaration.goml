@@ -4560,134 +4560,39 @@ fn declaration_operand(
         Some(type_id) => match operand.value {
             Some(value) => if constant::constant_kind(value) == constant::ConstantKind::Unknown {
                 (type_id, Option::Some(value))
-            } else if !constant_declaration && go_types::is_type_parameter(state.world, type_id) {
-                if argument_assignable(state, operand, type_id) {
-                    (type_id, Option::Some(value))
-                } else {
-                    diagnostic(
-                        state,
-                        node,
-                        "cannot use " + operand_string(state, node, operand) + " as "
-                            + diagnostic_type_string(state, type_id)
-                            + " value in "
-                            + declaration_context,
-                        false,
-                    );
-                    (type_id, Option::Some(constant::ConstValue::Unknown))
-                }
             } else {
-                match basic_kind(state, type_id) {
-                    go_types::BasicKind::Invalid => if !constant_declaration
-                        && go_types::is_interface(state.world, type_id) {
-                        let source_type = match default_type_for_kind(
-                            state,
-                            basic_kind(state, operand.type_id),
-                        ) {
-                            Some(type_id) => type_id,
-                            None => operand.type_id,
-                        };
-                        if go_types::implements(state.world, source_type, type_id) {
-                            (type_id, Option::Some(value))
-                        } else {
-                            let implementation_detail = interface_implementation_detail(
-                                state,
-                                source_type,
-                                type_id,
-                            );
-                            diagnostic(
-                                state,
-                                node,
-                                "cannot use " + operand_string(state, node, operand) + " as "
-                                    + diagnostic_type_string(state, type_id)
-                                    + " value in "
-                                    + declaration_context
-                                    + if implementation_detail == "" {
-                                        ""
-                                    } else {
-                                        ": " + implementation_type_string(state, source_type)
-                                            + " does not implement "
-                                            + implementation_type_string(state, type_id)
-                                            + " "
-                                            + implementation_detail
-                                    },
-                                false,
-                            );
-                            (type_id, Option::Some(constant::ConstValue::Unknown))
-                        }
+                let converted = if !go_types::is_untyped(state.world, operand.type_id)
+                    || go_types::is_type_parameter(state.world, type_id) {
+                    if argument_assignable(state, operand, type_id) {
+                        Option::Some(value)
                     } else {
-                        diagnostic(
-                            state,
-                            node,
-                            "cannot use " + operand_string(state, node, operand) + " as "
-                                + diagnostic_type_string(state, type_id)
-                                + " value in "
-                                + declaration_context,
-                            false,
-                        );
-                        (type_id, Option::Some(constant::ConstValue::Unknown))
-                    },
-                    kind => match constant::round_constant(value, kind, state.config.sizes) {
-                        Some(value) => (type_id, Option::Some(value)),
-                        None => {
-                            diagnostic(
-                                state,
-                                node,
-                                "cannot use " + operand_string(state, node, operand) + " as "
-                                    + diagnostic_type_string(state, type_id)
-                                    + " value in "
-                                    + declaration_context
-                                    + if basic_kind(state, type_id) == go_types::BasicKind::String {
-                                        ""
-                                    } else if go_types::is_integer(state.world, type_id)
-                                        && constant::constant_to_integer(value).is_none() {
-                                        " (truncated)"
-                                    } else {
-                                        " (overflows)"
-                                    },
-                                false,
-                            );
-                            (type_id, Option::Some(constant::ConstValue::Unknown))
-                        },
-                    },
+                        Option::None
+                    }
+                } else if go_types::is_interface(state.world, type_id) {
+                    let source_type = default_operand_type(state, operand);
+                    if go_types::implements(state.world, source_type, type_id) {
+                        constant::round_constant(
+                            value,
+                            basic_kind(state, source_type),
+                            state.config.sizes,
+                        )
+                    } else {
+                        Option::None
+                    }
+                } else {
+                    constant::round_constant(value, basic_kind(state, type_id), state.config.sizes)
+                };
+                if converted.is_none() {
+                    report_assignment_failure(state, node, operand, type_id, declaration_context);
+                    (type_id, Option::Some(constant::ConstValue::Unknown))
+                } else {
+                    (type_id, converted)
                 }
             },
-            None => if argument_assignable(state, operand, type_id) {
-                (type_id, Option::None)
-            } else {
-                let needs_type_assertion = go_types::is_interface(state.world, operand.type_id)
-                    && !go_types::is_interface(state.world, type_id);
-                let type_parameter_detail = type_parameter_assignment_failure(
-                    state,
-                    operand.type_id,
-                    type_id,
-                );
-                let implementation_detail = interface_implementation_detail(
-                    state,
-                    operand.type_id,
-                    type_id,
-                );
-                diagnostic(
-                    state,
-                    node,
-                    "cannot use " + operand_string(state, node, operand) + " as "
-                        + diagnostic_type_string(state, type_id)
-                        + " value in "
-                        + declaration_context
-                        + if needs_type_assertion {
-                            ": need type assertion"
-                        } else if type_parameter_detail != "" {
-                            ": " + type_parameter_detail
-                        } else if implementation_detail == "" {
-                            ""
-                        } else {
-                            ": " + implementation_type_string(state, operand.type_id)
-                                + " does not implement "
-                                + implementation_type_string(state, type_id)
-                                + " "
-                                + implementation_detail
-                        },
-                    false,
-                );
+            None => {
+                if !argument_assignable(state, operand, type_id) {
+                    report_assignment_failure(state, node, operand, type_id, declaration_context)
+                };
                 (type_id, Option::None)
             },
         },

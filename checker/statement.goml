@@ -806,39 +806,7 @@ fn assign_checked(
             false,
         )
     } else if !argument_assignable(state, source, target.type_id) {
-        let type_parameter_detail = type_parameter_assignment_failure(
-            state,
-            source.type_id,
-            target.type_id,
-        );
-        let implementation_detail = interface_implementation_detail(
-            state,
-            source.type_id,
-            target.type_id,
-        );
-        let needs_type_assertion = go_types::is_interface(state.world, source.type_id)
-            && !go_types::is_interface(state.world, target.type_id);
-        diagnostic(
-            state,
-            source_node,
-            "cannot use " + operand_string(state, source_node, source) + " as "
-                + diagnostic_type_string(state, target.type_id)
-                + " value in assignment"
-                + if needs_type_assertion {
-                    ": need type assertion"
-                } else if type_parameter_detail != "" {
-                    ": " + type_parameter_detail
-                } else if implementation_detail == "" {
-                    ""
-                } else {
-                    ": " + implementation_type_string(state, source.type_id)
-                        + " does not implement "
-                        + implementation_type_string(state, target.type_id)
-                        + " "
-                        + implementation_detail
-                },
-            false,
-        )
+        report_assignment_failure(state, source_node, source, target.type_id, "assignment")
     }
 }
 
@@ -1331,27 +1299,12 @@ fn check_return(
             } else {
                 result_nodes[index]
             };
-            let implementation_detail = interface_implementation_detail(
-                state,
-                actual[index].type_id,
-                expected[index].type_id,
-            );
-            diagnostic(
+            report_assignment_failure(
                 state,
                 result_node,
-                "cannot use " + operand_string(state, result_node, actual[index]) + " as "
-                    + diagnostic_type_string(state, expected[index].type_id)
-                    + " value in return statement"
-                    + if implementation_detail == "" {
-                        ""
-                    } else {
-                        ": " + implementation_type_string(state, actual[index].type_id)
-                            + " does not implement "
-                            + implementation_type_string(state, expected[index].type_id)
-                            + " "
-                            + implementation_detail
-                    },
-                false,
+                actual[index],
+                expected[index].type_id,
+                "return statement",
             );
             let mut current = state.diagnostics.len() - 1;
             while current > 0 && type_argument_count_diagnostic(state.diagnostics[current - 1])
@@ -2475,28 +2428,7 @@ fn check_send_statement(
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Chan { direction: _, element } }) => {
             if sent.type_id.value != state.world.invalid.value
                 && !argument_assignable(state, sent, element) {
-                let implementation_detail = interface_implementation_detail(
-                    state,
-                    sent.type_id,
-                    element,
-                );
-                diagnostic(
-                    state,
-                    value,
-                    "cannot use " + operand_string(state, value, sent) + " as "
-                        + diagnostic_type_string(state, element)
-                        + " value in send"
-                        + if implementation_detail == "" {
-                            ""
-                        } else {
-                            ": " + implementation_type_string(state, sent.type_id)
-                                + " does not implement "
-                                + implementation_type_string(state, element)
-                                + " "
-                                + implementation_detail
-                        },
-                    false,
-                )
+                report_assignment_failure(state, value, sent, element, "send")
             } else if sent.type_id.value != state.world.invalid.value {
                 update_contextual_operand_fact(state, value, sent, element)
             }
