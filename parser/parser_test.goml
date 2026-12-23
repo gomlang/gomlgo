@@ -1100,3 +1100,53 @@ fn retains_incomplete_literal_flags_when_lexical_errors_fill_the_limit() -> () {
         }
     }
 }
+
+#[test]
+fn keeps_earliest_source_errors_when_checks_finish_after_the_limit() -> () {
+    for source in[
+        "package p\nfunc f(xs ...int" + ";z int".repeat(DIAGNOSTIC_LIMIT + 1) + "){}\n",
+        "package p\nfunc f(){for i := f(" + "x;".repeat(DIAGNOSTIC_LIMIT + 1) + "x) {}}\n",
+    ] {
+        let expected = match differential::run_oracle(
+            "parse-file",
+            bytes::Bytes::from_string(source),
+        ) {
+            Ok(value) => value,
+            Err(message) => {
+                testing::fail(message);
+                return
+            },
+        };
+        let actual = parse_file(source);
+        testing::assert(expected.diagnostics.len() > DIAGNOSTIC_LIMIT);
+        testing::assert_eq(actual.diagnostics.len(), DIAGNOSTIC_LIMIT + 1);
+        for index in 0..DIAGNOSTIC_LIMIT {
+            testing::assert_eq(actual.diagnostics[index].offset, expected.diagnostics[index].offset);
+            testing::assert_eq(
+                actual.diagnostics[index].message,
+                expected.diagnostics[index].message,
+            )
+        }
+        let overflow = actual.diagnostics[DIAGNOSTIC_LIMIT];
+        testing::assert_eq(overflow.message, "too many parser diagnostics");
+        testing::assert_eq(overflow.offset, expected.diagnostics[DIAGNOSTIC_LIMIT].offset);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn keeps_late_parameter_errors_when_scanner_errors_reduce_the_budget() -> () {
+    let prefix = "package p\nfunc f(xs ";
+    let source = prefix + "...int" + ";z int".repeat(DIAGNOSTIC_LIMIT - 1) + "){}\n//";
+    let input = bytes::Bytes::from_string(source);
+    input.push(0);
+    let result = parse_file_bytes(input);
+    testing::assert_eq(result.diagnostics.len(), DIAGNOSTIC_LIMIT + 1);
+    testing::assert_eq(result.diagnostics[0].offset, prefix.byte_len());
+    testing::assert_eq(result.diagnostics[0].message, "can only use ... with final parameter");
+    testing::assert_eq(
+        result.diagnostics[DIAGNOSTIC_LIMIT - 1].message,
+        "too many parser diagnostics",
+    );
+    testing::assert_eq(result.diagnostics[DIAGNOSTIC_LIMIT].message, "illegal character NUL")
+}
