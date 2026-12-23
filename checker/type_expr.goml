@@ -237,10 +237,25 @@ fn collapse_parenthesized_embedded_fact(
     }
 }
 
+fn report_embedded_parentheses(state: CheckState, node: syntax::NodeId) -> () {
+    let message = "cannot parenthesize embedded type";
+    let value = syntax::node_at(state.syntax.arena, node.value);
+    if value.file.value >= 0 && value.file.value < state.syntax.files.len() {
+        let file = state.syntax.files[value.file.value].name;
+        for existing in state.diagnostics {
+            if existing.start == value.span.start && existing.file == file
+                && existing.message == message {
+                return
+            }
+        }
+    }
+    diagnostic(state, node, message, false)
+}
+
 fn report_parenthesized_embedded_type(state: CheckState, node: syntax::NodeId) -> () {
     match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
-            diagnostic(state, node, "cannot parenthesize embedded type", false);
+            report_embedded_parentheses(state, node);
             match syntax::get_kind(state.syntax.arena, expression) {
                 Some(syntax::SyntaxKind::StarExpr { star: _, expression: inner }) => collapse_parenthesized_embedded_fact(
                     state,
@@ -255,7 +270,7 @@ fn report_parenthesized_embedded_type(state: CheckState, node: syntax::NodeId) -
             expression,
         ) {
             Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression: inner, rparen: _ }) => {
-                diagnostic(state, expression, "cannot parenthesize embedded type", false);
+                report_embedded_parentheses(state, expression);
                 collapse_parenthesized_embedded_fact(state, expression, inner)
             },
             _ => {},
