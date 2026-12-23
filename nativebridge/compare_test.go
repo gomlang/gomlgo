@@ -135,3 +135,31 @@ func TestNativeInterfaceValues(t *testing.T) {
 		assertNativeEqualHash(t, current, boxed)
 	}
 }
+
+func TestNamedNativeScalars(t *testing.T) {
+	type amount float32
+	type pair complex64
+	bits := uint32(0x7f808080)
+	x := math.Float32frombits(bits)
+	for key, value := range map[string]any{
+		"test:duration":  time.Second,
+		"test:float32":   amount(0),
+		"test:complex64": pair(0),
+	} {
+		if err := RegisterNativeType(key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := NativeScalarValue(ValueOf(int64(time.Second)), "test:duration").(reflect.Value)
+	if d.Interface() != time.Second {
+		t.Fatal("duration lost its type")
+	}
+	a := NativeScalarValue(ValueOf(x), "test:float32").(reflect.Value).Interface().(amount)
+	b := NativeScalarValue(ValueOf(complex(x, -x)), "test:complex64").(reflect.Value).Interface().(pair)
+	if math.Float32bits(float32(a)) != bits || math.Float32bits(real(b)) != bits || math.Float32bits(imag(b)) != bits|1<<31 {
+		t.Fatal("conversion changed signaling NaN bits")
+	}
+	if ValidValue(NativeScalarValue(ValueOf(1), "test:duration")) || ValidValue(NativeScalarValue(ValueOf(1), "test:missing")) {
+		t.Fatal("invalid scalar conversion succeeded")
+	}
+}

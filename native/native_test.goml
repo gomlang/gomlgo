@@ -887,3 +887,20 @@ fn run_registry_image(plan: BuildPlan) -> string {
     }
     output.stdout().to_string_utf8().unwrap_or("")
 }
+
+#[test]
+fn generates_named_scalar_bindings() -> () {
+    let manifest = new_manifest(Vec::new(), Vec::new());
+    manifest.types.push(
+        NativeTypeSpec { key: "scalar:time.Duration", import_path: "time", name: "Duration" },
+    );
+    let source = testing::expect_ok(
+        generate_registry_source(manifest),
+        "registry generation failed",
+    );
+    testing::assert(
+        source.contains(
+            "RegisterNativeType(\"scalar:time.Duration\", *new(_gomlgo_nativepkg0.Duration))",
+        ),
+    )
+}

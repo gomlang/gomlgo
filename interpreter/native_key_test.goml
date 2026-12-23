@@ -27,3 +27,8 @@ fn interface_and_concrete_equality_matches_go() -> () {
 fn native_interface_keys_match_go() -> () {
     assert_native_keys_match_go("native_interface_keys")
 }
+
+#[test]
+fn native_scalar_keys_match_go() -> () {
+    assert_native_keys_match_go("native_scalar_keys")
+}
