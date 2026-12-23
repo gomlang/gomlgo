@@ -206,20 +206,33 @@ fn parse_arguments(parser: Parser) -> (Option[Vec[ast::Node]], isize) {
     }
     let arguments: Vec[ast::Node] = Vec::new();
     let mut ellipsis = -1;
-    while !at(parser, token::Kind::Rparen) && !eof(parser) {
-        let before = cursor_position(parser);
+    loop {
         arguments.push(parse_expression(parser));
-        if eat(parser, token::Kind::Ellipsis).is_some() {
-            ellipsis = parser.previous_end.get() - 3;
+        if let Some(dots) = eat(parser, token::Kind::Ellipsis) {
+            ellipsis = dots.start;
         }
-        if eat(parser, token::Kind::Comma).is_some() {
-            if at(parser, token::Kind::Rparen) {
-                break
-            }
-        } else {
+        if at(parser, token::Kind::Rparen) {
             break
         }
-        let _ = ensure_progress(parser, before, "argument list");
+        if !at(parser, token::Kind::Comma) {
+            let found = current(parser);
+            report(
+                parser,
+                found.start,
+                if token::equal(found.kind, token::Kind::Semicolon) && found.synthetic {
+                    "missing ',' before newline in argument list"
+                } else {
+                    "missing ',' in argument list"
+                },
+            );
+            if eof(parser) {
+                break
+            }
+        }
+        let _ = advance(parser);
+        if ellipsis >= 0 || at(parser, token::Kind::Rparen) || eof(parser) {
+            break
+        }
     };
     (Option::Some(arguments), ellipsis)
 }
@@ -229,7 +242,7 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
     let (arguments, ellipsis) = parse_arguments(parser);
-    let right = expect(parser, token::Kind::Rparen);
+    let right = close_parentheses(parser);
     parser.expr_level.set(saved_level);
     ast::typed_node(
         ast::Kind::CallExpr,
