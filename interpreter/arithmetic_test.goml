@@ -160,3 +160,36 @@ fn boxed_and_scalar_writes_share_a_complex_register() -> () {
         testing::assert(testing::expect_ok(boolean_register(frame, target), "missing fallback"))
     }
 }
+
+#[test]
+fn rounds_complex_conversions_in_named_and_generic_loops() -> () {
+    check_arithmetic_loop("complex_conversion")
+}
+
+#[test]
+fn preserves_complex_components_during_register_conversions() -> () {
+    let world = go_types::new_world();
+    let wide_type = testing::expect_some(go_types::basic_type(world, "complex128"), "wide complex");
+    let small_type = testing::expect_some(go_types::basic_type(world, "complex64"), "small complex");
+    let slots = empty_scalar_values(8);
+    let wide = scalar_slot_code(slots, scalar_layout(world, wide_type));
+    let other = scalar_slot_code(slots, scalar_layout(world, wide_type));
+    let small = scalar_slot_code(slots, scalar_layout(world, small_type));
+    let sign = 1.to_u64() << 63;
+    let nan = 0x7ff0000000000001.to_u64();
+    let source = scalar_complex_bits(slots, wide, sign, nan);
+    let result = convert_complex_bits(slots, wide, other, source);
+    let (real, imaginary) = scalar_complex_parts(slots, other, result);
+    testing::assert_eq(real, sign);
+    testing::assert_eq(imaginary, nan);
+    let packed = sign | 0x7f800001.to_u64();
+    testing::assert_eq(convert_complex_bits(slots, small, small, packed), packed);
+    let halfway = 0x3ff0000010000000.to_u64();
+    let source = scalar_complex_bits(slots, wide, halfway, halfway + 1.to_u64());
+    let packed = convert_complex_bits(slots, wide, small, source);
+    testing::assert_eq(packed, 0x3f8000013f800000.to_u64());
+    let result = convert_complex_bits(slots, small, wide, packed);
+    let (real, imaginary) = scalar_complex_parts(slots, wide, result);
+    testing::assert_eq(real, 0x3ff0000000000000.to_u64());
+    testing::assert_eq(imaginary, 0x3ff0000020000000.to_u64())
+}
