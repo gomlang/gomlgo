@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn preserves_array_snapshots_across_updates_conversions_and_ranges() -> () {
+    assert_matches_go("array_updates")
+}
