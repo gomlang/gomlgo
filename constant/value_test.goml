@@ -1,0 +1,49 @@
+package constant;
+
+use std::testing;
+use std::text;
+
+#[test]
+fn short_float_strings_preserve_fractional_digits_and_extreme_exponents() -> () {
+    for (literal, expected) in[
+        ("1.23456789123", "1.23457"),
+        ("1.000000001e-12", "1.000000001e-12"),
+        ("-0.00000099999999", "-9.9999999e-07"),
+        ("1e-323", "9.88131e-324"),
+        ("0x1.1p-1075", "4.94066e-324"),
+        ("0x1p4095", "5.22194e+1232"),
+        ("1e5000", "1e+5000"),
+        ("1.23456789e-5000", "1.23457e-5000"),
+        ("-1e-646456992", "-1e-646456992"),
+        ("1e646456992", "1e+646456992"),
+    ] {
+        let value = signed_float(literal);
+        let exact = constant_exact_string(value);
+        testing::assert_eq(constant_string(value), expected);
+        testing::assert_eq(constant_exact_string(value), exact)
+    }
+}
+
+#[test]
+fn complex_diagnostics_format_each_component_by_its_numeric_kind() -> () {
+    let large = testing::expect_ok(parse_imaginary_literal("0xdeadbeefi"), "imaginary parse failed");
+    testing::assert_eq(constant_string(large), "(0 + 3.73593e+09i)");
+    testing::assert_eq(constant_exact_string(large), "(0 + 3735928559i)");
+    let huge = testing::expect_ok(parse_imaginary_literal("1e5000i"), "imaginary parse failed");
+    let value = constant_sub(integer_constant("1000001"), huge);
+    testing::assert_eq(constant_string(value), "(1000001 + -1e+5000i)")
+}
+
+#[test]
+fn quoted_diagnostics_truncate_by_unicode_scalar_count_after_escaping() -> () {
+    let short = text::repeat("世", 70);
+    let long = short + "界";
+    testing::assert_eq(constant_string(ConstValue::String(short)), "\"" + short + "\"");
+    testing::assert_eq(
+        constant_string(ConstValue::String(long)),
+        "\"" + text::repeat("世", 68) + "...",
+    );
+    testing::assert_eq(constant_exact_string(ConstValue::String(long)), "\"" + long + "\"");
+    let escaped = ConstValue::String(text::repeat("\n", 36));
+    testing::assert_eq(constant_string(escaped), "\"" + text::repeat("\\n", 34) + "...")
+}
