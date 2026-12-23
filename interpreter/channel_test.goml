@@ -1,0 +1,70 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::fs;
+use std::path;
+use std::testing;
+
+#[test]
+fn matches_channel_capacity_bounds_and_runtime_faults() -> () {
+    assert_matches_go("channel_capacity")
+}
+
+#[test]
+fn reports_channel_overflow_at_the_make_call() -> () {
+    let result = run(load_bytecode("channel_capacity_panic"), default_config());
+    testing::assert_eq(result.exit_code, 1);
+    let error = testing::expect_some(result.error, "missing capacity error");
+    testing::assert_eq(error.kind, "panic");
+    testing::assert_eq(error.message, "panic: makechan: size out of range");
+    let location = testing::expect_some(error.location, "missing capacity panic location");
+    let source = testing::expect_ok(
+        fs::read_file_structured(path::join(fixture("channel_capacity_panic"), "main.go")),
+        "missing panic source",
+    );
+    testing::assert_eq(source.byte_slice(location.start, location.end), "make(chan byte, n)")
+}
+
+#[test]
+fn grows_channel_storage_on_demand_and_checks_the_amd64_limit() -> () {
+    let world = go_types::new_world();
+    let element = testing::expect_some(go_types::basic_type(world, "uint8"), "missing byte");
+    let maximum = (1.to_u64() << 48) - 112.to_u64();
+    let channel = testing::expect_ok(
+        new_channel_value(world, element, integer_value(maximum, 64, false)),
+        "valid channel capacity rejected",
+    );
+    testing::assert_eq(channel.capacity, maximum.to_isize());
+    testing::assert_eq(channel.values.capacity(), 0);
+    for n in 0..50 {
+        testing::expect_ok(
+            channel_buffer_send(channel, integer_value(n.to_u64(), 8, false)),
+            "send",
+        );
+    }
+    for n in 0..30 {
+        let value = testing::expect_ok(channel_buffer_receive(channel), "receive");
+        testing::assert_eq(testing::expect_ok(integer_host(value), "value"), n)
+    }
+    for n in 50..144 {
+        testing::expect_ok(
+            channel_buffer_send(channel, integer_value(n.to_u64(), 8, false)),
+            "send",
+        );
+    }
+    testing::expect_ok(channel_close(channel), "close");
+    testing::assert_eq(channel_length(channel), 114);
+    testing::assert(channel.values.capacity() <= 256);
+    for n in 30..144 {
+        let value = testing::expect_ok(channel_buffer_receive(channel), "receive");
+        testing::assert_eq(testing::expect_ok(integer_host(value), "value"), n)
+    }
+    testing::assert_eq(channel_length(channel), 0);
+    testing::assert(
+        new_channel_value(world, element, integer_value(maximum + 1.to_u64(), 64, false)).is_err(),
+    );
+    let word = testing::expect_some(go_types::basic_type(world, "uint64"), "missing word");
+    testing::assert(
+        new_channel_value(world, word, integer_value(1.to_u64() << 61, 64, false)).is_err(),
+    )
+}
