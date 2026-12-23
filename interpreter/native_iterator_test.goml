@@ -4,12 +4,21 @@ use gomlgo::bytecode;
 use gomlgo::native;
 use std::testing;
 
-#[test]
-fn runs_string_and_byte_iterators_from_the_native_catalog() -> () {
-    let program = load_bytecode("range_native");
+fn assert_native_iterator_matches_go(name: string) -> () {
+    let program = load_bytecode(name);
     let manifest = testing::expect_ok(bytecode::native_manifest(program), "native manifest failed");
     if let Some(error) = native::install_catalog_error(manifest) {
         testing::fail(error)
     }
-    assert_matches_go("range_native")
+    assert_matches_go(name)
+}
+
+#[test]
+fn runs_string_and_byte_iterators_from_the_native_catalog() -> () {
+    assert_native_iterator_matches_go("range_native")
+}
+
+#[test]
+fn preserves_recovered_panic_types_across_native_iteration() -> () {
+    assert_native_iterator_matches_go("native_iterator_panics")
 }
