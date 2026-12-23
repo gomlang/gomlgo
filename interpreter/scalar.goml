@@ -185,6 +185,23 @@ fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
     }
 }
 
+fn transfer_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
+    let count = frame.registers.len();
+    if frame.scalar.is_empty() || source < 0 || source >= count || target < 0 || target >= count {
+        return false
+    }
+    let input = frame.scalar[count + source];
+    let output = frame.scalar[count + target];
+    if input & SCALAR_READY == 0.to_u64() || !matching_scalar_layout(input, output) {
+        return false
+    }
+    if input & SCALAR_WIDE != 0.to_u64() {
+        copy_imaginary_slot(frame.scalar, input, output)
+    }
+    store_scalar_register_bits(frame, target, frame.scalar[source]);
+    true
+}
+
 fn convert_real_bits(bits: u64, source_code: u64, target_code: u64) -> u64 {
     let source_width = (source_code & 0x7f.to_u64()).to_isize();
     let target_width = (target_code & 0x7f.to_u64()).to_isize();

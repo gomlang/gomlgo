@@ -9008,6 +9008,14 @@ fn enter_block_registers(
     target: bytecode::BlockId,
     arguments: Vec[bytecode::RegisterId],
 ) -> Result[(), string] {
+    if arguments.len() == 1 && target.value >= 0 && target.value < function.blocks.len() {
+        let parameters = function.blocks[target.value].parameters;
+        if parameters.len() == 1
+            && transfer_scalar_register(frame, arguments[0].value, parameters[0].value) {
+            frame.block.set(target);
+            return Result::Ok(())
+        }
+    }
     enter_block(function, frame, target, block_argument_values(frame, arguments)?)
 }
 
@@ -9731,6 +9739,20 @@ fn execute_function(
                 }
             };
             frame.block.set(bytecode::block_id(target));
+            continue
+        }
+        if let bytecode::TerminatorKind::Jump { target, arguments } = block.terminator.kind {
+            if !count_step(state) {
+                state.location.set(frame_location(frame, block.terminator.location));
+                state.depth.set(state.depth.get() - 1);
+                release_frame_slots(state, frame);
+                return Result::Err("instruction limit exceeded")
+            }
+            if let Err(message) = enter_block_registers(function, frame, target, arguments) {
+                state.depth.set(state.depth.get() - 1);
+                release_frame_slots(state, frame);
+                return Result::Err(message)
+            }
             continue
         }
         match execute_terminator(state, frame, block.terminator) {
