@@ -115,3 +115,61 @@ fn decimal_formatting_preserves_limbs_and_zero_padded_chunks() -> () {
         testing::assert_eq(natural_to_string(value), text);
     }
 }
+
+fn assert_division(numerator: string, denominator: string, quotient: string, remainder: string) -> () {
+    let left = parse_natural(numerator);
+    let right = parse_natural(denominator);
+    let (q, r) = testing::expect_ok(natural_div_rem(left, right), "multi-limb division failed");
+    testing::assert_eq(natural_to_string(q), quotient);
+    testing::assert_eq(natural_to_string(r), remainder);
+    testing::assert(natural_compare(r, right) < 0);
+    testing::assert_eq(natural_to_string(natural_add(natural_mul(q, right), r)), numerator);
+    testing::assert_eq(natural_to_string(left), numerator);
+    testing::assert_eq(natural_to_string(right), denominator);
+}
+
+#[test]
+fn division_corrects_overestimated_quotient_digits() -> () {
+    assert_division(
+        "36407149114206898409695662379",
+        "9292785872338218580",
+        "3917786292",
+        "9068963669271957019",
+    );
+    assert_division(
+        "79228162514264337593543950337",
+        "39614081257132168796771975169",
+        "1",
+        "39614081257132168796771975168",
+    );
+    assert_division(
+        "730750818665451459062228335156349573252322951169",
+        "39614081257132168796771975171",
+        "18446744073709551615",
+        "4",
+    );
+}
+
+#[test]
+fn division_normalizes_high_and_low_limbs_without_mutating_inputs() -> () {
+    for shift in 0..32 {
+        let denominator = natural_add_small(
+            natural_shift_left(natural_one(), 64 + shift),
+            7.to_u32(),
+        );
+        let quotient = natural_sub(natural_shift_left(natural_one(), 96), natural_one()).unwrap_or(
+            natural_zero(),
+        );
+        let product = natural_mul(denominator, quotient);
+        let remainder = natural_sub(denominator, natural_one()).unwrap_or(natural_zero());
+        let divisor = natural_to_string(denominator);
+        let expected = natural_to_string(quotient);
+        assert_division(natural_to_string(product), divisor, expected, "0");
+        assert_division(
+            natural_to_string(natural_add(product, remainder)),
+            divisor,
+            expected,
+            natural_to_string(remainder),
+        );
+    }
+}
