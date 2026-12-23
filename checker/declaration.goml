@@ -3410,6 +3410,27 @@ fn qualified_non_type_object_name(state: CheckState, qualifier: string, object: 
     }
 }
 
+fn uninstantiated_type_error(
+    state: CheckState,
+    node: syntax::NodeId,
+    name: string,
+    origin: go_types::TypeId,
+) -> go_types::TypeId {
+    let short = state.generic_type_short_diagnostic.get();
+    let display = if short {
+        name
+    } else {
+        diagnostic_type_string(state, origin)
+    };
+    diagnostic(state, node, "cannot use generic type " + display + " without instantiation", false);
+    if short && state.type_cycle_depth.get() == 0 {
+        let _ = state.omitted_type_fact_nodes.insert(node.value);
+    } else {
+        record_invalid_type_expression(state, node)
+    }
+    state.world.invalid
+}
+
 fn resolve_imported_type(
     state: CheckState,
     node: syntax::NodeId,
@@ -3433,24 +3454,7 @@ fn resolve_imported_type(
     record_type_expression(state, node, object.type_id);
     if state.generic_type_origin_depth.get() == 0
         && generic_parameter_count(state, object.type_id) > 0 {
-        diagnostic(
-            state,
-            node,
-            "cannot use generic type "
-                + if state.generic_type_short_diagnostic.get() {
-                    name
-                } else {
-                    diagnostic_type_string(state, object.type_id)
-                }
-                + " without instantiation",
-            false,
-        );
-        if state.type_cycle_depth.get() > 0 {
-            record_invalid_type_expression(state, node)
-        } else {
-            let _ = state.omitted_type_fact_nodes.insert(node.value);
-        }
-        return state.world.invalid
+        return uninstantiated_type_error(state, node, name, object.type_id)
     }
     reject_constraint_type(state, node, name, object.type_id)
 }
@@ -3648,24 +3652,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                             record_type_expression(state, node, object.type_id);
                             if state.generic_type_origin_depth.get() == 0
                                 && generic_parameter_count(state, object.type_id) > 0 {
-                                diagnostic(
-                                    state,
-                                    node,
-                                    "cannot use generic type "
-                                        + if state.generic_type_short_diagnostic.get() {
-                                            name
-                                        } else {
-                                            diagnostic_type_string(state, object.type_id)
-                                        }
-                                        + " without instantiation",
-                                    false,
-                                );
-                                if state.type_cycle_depth.get() > 0 {
-                                    record_invalid_type_expression(state, node)
-                                } else {
-                                    let _ = state.omitted_type_fact_nodes.insert(node.value);
-                                }
-                                state.world.invalid
+                                uninstantiated_type_error(state, node, name, object.type_id)
                             } else {
                                 object.type_id
                             }
@@ -3695,24 +3682,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                                 state.world.invalid
                             } else if state.generic_type_origin_depth.get() == 0
                                 && generic_parameter_count(state, object.type_id) > 0 {
-                                diagnostic(
-                                    state,
-                                    node,
-                                    "cannot use generic type "
-                                        + if state.generic_type_short_diagnostic.get() {
-                                            name
-                                        } else {
-                                            diagnostic_type_string(state, object.type_id)
-                                        }
-                                        + " without instantiation",
-                                    false,
-                                );
-                                if state.type_cycle_depth.get() > 0 {
-                                    record_invalid_type_expression(state, node)
-                                } else {
-                                    let _ = state.omitted_type_fact_nodes.insert(node.value);
-                                }
-                                state.world.invalid
+                                uninstantiated_type_error(state, node, name, object.type_id)
                             } else {
                                 reject_constraint_type(state, node, name, object.type_id)
                             }
@@ -3787,7 +3757,10 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
             state.world.invalid
         },
         Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
+            let previous = state.generic_type_origin_depth.get();
+            state.generic_type_origin_depth.set(0);
             let result = resolve_type(state, scope, expression);
+            state.generic_type_origin_depth.set(previous);
             record_type_expression(state, node, result);
             result
         },
@@ -4502,28 +4475,6 @@ fn declaration_type(
     constant_declaration: bool,
 ) -> go_types::TypeId {
     let resolved = resolve_type(state, scope, node);
-    if resolved.value == state.world.invalid.value {
-        match recorded_type_fact(state, node) {
-            Some(fact) => if generic_parameter_count(state, fact.type_id) > 0 {
-                let _ = state.omitted_type_fact_nodes.remove(node.value);
-                record_invalid_type_expression(state, node)
-            },
-            None => {},
-        }
-        match syntax::get_kind(state.syntax.arena, node) {
-            Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => match recorded_type_fact(
-                state,
-                expression,
-            ) {
-                Some(fact) => if generic_parameter_count(state, fact.type_id) > 0 {
-                    let _ = state.omitted_type_fact_nodes.remove(expression.value);
-                    record_invalid_type_expression(state, expression)
-                },
-                None => {},
-            },
-            _ => {},
-        }
-    }
     let type_id = if constant_declaration {
         resolved
     } else {

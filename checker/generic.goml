@@ -508,7 +508,7 @@ fn instantiate_checked(
             state,
             node,
             "invalid operation: " + expression_source_text(state, node) + " ("
-                + expression_source_text(state, expression)
+                + expression_source_text(state, unparenthesized_expression(state, expression))
                 + " is not a generic type)",
             false,
         );
