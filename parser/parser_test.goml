@@ -760,3 +760,42 @@ fn skipped_bodies_preserve_scanner_errors_and_missing_braces() -> () {
     testing::assert_eq(result.diagnostics[0].offset, incomplete.byte_len());
     testing::assert_eq(result.diagnostics[0].message, "expected '}', found 'EOF'")
 }
+
+fn assert_null_list(value: ast::Node, name: string) -> () {
+    let field = ast::get_field(value, name);
+    testing::assert(field.present);
+    match field.value {
+        ast::Value::Null => (),
+        _ => testing::fail("expected a nil " + name + " list"),
+    }
+}
+
+#[test]
+fn preserves_nil_field_lists_and_unnamed_result_spans() -> () {
+    let file = assert_valid_file(
+        "package p\ntype S struct { pkg.T; Data [n]byte `tag` }\nfunc f() int {}\n",
+    );
+    let declarations = ast::get_nodes(file, "decls");
+    let spec = ast::get_nodes(declarations[0], "specs")[0];
+    let structure = testing::expect_some(ast::get_node(spec, "type"), "missing struct");
+    let members = testing::expect_some(ast::get_node(structure, "fields"), "missing fields");
+    let fields = ast::get_nodes(members, "list");
+    testing::assert_eq(fields.len(), 2);
+    assert_null_list(fields[0], "names");
+    testing::assert_eq(ast::get_nodes(fields[1], "names").len(), 1);
+    let tag = testing::expect_some(ast::get_node(fields[1], "tag"), "missing tag");
+    testing::assert_eq(fields[1].span.end, tag.span.end);
+    let signature = testing::expect_some(
+        ast::get_node(declarations[1], "type"),
+        "missing signature",
+    );
+    let parameters = testing::expect_some(ast::get_node(signature, "params"), "missing parameters");
+    assert_null_list(parameters, "list");
+    let results = testing::expect_some(ast::get_node(signature, "results"), "missing results");
+    let result = ast::get_nodes(results, "list")[0];
+    assert_null_list(result, "names");
+    testing::assert_eq(results.span.start, result.span.start);
+    testing::assert_eq(results.span.end, result.span.end);
+    let body = testing::expect_some(ast::get_node(declarations[1], "body"), "missing body");
+    assert_null_list(body, "list")
+}
