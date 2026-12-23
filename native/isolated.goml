@@ -1,0 +1,150 @@
+package native;
+
+use std::fs;
+use std::json;
+use std::path;
+use std::text;
+
+struct IsolatedAssets {
+    objects: Vec[string],
+    sources: Vec[string],
+}
+
+fn isolated_package(id: string) -> string {
+    EXECUTION_MODULE_PATH + "/internal/gomlgoassets" + id
+}
+
+fn isolated_asset_files(sets: Vec[EmbeddedFileSet]) -> EmbeddedResources {
+    let files: Vec[GeneratedFile] = Vec::new();
+    let objects: Vec[string] = Vec::new();
+    let source = text::StringBuilder::new();
+    source.write_string("package main\n\nimport (\n\t\"gomlgo/nativebridge\"\n");
+    for set in sets {
+        let id = set.object_id.to_string();
+        objects.push(id);
+        source.write_string("\ta" + id + " \"" + isolated_package(id) + "\"\n");
+        let names: Vec[json::Value] = Vec::new();
+        let mapping: Vec[(string, json::Value)] = Vec::new();
+        for (name, data) in set.files {
+            let relative_path = "payload/" + files.len().to_string() + ".bin";
+            files.push(GeneratedFile { relative_path, content: data });
+            names.push(json::Value::String(name));
+            mapping.push((name, json::Value::String(relative_path)))
+        }
+        let patterns = json::object(Vec::from_array([("payload", json::Value::Array(names))]));
+        let config = json::object(
+            Vec::from_array([("Patterns", patterns), ("Files", json::object(mapping))]),
+        );
+        files.push(
+            GeneratedFile {
+                relative_path: "payload/" + id + ".json",
+                content: json::encode(config),
+            },
+        )
+    }
+    source.write_string(")\n\nfunc init() {\n");
+    for id in objects {
+        source.write_string(
+            "\tif err := nativebridge.RegisterNativeGlobalAddress(" + id + ", &a" + id
+                + ".Content); err != nil {\n\t\tpanic(err)\n\t}\n",
+        )
+    }
+    source.write_string("}\n");
+    files.push(
+        GeneratedFile {
+            relative_path: "runner/gomlgo_generated_assets.go",
+            content: source.finish(),
+        },
+    );
+    files.push(
+        GeneratedFile {
+            relative_path: "runner/gomlgo_generated_embed_import.go",
+            content: "package main\n\nimport _ \"embed\"\n",
+        },
+    );
+    files.push(
+        GeneratedFile {
+            relative_path: "payload/assets.go",
+            content: "package assets\n\nimport \"embed\"\n\n//go:embed payload\nvar Content embed.FS\n",
+        },
+    );
+    EmbeddedResources {
+        files,
+        isolated: Option::Some(IsolatedAssets { objects, sources: Vec::new() }),
+    }
+}
+
+fn isolated_asset_imports(tags: Vec[string]) -> Result[Vec[string], string] {
+    let arguments = Vec::from_array(
+        [
+            "list",
+            "-deps",
+            "-export",
+            "-trimpath",
+            "-buildvcs=false",
+            "-f",
+            "{{if and .Export .DepOnly}}packagefile {{.ImportPath}}={{.Export}}{{end}}",
+        ],
+    );
+    if !tags.is_empty() {
+        arguments.push("-tags");
+        arguments.push(text::join(canonical_tags(tags)?, ","))
+    }
+    Result::Ok(arguments)
+}
+
+fn isolated_compile_args(package_path: string, archive: string, trim: string) -> Vec[string] {
+    Vec::from_array(
+        [
+            "tool",
+            "compile",
+            "-p=" + package_path,
+            "-trimpath=" + trim,
+            "-importcfg=.objects/imports",
+            "-o=.objects/" + archive + ".a",
+        ],
+    )
+}
+
+fn link_isolated_assets(plan: BuildPlan, assets: IsolatedAssets, dependencies: string) -> Result[
+    (),
+    string,
+] {
+    let root = path::absolute_structured(plan.staging_root).map_err(|error| error.to_string())?;
+    let directory = path::join(root, ".objects");
+    fs::create_dir_all(directory).map_err(|error| error.to_string())?;
+    let imports = text::StringBuilder::new();
+    imports.write_string(dependencies);
+    for id in assets.objects {
+        imports.write_string("packagefile " + isolated_package(id) + "=.objects/" + id + ".a\n")
+    }
+    fs::write_file_structured(path::join(directory, "imports"), imports.finish()).map_err(
+        |error| error.to_string(),
+    )?;
+    let trim = root + "=>.";
+    for id in assets.objects {
+        let arguments = isolated_compile_args(isolated_package(id), id, trim);
+        arguments.push("-embedcfg=payload/" + id + ".json");
+        arguments.push("payload/assets.go");
+        let _ = run_build_command(plan, arguments)?;
+    }
+    let main = isolated_compile_args("main", "main", trim);
+    for name in assets.sources {
+        main.push(name)
+    }
+    main.push("runner/gomlgo_generated_assets.go");
+    let _ = run_build_command(plan, main)?;
+    let _ = run_build_command(
+        plan,
+        Vec::from_array(
+            [
+                "tool",
+                "link",
+                "-importcfg=.objects/imports",
+                "-o=" + plan.executable_relative_path,
+                ".objects/main.a",
+            ],
+        ),
+    )?;
+    fs::remove_dir_all(directory).map_err(|error| error.to_string())
+}

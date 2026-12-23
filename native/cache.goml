@@ -49,6 +49,7 @@ pub struct BuildPlan {
     pub go_binary: string,
     pub arguments: Vec[string],
     pub environment: Vec[(string, string)],
+    isolated_assets: Option[IsolatedAssets],
 }
 
 fn valid_tag_byte(value: byte) -> bool {
@@ -300,6 +301,7 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
             completion_metadata_prefix: completion_metadata_prefix(key, native_manifest_hash),
             files,
             go_binary: request.go_binary,
+            isolated_assets: Option::None,
             arguments,
             environment: Vec::from_array(
                 [

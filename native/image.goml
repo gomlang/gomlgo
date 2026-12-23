@@ -122,12 +122,6 @@ fn write_plan_files(plan: BuildPlan) -> Result[(), string] {
     Result::Ok(())
 }
 
-fn build_command(plan: BuildPlan) -> process::Command {
-    process::Command::new(plan.go_binary).args(plan.arguments).current_dir(plan.staging_root).env_clear().envs(
-        plan.environment,
-    )
-}
-
 fn build_failure(output: process::Output) -> string {
     let stderr = output.stderr().to_string_utf8().unwrap_or("");
     let stdout = output.stdout().to_string_utf8().unwrap_or("");
@@ -138,6 +132,17 @@ fn build_failure(output: process::Output) -> string {
     } else {
         f"go build failed with exit code {output.status().code_value}"
     }
+}
+
+fn run_build_command(plan: BuildPlan, arguments: Vec[string]) -> Result[process::Output, string] {
+    let command = process::Command::new(plan.go_binary).args(arguments).current_dir(
+        plan.staging_root,
+    ).env_clear().envs(plan.environment);
+    let output = command.output_structured().map_err(|error| error.to_string())?;
+    if !output.status().success() {
+        return Result::Err(build_failure(output))
+    }
+    Result::Ok(output)
 }
 
 fn build_locked_image(plan: BuildPlan) -> Result[string, string] {
@@ -152,9 +157,13 @@ fn build_locked_image(plan: BuildPlan) -> Result[string, string] {
     }
     fs::create_dir_all(plan.staging_root).map_err(|error| error.to_string())?;
     write_plan_files(plan)?;
-    let output = build_command(plan).output_structured().map_err(|error| error.to_string())?;
-    if !output.status().success() {
-        return Result::Err(build_failure(output))
+    let output = run_build_command(plan, plan.arguments)?;
+    if let Some(assets) = plan.isolated_assets {
+        link_isolated_assets(
+            plan,
+            assets,
+            output.stdout().to_string_utf8().map_err(|error| error.to_string())?,
+        )?
     }
     let staging_executable = path::join(plan.staging_root, plan.executable_relative_path);
     if !fs::is_file(staging_executable) {
