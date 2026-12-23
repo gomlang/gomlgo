@@ -1,0 +1,21 @@
+package checker;
+
+use std::testing;
+
+#[test]
+fn invalid_utf8_import_paths_are_recoverable_and_keep_the_first_invalid_character() -> () {
+    check_source_diagnostics(
+        "package p\nimport \"\\x80\\x80\"\nimport \"\\377\"\nimport \"bad!\\xff\"\nvar _ = missing\n",
+    );
+    check_source_diagnostics(
+        "package p\nimport \"\\x00\"\nimport \"\\x7f\"\nimport \"\\n\"\nimport \"\\u200b\"\n",
+    )
+}
+
+#[test]
+fn import_validation_distinguishes_raw_backslashes_and_utf8_bytes() -> () {
+    check_source_diagnostics("package p\nimport `\\xff`\nimport \"\\\\xff\"\nimport \"\\xff\"\n");
+    testing::assert(valid_import_path("example.com/pkg/a-b_v2"));
+    testing::assert(valid_import_path("example.com/世界"));
+    testing::assert(!valid_import_path("example.com/日本!"))
+}
