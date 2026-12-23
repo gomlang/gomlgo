@@ -345,6 +345,15 @@ extern fn string_from_bytes(value: Slice[byte]) -> string;
 #[go_ffi("gomlgo/nativebridge", "NewStringValue")]
 extern fn new_native_string(value: string) -> HostValueRef;
 
+#[go_ffi("gomlgo/nativebridge", "NewByteSliceValue")]
+extern fn new_native_byte_slice(storage: MutSlice[byte], length: isize) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "ByteSliceStorage")]
+extern fn native_byte_slice_storage(value: HostValueRef) -> MutSlice[byte];
+
+#[go_ffi("gomlgo/nativebridge", "ByteSliceAddress")]
+extern fn byte_slice_address(storage: MutSlice[byte], index: isize) -> u64;
+
 #[go_ffi("gomlgo/nativebridge", "NewSliceValue")]
 extern fn new_native_slice(type_key: string, length: isize, nil_value: bool) -> HostValueRef;
 
@@ -479,7 +488,7 @@ pub enum LocalValue {
     Pointer(Option[Place]),
     Slice(SliceValue),
     BoolBacking(Vec[bool]),
-    ByteBacking(bytes::Bytes),
+    ByteBacking(MutSlice[byte]),
     SliceBacking(Vec[Value]),
     Aggregate {
         type_id: go_types::TypeId,

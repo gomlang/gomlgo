@@ -502,6 +502,31 @@ func NewStringValue(value string) any {
 	return reflect.ValueOf(value)
 }
 
+func NewByteSliceValue(storage []byte, length int) any {
+	if length < 0 || length > len(storage) {
+		return reflect.Value{}
+	}
+	if storage == nil {
+		storage = []byte{}
+	}
+	return reflect.ValueOf(storage[:length:len(storage)])
+}
+
+func ByteSliceStorage(value any) []byte {
+	ref, ok := reflectedValue(value)
+	if !ok || ref.Kind() != reflect.Slice || ref.Type().Elem().Kind() != reflect.Uint8 {
+		return nil
+	}
+	return ref.Bytes()[:ref.Cap()]
+}
+
+func ByteSliceAddress(storage []byte, index int) uint64 {
+	if index < 0 || index >= len(storage) {
+		return 0
+	}
+	return uint64(reflect.ValueOf(&storage[index]).Pointer())
+}
+
 func NewSliceValue(typeKey string, length int, nilValue bool) any {
 	typeValue, err := typeForKey(typeKey)
 	if err != nil || typeValue.Kind() != reflect.Slice || length < 0 {

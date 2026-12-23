@@ -7,6 +7,7 @@ pub struct Memory {
     pub length: Ref[isize],
     frame_cells: Vec[Value],
     reusable_cells: Vec[isize],
+    byte_addresses: HashMap[u64, Place],
 }
 
 pub fn new_memory() -> Memory {
@@ -15,6 +16,7 @@ pub fn new_memory() -> Memory {
         length: Ref::new(0),
         frame_cells: Vec::new(),
         reusable_cells: Vec::new(),
+        byte_addresses: HashMap::new(),
     }
 }
 
@@ -187,6 +189,30 @@ pub fn index_place(base: Place, index: isize) -> Place {
     append_projections(projections, base.projections);
     projections.push(Projection::Index(index));
     Place { root: base.root, projections: Option::Some(projections) }
+}
+
+fn canonical_address(memory: Memory, place: Place) -> Place {
+    let Some(projections) = place.projections else {
+        return place
+    };
+    if projections.len() != 1 || !cell_valid(memory, place.root.value) {
+        return place
+    }
+    let Projection::Index(index) = projections[0] else {
+        return place
+    };
+    let Value::Local(LocalValue::ByteBacking(elements)) = cell_value(memory, place.root.value) else {
+        return place
+    };
+    let address = byte_slice_address(elements, index);
+    if address == 0.to_u64() {
+        return place
+    }
+    if let Some(existing) = memory.byte_addresses.get(address) {
+        return existing
+    }
+    memory.byte_addresses.set(address, place);
+    place
 }
 
 fn slice_element_place(value: SliceValue, index: isize) -> Result[Place, string] {

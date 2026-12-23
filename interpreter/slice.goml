@@ -1,7 +1,6 @@
 package interpreter;
 
 use gomlgo::types as go_types;
-use std::bytes;
 
 fn slice_values(memory: Memory, slice: SliceValue, count: isize) -> Result[Vec[Value], string] {
     if count < 0 || count > slice.length {
@@ -29,7 +28,7 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
             }
         },
         Value::Local(LocalValue::ByteBacking(elements)) => {
-            let data = elements.slice_checked(start, start + count).ok_or(
+            let data = elements.as_slice().sub_checked(start, start + count).ok_or(
                 "slice bounds out of range",
             )?;
             for byte in data {
@@ -138,7 +137,7 @@ fn slice_with_backing(
     )
 }
 
-fn byte_backing(memory: Memory, slice: SliceValue) -> Option[bytes::Bytes] {
+fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {
     let Some(place) = slice.backing else {
         return Option::None
     };
@@ -155,7 +154,10 @@ fn byte_source(memory: Memory, value: Value) -> Option[Slice[byte]] {
     match value {
         Value::Local(LocalValue::String(text)) => Option::Some(text.as_slice()),
         Value::Local(LocalValue::Slice(slice)) => match byte_backing(memory, slice) {
-            Some(elements) => elements.slice_checked(slice.offset, slice.offset + slice.length),
+            Some(elements) => elements.as_slice().sub_checked(
+                slice.offset,
+                slice.offset + slice.length,
+            ),
             None => Option::None,
         },
         _ => Option::None,

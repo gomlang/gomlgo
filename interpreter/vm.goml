@@ -3346,7 +3346,7 @@ fn string_to_slice(state: VmState, value: bytes::Bytes, type_id: go_types::TypeI
             slice_with_backing(
                 state.memory,
                 element,
-                LocalValue::ByteBacking(value.copy()),
+                LocalValue::ByteBacking(value.copy().as_mut_slice()),
                 value.len(),
                 value.len(),
             ),
@@ -3400,7 +3400,7 @@ fn slice_to_string(state: VmState, value: SliceValue) -> Result[Value, string] {
         return Result::Err("string conversion source is not a byte or rune slice")
     }
     if let Some(elements) = byte_backing(state.memory, value) {
-        let data = elements.slice(value.offset, value.offset + value.length);
+        let data = elements.as_slice().sub(value.offset, value.offset + value.length);
         return Result::Ok(Value::Local(LocalValue::String(bytes::Bytes::from_slice_copy(data))))
     }
     let result = bytes::Bytes::with_capacity(value.length);
@@ -3585,7 +3585,7 @@ fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Resul
             } else {
                 destination.length
             };
-            if !elements.as_mut_slice().copy_from(destination.offset, data.sub(0, count)) {
+            if !elements.copy_from(destination.offset, data.sub(0, count)) {
                 return Result::Err("slice bounds out of range")
             }
             return Result::Ok(count)
@@ -3931,7 +3931,7 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             Result::Ok(())
         },
         Value::Local(LocalValue::ByteBacking(elements)) => {
-            elements.as_mut_slice().sub(value.offset, value.offset + value.length).fill(0.to_u8());
+            elements.sub(value.offset, value.offset + value.length).fill(0.to_u8());
             Result::Ok(())
         },
         Value::Local(LocalValue::BoolBacking(elements)) => {
@@ -4758,7 +4758,7 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, capacity: isize
             for _ in 0..capacity {
                 elements.push(0.to_u8())
             }
-            LocalValue::ByteBacking(elements)
+            LocalValue::ByteBacking(elements.as_mut_slice())
         },
         _ => {
             let elements: Vec[Value] = Vec::with_capacity(capacity);
@@ -5368,11 +5368,16 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
             Result::Ok(new_native_string(string_from_bytes(value.as_slice())))
         },
         Value::Local(LocalValue::Slice(slice)) => {
-            let host = new_native_slice(
-                native_slice_type_key(type_key)?,
-                slice.length,
-                slice.backing.is_none(),
-            );
+            let key = native_slice_type_key(type_key)?;
+            if key == "[]uint8" {
+                if let Some(elements) = byte_backing(state.memory, slice) {
+                    let storage = elements.sub_checked(slice.offset, slice.offset + slice.capacity).ok_or(
+                        "native byte slice bounds out of range",
+                    )?;
+                    return Result::Ok(new_native_byte_slice(storage, slice.length))
+                }
+            }
+            let host = new_native_slice(key, slice.length, slice.backing.is_none());
             if slice.backing.is_some() {
                 let element_key = native_slice_element_key(type_key)?;
                 let values = loaded_slice_values(state, slice)?;
@@ -5478,6 +5483,21 @@ fn native_slice_result(
     let element_key = native_slice_element_key(type_key)?;
     let length = native_value_length(value);
     let capacity = native_value_capacity(value);
+    if element_key == "uint8" {
+        let storage = native_byte_slice_storage(value);
+        if storage.len() != capacity || length > capacity {
+            return Result::Err("invalid native byte slice result")
+        }
+        return Result::Ok(
+            slice_with_backing(
+                state.memory,
+                element_type,
+                LocalValue::ByteBacking(storage),
+                length,
+                capacity,
+            ),
+        )
+    }
     let result = make_slice(
         state,
         type_id,
@@ -5765,6 +5785,15 @@ fn apply_native_slice_writebacks(
                         invocation.value as dyn HostValueMarker,
                         index,
                     );
+                    if let Some(elements) = byte_backing(state.memory, slice) {
+                        let storage = native_byte_slice_storage(argument);
+                        if slice.capacity == 0
+                            || (storage.len() == slice.capacity
+                                && byte_slice_address(storage, 0)
+                                    == byte_slice_address(elements, slice.offset)) {
+                            continue
+                        }
+                    }
                     let native_length = native_value_length(argument);
                     let length = if native_length < slice.length {
                         native_length
@@ -6420,7 +6449,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 RuntimePlace::Local(source) => set_register(
                     frame,
                     target,
-                    Value::Local(LocalValue::Pointer(Option::Some(source))),
+                    Value::Local(
+                        LocalValue::Pointer(Option::Some(canonical_address(state.memory, source))),
+                    ),
                 ),
                 RuntimePlace::BoolElement { backing, elements: _, index } => set_register(
                     frame,
