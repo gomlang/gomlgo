@@ -134,34 +134,30 @@ pub fn constant_bit_not_width(value: ConstValue, bits: isize) -> ConstValue {
     }
 }
 
+fn binary_float_operation(
+    left: ConstValue,
+    right: ConstValue,
+    operation: (BinaryFloat, BinaryFloat, isize) -> Option[BinaryFloat],
+) -> ConstValue {
+    let precision = binary_float_default_precision();
+    let Some(left) = constant_to_binary_float(left, precision) else {
+        return ConstValue::Unknown
+    };
+    let Some(right) = constant_to_binary_float(right, precision) else {
+        return ConstValue::Unknown
+    };
+    match operation(left, right, precision) {
+        Some(value) => ConstValue::LargeFloat(value),
+        None => ConstValue::Unknown,
+    }
+}
+
 pub fn constant_add(left: ConstValue, right: ConstValue) -> ConstValue {
     if has_complex(left) || has_complex(right) {
         return add_complex_values(left, right)
     }
     if has_large_float(left) || has_large_float(right) {
-        if constant_sign(left).unwrap_or(1) == 0 {
-            return constant_copy(right)
-        } else if constant_sign(right).unwrap_or(1) == 0 {
-            return constant_copy(left)
-        }
-        match (
-            constant_to_binary_float(left, binary_float_default_precision()),
-            constant_to_binary_float(right, binary_float_default_precision()),
-        ) {
-            (Some(left), Some(right)) => {
-                let cancels = left.negative != right.negative
-                    && binary_float_compare(left, binary_float_neg(right)) == 0;
-                return match binary_float_add(left, right, binary_float_default_precision()) {
-                    Some(value) => ConstValue::LargeFloat(value),
-                    None => if cancels {
-                        ConstValue::Rat(rational_zero())
-                    } else {
-                        ConstValue::Unknown
-                    },
-                }
-            },
-            _ => {},
-        }
+        return binary_float_operation(left, right, binary_float_add)
     }
     match (left, right) {
         (ConstValue::String(left), ConstValue::String(right)) => ConstValue::String(left + right),
@@ -185,23 +181,7 @@ pub fn constant_mul(left: ConstValue, right: ConstValue) -> ConstValue {
         return multiply_complex_values(left, right)
     }
     if has_large_float(left) || has_large_float(right) {
-        if constant_sign(left).unwrap_or(1) == 0 || constant_sign(right).unwrap_or(1) == 0 {
-            return ConstValue::Rat(rational_zero())
-        }
-        match (
-            constant_to_binary_float(left, binary_float_default_precision()),
-            constant_to_binary_float(right, binary_float_default_precision()),
-        ) {
-            (Some(left), Some(right)) => return match binary_float_mul(
-                left,
-                right,
-                binary_float_default_precision(),
-            ) {
-                Some(value) => ConstValue::LargeFloat(value),
-                None => ConstValue::Unknown,
-            },
-            _ => {},
-        }
+        return binary_float_operation(left, right, binary_float_mul)
     }
     match (left, right) {
         (ConstValue::Int(left), ConstValue::Int(right)) => ConstValue::Int(integer_mul(left, right)),
@@ -217,27 +197,7 @@ pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
         return divide_complex_values(left, right)
     }
     if has_large_float(left) || has_large_float(right) {
-        if constant_sign(left).unwrap_or(1) == 0 {
-            return if constant_sign(right).unwrap_or(0) == 0 {
-                ConstValue::Unknown
-            } else {
-                ConstValue::Rat(rational_zero())
-            }
-        }
-        return match (
-            constant_to_binary_float(left, binary_float_default_precision()),
-            constant_to_binary_float(right, binary_float_default_precision()),
-        ) {
-            (Some(left), Some(right)) => match binary_float_div(
-                left,
-                right,
-                binary_float_default_precision(),
-            ) {
-                Some(value) => ConstValue::LargeFloat(value),
-                None => ConstValue::Unknown,
-            },
-            _ => ConstValue::Unknown,
-        }
+        return binary_float_operation(left, right, binary_float_div)
     }
     match (left, right) {
         (ConstValue::Int(left), ConstValue::Int(right)) => match integer_quo_rem(left, right) {

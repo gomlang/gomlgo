@@ -20,6 +20,10 @@ pub struct BinaryFloat {
 
 const EXACT_EXPONENT_LIMIT: isize = 4096;
 
+fn binary_float_zero() -> BinaryFloat {
+    BinaryFloat { magnitude: natural_zero(), exponent: 0, negative: false }
+}
+
 fn binary_integer(magnitude: Natural, exponent: isize, sign: isize) -> Option[BigInt] {
     if exponent >= 0 {
         Option::Some(integer_from_parts(sign, natural_shift_left(magnitude, exponent)))
@@ -91,10 +95,10 @@ fn valid_binary_float(value: BinaryFloat) -> bool {
 fn round_binary_float(magnitude: Natural, exponent: isize, negative: bool, precision: isize) -> Option[
     BinaryFloat,
 ] {
-    if natural_is_zero(magnitude) {
-        return Option::None
-    }
     let bits = natural_bit_len(magnitude);
+    if bits == 0 || exponent < BINARY_FLOAT_MIN_EXPONENT - bits {
+        return Option::Some(binary_float_zero())
+    }
     let mut rounded = magnitude;
     let mut result_exponent = exponent;
     if bits > precision {
@@ -195,10 +199,15 @@ fn binary_float_from_ratio(
     negative: bool,
     precision: isize,
 ) -> Option[BinaryFloat] {
-    if natural_is_zero(numerator) || natural_is_zero(denominator) {
+    if natural_is_zero(denominator) {
         return Option::None
+    } else if natural_is_zero(numerator) {
+        return Option::Some(binary_float_zero())
     }
     let mantissa_exponent = rational_binary_exponent_parts(numerator, denominator) + 1;
+    if binary_exponent < BINARY_FLOAT_MIN_EXPONENT - mantissa_exponent {
+        return Option::Some(binary_float_zero())
+    }
     let scale = precision - mantissa_exponent;
     let mut magnitude = rounded_ratio(numerator, denominator, scale)?;
     let mut exponent = exponent_add(exponent_add(mantissa_exponent, binary_exponent)?, -precision)?;
@@ -215,23 +224,21 @@ fn binary_float_from_ratio(
 }
 
 pub fn binary_float_from_rational(value: BigRat, precision: isize) -> Option[BinaryFloat] {
-    if value.numerator.sign == 0 {
-        Option::None
-    } else {
-        binary_float_from_ratio(
-            value.numerator.magnitude,
-            value.denominator,
-            0,
-            value.numerator.sign < 0,
-            precision,
-        )
-    }
+    binary_float_from_ratio(
+        value.numerator.magnitude,
+        value.denominator,
+        0,
+        value.numerator.sign < 0,
+        precision,
+    )
 }
 
 pub fn constant_to_binary_float(value: ConstValue, precision: isize) -> Option[BinaryFloat] {
     match value {
-        ConstValue::Int(value) => binary_float_from_rational(
-            rational_from_integer(value),
+        ConstValue::Int(value) => round_binary_float(
+            natural_copy(value.magnitude),
+            0,
+            value.sign < 0,
             precision,
         ),
         ConstValue::Rat(value) => binary_float_from_rational(value, precision),
@@ -256,6 +263,9 @@ pub fn binary_float_from_natural(
     negative: bool,
     precision: isize,
 ) -> Option[BinaryFloat] {
+    if exponent < BINARY_FLOAT_MIN_EXPONENT - natural_bit_len(magnitude) {
+        return Option::None
+    }
     round_binary_float(magnitude, exponent, negative, precision)
 }
 
@@ -270,13 +280,23 @@ pub fn binary_float_mantissa_exponent(value: BinaryFloat) -> isize {
 }
 
 pub fn binary_float_neg(value: BinaryFloat) -> BinaryFloat {
-    BinaryFloat { magnitude: value.magnitude, exponent: value.exponent, negative: !value.negative }
+    BinaryFloat {
+        magnitude: value.magnitude,
+        exponent: value.exponent,
+        negative: !value.negative && !natural_is_zero(value.magnitude),
+    }
 }
 
 pub fn binary_float_mul(left: BinaryFloat, right: BinaryFloat, precision: isize) -> Option[
     BinaryFloat,
 ] {
-    let exponent = exponent_add(left.exponent, right.exponent)?;
+    let Some(exponent) = exponent_add(left.exponent, right.exponent) else {
+        return if right.exponent < 0 {
+            Option::Some(binary_float_zero())
+        } else {
+            Option::None
+        }
+    };
     round_binary_float(
         natural_mul(left.magnitude, right.magnitude),
         exponent,
@@ -288,7 +308,13 @@ pub fn binary_float_mul(left: BinaryFloat, right: BinaryFloat, precision: isize)
 pub fn binary_float_div(left: BinaryFloat, right: BinaryFloat, precision: isize) -> Option[
     BinaryFloat,
 ] {
-    let exponent = exponent_add(left.exponent, -right.exponent)?;
+    let Some(exponent) = exponent_add(left.exponent, -right.exponent) else {
+        return if right.exponent > 0 {
+            Option::Some(binary_float_zero())
+        } else {
+            Option::None
+        }
+    };
     binary_float_from_ratio(
         left.magnitude,
         right.magnitude,
@@ -299,6 +325,9 @@ pub fn binary_float_div(left: BinaryFloat, right: BinaryFloat, precision: isize)
 }
 
 fn compare_binary_float_magnitude(left: BinaryFloat, right: BinaryFloat) -> isize {
+    if natural_is_zero(left.magnitude) || natural_is_zero(right.magnitude) {
+        return natural_compare(left.magnitude, right.magnitude)
+    }
     let left_top = binary_float_mantissa_exponent(left);
     let right_top = binary_float_mantissa_exponent(right);
     if left_top < right_top {
@@ -341,9 +370,22 @@ pub fn binary_float_compare(left: BinaryFloat, right: BinaryFloat) -> isize {
 pub fn binary_float_add(left: BinaryFloat, right: BinaryFloat, precision: isize) -> Option[
     BinaryFloat,
 ] {
+    if natural_is_zero(left.magnitude) || natural_is_zero(right.magnitude) {
+        let value = if natural_is_zero(left.magnitude) {
+            right
+        } else {
+            left
+        };
+        return round_binary_float(
+            natural_copy(value.magnitude),
+            value.exponent,
+            value.negative,
+            precision,
+        )
+    }
     let compared = compare_binary_float_magnitude(left, right);
     if left.negative != right.negative && compared == 0 {
-        return Option::None
+        return Option::Some(binary_float_zero())
     }
     let left_top = binary_float_mantissa_exponent(left);
     let right_top = binary_float_mantissa_exponent(right);
@@ -386,22 +428,12 @@ pub fn binary_float_add(left: BinaryFloat, right: BinaryFloat, precision: isize)
     } else {
         natural_sub(right_magnitude, left_magnitude).unwrap_or(natural_zero())
     };
-    if natural_is_zero(magnitude) {
-        Option::None
+    let negative = if compared >= 0 {
+        left.negative
     } else {
-        round_binary_float(
-            magnitude,
-            exponent,
-            if left.negative == right.negative {
-                left.negative
-            } else if compared > 0 {
-                left.negative
-            } else {
-                right.negative
-            },
-            precision,
-        )
-    }
+        right.negative
+    };
+    round_binary_float(magnitude, exponent, negative, precision)
 }
 
 fn binary_float_pow5(exponent: isize, precision: isize) -> Option[BinaryFloat] {
@@ -448,16 +480,27 @@ pub fn binary_float_from_decimal(magnitude: Natural, exponent: isize, precision:
     if exponent == 0 {
         round_binary_float(exact.magnitude, exact.exponent, false, precision)
     } else {
-        let power = binary_float_pow5(
+        let Some(power) = binary_float_pow5(
             if exponent < 0 {
                 -exponent
             } else {
                 exponent
             },
             precision + 64,
-        )?;
+        ) else {
+            if exponent < 0 {
+                return Option::Some(binary_float_zero())
+            }
+            return Option::None
+        };
         if exponent < 0 {
-            binary_float_div(exact, power, precision)
+            binary_float_from_ratio(
+                magnitude,
+                power.magnitude,
+                exponent - power.exponent,
+                false,
+                precision,
+            )
         } else {
             binary_float_mul(exact, power, precision)
         }
@@ -496,6 +539,9 @@ fn binary_float_hex_magnitude(value: Natural) -> string {
 }
 
 pub fn binary_float_exact_string(value: BinaryFloat) -> string {
+    if natural_is_zero(value.magnitude) {
+        return "0"
+    }
     let exponent = binary_float_mantissa_exponent(value);
     if value.negative {
         "-"

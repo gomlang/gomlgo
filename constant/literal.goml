@@ -197,6 +197,9 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
         } else {
             binary_float_from_decimal(magnitude, scaled_exponent, binary_float_default_precision())
         }.ok_or("exponent is too large")?;
+        if natural_is_zero(approximate.magnitude) {
+            return Result::Ok(ConstValue::Rat(rational_zero()))
+        }
         let binary_exponent = binary_float_mantissa_exponent(approximate);
         if binary_exponent <= -EXACT_EXPONENT_LIMIT || binary_exponent >= EXACT_EXPONENT_LIMIT {
             return Result::Ok(ConstValue::LargeFloat(approximate))

@@ -92,7 +92,7 @@ pub fn component_is_zero(value: NumericComponent) -> bool {
     match value {
         NumericComponent::Integer(value) => value.sign == 0,
         NumericComponent::Rational(value) => value.numerator.sign == 0,
-        NumericComponent::Float(_) => false,
+        NumericComponent::Float(value) => natural_is_zero(value.magnitude),
     }
 }
 
@@ -265,6 +265,11 @@ pub fn constant_to_rational(value: ConstValue) -> Option[BigRat] {
     match value {
         ConstValue::Int(value) => Option::Some(rational_from_integer(value)),
         ConstValue::Rat(value) => Option::Some(value),
+        ConstValue::LargeFloat(value) => if natural_is_zero(value.magnitude) {
+            Option::Some(rational_zero())
+        } else {
+            Option::None
+        },
         ConstValue::Complex { real, imaginary } => if component_is_zero(imaginary) {
             constant_to_rational(component_to_constant(real))
         } else {
@@ -326,7 +331,9 @@ pub fn constant_sign(value: ConstValue) -> Option[isize] {
         ConstValue::Int(value) => Option::Some(value.sign),
         ConstValue::Rat(value) => Option::Some(value.numerator.sign),
         ConstValue::LargeFloat(value) => Option::Some(
-            if value.negative {
+            if natural_is_zero(value.magnitude) {
+                0
+            } else if value.negative {
                 -1
             } else {
                 1
@@ -367,6 +374,9 @@ fn finite_float_string(value: f64, integer: bool) -> string {
 }
 
 fn binary_float_string(value: BinaryFloat) -> string {
+    if natural_is_zero(value.magnitude) {
+        return "0"
+    }
     let exponent = binary_float_mantissa_exponent(value);
     if exponent >= -1074 && exponent <= 1024 {
         let scale = if exponent < -1021 {
