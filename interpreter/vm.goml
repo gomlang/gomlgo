@@ -156,10 +156,10 @@ type MapHandle = Option[Ref[MapValue]];
 struct MapValue {
     owner: Ref[bool],
     entries: Vec[MapEntry],
-    deleted: Vec[u64],
+    deleted: Option[Vec[u64]],
     free_head: isize,
     size: isize,
-    buckets: Vec[isize],
+    buckets: Option[Vec[isize]],
     generation: isize,
 }
 
@@ -2964,9 +2964,11 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
             elements.len(),
         ),
         Value::Local(LocalValue::Map(None)) => Result::Ok(0),
-        Value::Local(LocalValue::Map(Some(storage))) => Result::Ok(
-            checked_map(state, storage)?.size,
-        ),
+        Value::Local(LocalValue::Map(Some(storage))) => {
+            let map = storage.get();
+            check_map_owner(state, map)?;
+            Result::Ok(map.size)
+        },
         Value::Host { type_id, value } => {
             let _ = channel_element_type(state.program.world, type_id)?;
             Result::Ok(native_value_length(value))
@@ -3328,19 +3330,18 @@ fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result
     let map = MapValue {
         owner: state.map_owner,
         entries: Vec::with_capacity(hint),
-        deleted: Vec::new(),
+        deleted: Option::None,
         free_head: -1,
         size: 0,
-        buckets: Vec::new(),
+        buckets: Option::None,
         generation: 0,
     };
     Result::Ok(Value::Local(LocalValue::Map(Option::Some(Ref::new(map)))))
 }
 
-fn checked_map(state: VmState, storage: Ref[MapValue]) -> Result[MapValue, string] {
-    let map = storage.get();
+fn check_map_owner(state: VmState, map: MapValue) -> Result[(), string] {
     if map.owner == state.map_owner {
-        Result::Ok(map)
+        Result::Ok(())
     } else {
         Result::Err("invalid map")
     }
@@ -3472,28 +3473,28 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
     }
 }
 
-fn map_bucket(map: MapValue, hash: u64) -> isize {
+fn map_bucket(buckets: Vec[isize], hash: u64) -> isize {
     let folded = hash ^ (hash >> 32);
     let mixed = folded * 0x61c8864680b583eb.to_u64();
-    ((mixed ^ (mixed >> 32)) & (map.buckets.len() - 1).to_u64()).to_isize()
+    ((mixed ^ (mixed >> 32)) & (buckets.len() - 1).to_u64()).to_isize()
 }
 
-fn grow_map_buckets(map: MapValue) -> () {
+fn grow_map_buckets(entries: Vec[MapEntry], buckets: Vec[isize]) -> () {
     let mut size = 8;
-    while size <= map.entries.len() {
+    while size <= entries.len() {
         size *= 2;
     }
-    map.buckets.clear();
-    map.buckets.reserve(size);
+    buckets.clear();
+    buckets.reserve(size);
     for _ in 0..size {
-        map.buckets.push(-1)
+        buckets.push(-1)
     }
-    for index in 0..map.entries.len() {
-        let hash = map.entries[index].hash;
+    for index in 0..entries.len() {
+        let hash = entries[index].hash;
         if hash != UNMATCHABLE_MAP_HASH {
-            let slot = map_bucket(map, hash);
-            map.entries[index].next = map.buckets[slot];
-            map.buckets[slot] = index;
+            let slot = map_bucket(buckets, hash);
+            entries[index].next = buckets[slot];
+            buckets[slot] = index;
         }
     }
 }
@@ -3505,16 +3506,16 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Resu
     if map.size == 0 || hash == UNMATCHABLE_MAP_HASH {
         return Result::Ok((-1, -1))
     }
-    if map.buckets.is_empty() {
+    let Some(buckets) = map.buckets else {
         for index in 0..map.entries.len() {
             let entry = map.entries[index];
             if entry.hash == hash && values_equal(state.program.world, entry.key, key)? {
                 return Result::Ok((index, -1))
             }
         }
-        return Result::Ok((-1, -1))
-    }
-    let mut index = map.buckets[map_bucket(map, hash)];
+        return Result::Ok((-1, -1));
+    };
+    let mut index = buckets[map_bucket(buckets, hash)];
     let mut previous = -1;
     let mut visited = 0;
     while index >= 0 {
@@ -3559,7 +3560,8 @@ fn map_lookup(state: VmState, handle: MapHandle, key: Value, value_type: go_type
 ] {
     let hash = map_access_hash(state, handle, key)?;
     if let Some(storage) = handle {
-        let map = checked_map(state, storage)?;
+        let map = storage.get();
+        check_map_owner(state, map)?;
         let (index, _) = map_entry_index(state, map, key, hash)?;
         if index >= 0 {
             return Result::Ok((map.entries[index].value, true))
@@ -3571,7 +3573,8 @@ fn map_lookup(state: VmState, handle: MapHandle, key: Value, value_type: go_type
 fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Result[(), string] {
     let storage = handle.ok_or("assignment to entry in nil map")?;
     let hash = hash_value(state, key)?;
-    let mut map = checked_map(state, storage)?;
+    let mut map = storage.get();
+    check_map_owner(state, map)?;
     let (index, _) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         let mut entry = map.entries[index];
@@ -3580,41 +3583,46 @@ fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Resul
         map.entries[index] = entry;
         return Result::Ok(())
     }
-    if map.size >= 2 && map.size >= map.buckets.len() {
-        grow_map_buckets(map)
+    if let Some(buckets) = map.buckets {
+        if map.size >= buckets.len() {
+            grow_map_buckets(map.entries, buckets)
+        }
+    } else if map.size >= 2 {
+        let buckets = Vec::new();
+        grow_map_buckets(map.entries, buckets);
+        map.buckets = Option::Some(buckets);
     }
-    let bucket = if hash == UNMATCHABLE_MAP_HASH || map.buckets.is_empty() {
-        -1
+    let slot = if map.free_head >= 0 {
+        let index = map.free_head;
+        let deleted = map.deleted.ok_or("invalid map")?;
+        map.free_head = map.entries[index].next;
+        deleted[index / 64] &= ~(1.to_u64() << (index % 64));
+        index
     } else {
-        map_bucket(map, hash)
+        map.entries.len()
     };
+    let mut next = -1;
+    if hash != UNMATCHABLE_MAP_HASH {
+        if let Some(buckets) = map.buckets {
+            let bucket = map_bucket(buckets, hash);
+            next = buckets[bucket];
+            buckets[bucket] = slot;
+        }
+    }
     map.generation += 1;
     let entry = MapEntry {
         hash,
         key: copy_value(key),
         value: copy_value(value),
         generation: map.generation,
-        next: if bucket >= 0 {
-            map.buckets[bucket]
-        } else {
-            -1
-        },
+        next,
     };
-    let slot = if map.free_head >= 0 {
-        let index = map.free_head;
-        map.free_head = map.entries[index].next;
-        map.deleted[index / 64] &= ~(1.to_u64() << (index % 64));
-        map.entries[index] = entry;
-        index
+    if slot == map.entries.len() {
+        map.entries.push(entry)
     } else {
-        let index = map.entries.len();
-        map.entries.push(entry);
-        index
-    };
-    map.size += 1;
-    if bucket >= 0 {
-        map.buckets[bucket] = slot;
+        map.entries[slot] = entry;
     }
+    map.size += 1;
     storage.set(map);
     Result::Ok(())
 }
@@ -3624,14 +3632,15 @@ fn map_delete(state: VmState, handle: MapHandle, key: Value) -> Result[(), strin
     let Some(storage) = handle else {
         return Result::Ok(());
     };
-    let mut map = checked_map(state, storage)?;
+    let mut map = storage.get();
+    check_map_owner(state, map)?;
     let (index, previous) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         let next = map.entries[index].next;
         if previous >= 0 {
             map.entries[previous].next = next;
-        } else if !map.buckets.is_empty() {
-            map.buckets[map_bucket(map, hash)] = next;
+        } else if let Some(buckets) = map.buckets {
+            buckets[map_bucket(buckets, hash)] = next;
         }
         map.entries[index] = MapEntry {
             hash: UNMATCHABLE_MAP_HASH,
@@ -3641,10 +3650,18 @@ fn map_delete(state: VmState, handle: MapHandle, key: Value) -> Result[(), strin
             next: map.free_head,
         };
         let word = index / 64;
-        while map.deleted.len() <= word {
-            map.deleted.push(0.to_u64())
+        let deleted = match map.deleted {
+            Some(deleted) => deleted,
+            None => {
+                let deleted = Vec::with_capacity(word + 1);
+                map.deleted = Option::Some(deleted);
+                deleted
+            },
+        };
+        while deleted.len() <= word {
+            deleted.push(0.to_u64())
         }
-        map.deleted[word] |= 1.to_u64() << (index % 64);
+        deleted[word] |= 1.to_u64() << (index % 64);
         map.free_head = index;
         map.size -= 1;
         storage.set(map);
@@ -3654,11 +3671,16 @@ fn map_delete(state: VmState, handle: MapHandle, key: Value) -> Result[(), strin
 
 fn clear_map(state: VmState, handle: MapHandle) -> Result[(), string] {
     if let Some(storage) = handle {
-        let mut map = checked_map(state, storage)?;
+        let mut map = storage.get();
+        check_map_owner(state, map)?;
         if map.size > 0 {
             map.entries.clear();
-            map.deleted.clear();
-            map.buckets.clear();
+            if let Some(deleted) = map.deleted {
+                deleted.clear()
+            }
+            if let Some(buckets) = map.buckets {
+                buckets.clear()
+            }
             map.free_head = -1;
             map.size = 0;
             storage.set(map);
@@ -3709,7 +3731,8 @@ fn new_map_iterator(state: VmState, frame: Frame, register: isize, handle: MapHa
     string,
 ] {
     let (generation, limit) = if let Some(storage) = handle {
-        let map = checked_map(state, storage)?;
+        let map = storage.get();
+        check_map_owner(state, map)?;
         (
             map.generation,
             if map.size > 0 {
@@ -3752,12 +3775,14 @@ fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
     }
     let iterator = frame.map_iterators[id];
     if iterator.cursor < iterator.limit {
-        let map = checked_map(state, iterator.map.ok_or("invalid map")?)?;
+        let map = iterator.map.ok_or("invalid map")?.get();
+        check_map_owner(state, map)?;
         let mut index = iterator.cursor;
         while index < iterator.limit && index < map.entries.len() {
             let entry = map.entries[index];
             if entry.generation == 0 {
-                let occupied = ~map.deleted[index / 64] >> (index % 64);
+                let deleted = map.deleted.ok_or("invalid map")?;
+                let occupied = ~deleted[index / 64] >> (index % 64);
                 if occupied == 0 {
                     index = (index / 64 + 1) * 64;
                 } else {
