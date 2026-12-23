@@ -2,6 +2,7 @@ package constant;
 
 use gomlgo::typecheck_diff;
 use std::testing;
+use std::text;
 
 fn exact(value: Result[ConstValue, string]) -> string {
     constant_exact_string(testing::expect_ok(value, "failed to parse literal"))
@@ -109,4 +110,40 @@ fn rejects_malformed_literal_values_without_panicking() -> () {
     testing::assert(parse_float_literal("1e2147483648").is_err());
     testing::assert(parse_string_literal("\"\\q\"").is_err());
     testing::assert(parse_rune_literal("'ab'").is_err())
+}
+
+#[test]
+fn exact_and_binary_float_boundaries_match_go() -> () {
+    for value in[
+        "1_2.3_4e+1_9",
+        "0xA_B.C_Dp-1_0",
+        "1e1023",
+        "1e1232",
+        "1e1233",
+        "1e1234",
+        "1e-1233",
+        "0x1p4094",
+        "0x1p4095",
+        "0x1p-4096",
+        "0x1p-4097",
+    ] {
+        testing::assert_eq(exact(parse_float_literal(value)), oracle_exact(value))
+    }
+}
+
+#[test]
+fn enforces_numeric_literal_byte_limit_before_removing_separators() -> () {
+    let digits = text::repeat("9", 10000);
+    testing::assert_eq(exact(parse_integer_literal(digits)), digits);
+    testing::assert_eq(
+        testing::expect_err(parse_integer_literal(digits + "0"), "long integer accepted"),
+        "excessively long constant",
+    );
+    testing::assert_eq(
+        testing::expect_err(
+            parse_float_literal("1." + text::repeat("0_", 5000) + "1"),
+            "long float accepted",
+        ),
+        "excessively long constant",
+    )
 }

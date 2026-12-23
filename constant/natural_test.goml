@@ -215,3 +215,51 @@ fn word_division_preserves_both_halves_of_a_uint64() -> () {
     assert_division("18446744073709551615", "18446744073709551615", "1", "0");
     assert_division("0", "1", "0", "0")
 }
+
+#[test]
+fn accumulates_digits_across_multiple_limb_boundaries() -> () {
+    for (base, digits) in[
+        (
+            2,
+            "10_00000000000000000000000000000010_00000000000000000000000000000000_00000000000000000000000000000011",
+        ),
+        (3, "10201220222012120202211102001110010112010220212110211121010201"),
+        (4, "2000000000000000200000000000000000000000000000003"),
+        (8, "000_200000000004000000000000000000003"),
+        (10, "158456325_065422163_334507003_907"),
+        (15, "962d38B1cc72a46b55EBa1257"),
+        (16, "0000_0002_00000002_00000000_00000003"),
+    ] {
+        let value = testing::expect_ok(
+            natural_parse_digits(digits, base.to_u32()),
+            "invalid digits",
+        );
+        testing::assert_eq(natural_to_string(value), "158456325065422163334507003907")
+    }
+    for base in[2, 3, 4, 8, 10, 15, 16] {
+        let zero = testing::expect_ok(
+            natural_parse_digits("00_000000000000000000_0000", base.to_u32()),
+            "invalid zero",
+        );
+        testing::assert(natural_is_zero(zero));
+    }
+}
+
+#[test]
+fn reports_first_invalid_digit_across_chunks() -> () {
+    for base in[2, 8, 10] {
+        for (digits, message) in[
+            ("_______________________", "missing digits"),
+            ("00000000000000000000fZ", "digit is outside radix"),
+            ("00000000000000000000Zf", "invalid digit"),
+        ] {
+            testing::assert_eq(
+                testing::expect_err(
+                    natural_parse_digits(digits, base.to_u32()),
+                    "invalid digits accepted",
+                ),
+                message,
+            )
+        }
+    }
+}
