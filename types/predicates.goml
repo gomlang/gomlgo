@@ -737,7 +737,8 @@ fn convertible_concrete(world: World, source: TypeId, target: TypeId) -> bool {
     } else if identical_structs_ignoring_tags(world, source, target) {
         true
     } else if is_numeric(world, source) && is_numeric(world, target)
-        && is_complex_type(world, source) == is_complex_type(world, target) {
+        && (is_untyped(world, source)
+            || is_complex_type(world, source) == is_complex_type(world, target)) {
         true
     } else if match basic_kind(world, source) {
         Some(BasicKind::UntypedBool) => true,

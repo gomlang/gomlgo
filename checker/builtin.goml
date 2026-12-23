@@ -1451,7 +1451,9 @@ fn diagnostic_constant_string(state: CheckState, node: syntax::NodeId, value: co
                     }
                 }
             }
-            return if literal_token != IMAG_LITERAL_TOKEN && exact.contains("/") {
+            return if literal_token == IMAG_LITERAL_TOKEN {
+                constant::constant_string(value)
+            } else if exact.contains("/") {
                 expression_source_text(state, node)
             } else {
                 exact
