@@ -285,10 +285,15 @@ fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
 
 fn report(parser: Parser, offset: isize, message: string) -> () {
     let offset = bounded_source_offset(parser, offset);
-    if parser.diagnostics.len() < DIAGNOSTIC_LIMIT {
-        parser.diagnostics.push(diagnostic::make(message, offset))
-    } else if parser.diagnostics.len() == DIAGNOSTIC_LIMIT {
-        parser.diagnostics.push(diagnostic::make("too many parser diagnostics", offset))
+    let diagnostics = parser.diagnostics;
+    if diagnostics.len() <= DIAGNOSTIC_LIMIT {
+        diagnostics.push(diagnostic::make(message, offset));
+        if diagnostics.len() > DIAGNOSTIC_LIMIT {
+            order_diagnostics(diagnostics)
+        }
+    } else if offset <= diagnostics[DIAGNOSTIC_LIMIT].offset {
+        diagnostics[DIAGNOSTIC_LIMIT] = diagnostic::make(message, offset);
+        let _ = insert_diagnostic(diagnostics, DIAGNOSTIC_LIMIT);
     }
 }
 
@@ -423,22 +428,26 @@ fn compare_diagnostic(left: diagnostic::Diagnostic, right: diagnostic::Diagnosti
     }
 }
 
+fn insert_diagnostic(diagnostics: Vec[diagnostic::Diagnostic], index: isize) -> isize {
+    let value = diagnostics[index];
+    let mut position = index;
+    while position > 0 && compare_diagnostic(diagnostics[position - 1], value) > 0 {
+        diagnostics[position] = diagnostics[position - 1];
+        position -= 1;
+    }
+    if position < index {
+        diagnostics[position] = value;
+    }
+    index - position
+}
+
 fn order_diagnostics(diagnostics: Vec[diagnostic::Diagnostic]) -> () {
     let mut moved = 0;
     for index in 1..diagnostics.len() {
-        let value = diagnostics[index];
-        let mut position = index;
-        while position > 0 && compare_diagnostic(diagnostics[position - 1], value) > 0 {
-            diagnostics[position] = diagnostics[position - 1];
-            position -= 1;
-        }
-        if position < index {
-            diagnostics[position] = value;
-            moved += index - position;
-            if moved > diagnostics.len() * 2 {
-                collections::stable_sort_by(diagnostics, compare_diagnostic);
-                return
-            }
+        moved += insert_diagnostic(diagnostics, index);
+        if moved > diagnostics.len() * 2 {
+            collections::stable_sort_by(diagnostics, compare_diagnostic);
+            return
         }
     }
 }
@@ -456,6 +465,9 @@ fn result(parser: Parser, root: Option[ast::Node]) -> ParseResult {
     } else {
         0
     };
+    if parser.diagnostics.len() > available && parser.diagnostics.len() <= DIAGNOSTIC_LIMIT {
+        order_diagnostics(parser.diagnostics)
+    }
     for index in 0..parser.diagnostics.len() {
         let value = parser.diagnostics[index];
         if index < available {
