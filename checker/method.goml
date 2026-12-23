@@ -1159,6 +1159,7 @@ fn predeclare_method_declaration(
     receiver_node: syntax::NodeId,
     name_node: syntax::NodeId,
     type_node: syntax::NodeId,
+    body: Option[syntax::NodeId],
 ) -> () {
     match receiver_field(state, receiver_node) {
         Some((receiver_name_node, receiver_type_node)) => match resolve_receiver(
@@ -1231,9 +1232,11 @@ fn predeclare_method_declaration(
                 if receiver_name_node.is_none() {
                     record_implicit_receiver(state, receiver_node, method_resolution.receiver_type)
                 }
+                state.pending_method_indices[method.value] = state.pending_methods.len();
                 state.pending_methods.push(
                     PendingMethod {
                         object: method,
+                        body,
                         placeholder,
                         file_scope,
                         receiver_node,

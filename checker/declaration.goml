@@ -73,6 +73,7 @@ struct PendingType {
 
 struct PendingFunction {
     object: go_types::ObjectId,
+    body: Option[syntax::NodeId],
     file_scope: go_types::ScopeId,
     type_node: syntax::NodeId,
     status: isize,
@@ -80,6 +81,7 @@ struct PendingFunction {
 
 struct PendingMethod {
     object: go_types::ObjectId,
+    body: Option[syntax::NodeId],
     placeholder: go_types::TypeId,
     file_scope: go_types::ScopeId,
     receiver_node: syntax::NodeId,
@@ -172,6 +174,8 @@ struct ActiveInstantiation {
     diagnostic_parameters: Vec[go_types::TypeParameter],
 }
 
+type InitializationDependencies = HashMap[isize, collections::IndexSet[isize]];
+
 struct CheckState {
     config: CheckConfig,
     requested_names: Option[collections::IndexSet[string]],
@@ -213,8 +217,10 @@ struct CheckState {
     pending_value_indices: HashMap[isize, isize],
     active_value_objects: Vec[go_types::ObjectId],
     active_initialization_objects: Vec[go_types::ObjectId],
-    initialization_dependencies: Vec[(go_types::ObjectId, go_types::ObjectId)],
-    function_initialization_dependencies: Vec[(go_types::ObjectId, go_types::ObjectId)],
+    initialization_dependencies: InitializationDependencies,
+    function_initialization_dependencies: InitializationDependencies,
+    early_body_depth: isize,
+    early_constants: Vec[isize],
     value_cycles: Vec[ValueCycle],
     pending_types: Vec[PendingType],
     pending_type_indices: HashMap[isize, isize],
@@ -241,6 +247,7 @@ struct CheckState {
     pending_functions: Vec[PendingFunction],
     pending_function_indices: HashMap[isize, isize],
     pending_methods: Vec[PendingMethod],
+    pending_method_indices: HashMap[isize, isize],
     receiver_validation_nodes: Vec[syntax::NodeId],
     active_function_objects: Vec[go_types::ObjectId],
     reported_recursive_calls: collections::BitSet,
@@ -4422,7 +4429,7 @@ fn predeclare_declaration(
                 Some(object) => {
                     state.pending_function_indices[object.value] = state.pending_functions.len();
                     state.pending_functions.push(
-                        PendingFunction { object, file_scope, type_node, status: 0 },
+                        PendingFunction { object, body, file_scope, type_node, status: 0 },
                     )
                 },
                 None => {},
@@ -4744,77 +4751,55 @@ fn publish_active_initializer_root_type(
     }
 }
 
-fn pending_initializer_objects(state: CheckState, pending: PendingValue) -> Vec[go_types::ObjectId] {
+fn pending_initializer_objects(state: CheckState, first: isize) -> Vec[go_types::ObjectId] {
+    let pending = state.pending_values[first];
     let result: Vec[go_types::ObjectId] = Vec::new();
     if pending.value_nodes.len() != 1 || pending.value_count == 1 {
         result.push(pending.object);
         return result
     }
-    for candidate in state.pending_values {
-        if candidate.declaration_node.value == pending.declaration_node.value {
-            result.push(candidate.object)
+    for index in first..state.pending_values.len() {
+        let candidate = state.pending_values[index];
+        if candidate.declaration_node.value != pending.declaration_node.value {
+            break
         }
+        result.push(candidate.object)
     }
     result
 }
 
 fn initialization_function_object(state: CheckState, object: go_types::ObjectId) -> bool {
-    if pending_function_index(state, object).is_some() {
-        return true
-    }
-    for pending in state.pending_methods {
-        if pending.object.value == object.value {
-            return true
-        }
-    }
-    false
+    pending_function_index(state, object).is_some()
+        || state.pending_method_indices.contains(object.value)
+}
+
+fn save_dependency(
+    dependencies: InitializationDependencies,
+    source: go_types::ObjectId,
+    target: go_types::ObjectId,
+) -> () {
+    let targets = dependencies.get_or_insert_with(source.value, || collections::IndexSet::new());
+    let _ = targets.insert(target.value);
 }
 
 fn save_initialization_dependency_for_active(state: CheckState, object: go_types::ObjectId) -> () {
-    let mut active_value = Option::None;
-    for active in state.active_initialization_objects {
+    let mut index = state.active_initialization_objects.len();
+    while index > 0 {
+        index -= 1;
+        let active = state.active_initialization_objects[index];
         match pending_value_index(state, active) {
             Some(active_index) => if !state.pending_values[active_index].constant_declaration {
-                active_value = Option::Some(active);
+                save_dependency(state.initialization_dependencies, active, object);
+                break
             },
             None => if initialization_function_object(state, active) {
-                let mut present = false;
-                for dependency in state.function_initialization_dependencies {
-                    if dependency.0.value == active.value && dependency.1.value == object.value {
-                        present = true;
-                    }
-                }
-                if !present {
-                    state.function_initialization_dependencies.push((active, object));
-                }
+                save_dependency(state.function_initialization_dependencies, active, object)
             },
-        };
+        }
     }
     for active in state.active_function_objects {
-        let mut present = false;
-        for dependency in state.function_initialization_dependencies {
-            if dependency.0.value == active.value && dependency.1.value == object.value {
-                present = true;
-            }
-        }
-        if !present {
-            state.function_initialization_dependencies.push((active, object));
-        }
+        save_dependency(state.function_initialization_dependencies, active, object)
     }
-    match active_value {
-        Some(active) => {
-            let mut present = false;
-            for dependency in state.initialization_dependencies {
-                if dependency.0.value == active.value && dependency.1.value == object.value {
-                    present = true;
-                }
-            }
-            if !present {
-                state.initialization_dependencies.push((active, object));
-            }
-        },
-        None => {},
-    };
 }
 
 fn record_initialization_dependency(state: CheckState, object: go_types::ObjectId) -> () {
@@ -4833,249 +4818,124 @@ fn evaluate_object(state: CheckState, object: go_types::ObjectId) -> () {
     let _ = evaluate_function_object(state, object);
 }
 
-fn initializer_dependency_count(
-    dependencies: Vec[isize],
-    emitted: Vec[bool],
-    cycle_dependency: bool,
-) -> isize {
-    let mut count = 0;
-    for dependency in dependencies {
-        if !emitted[dependency] {
-            count += 1;
-        }
-    }
-    if count == 0 && cycle_dependency {
-        1
-    } else {
-        count
-    }
-}
-
-fn initializer_dependency_indices(state: CheckState, facts: Vec[InitializerFact]) -> Vec[Vec[isize]] {
-    let object_facts: HashMap[isize, isize] = HashMap::new();
-    let dependencies: Vec[Vec[isize]] = Vec::new();
-    for index in 0..facts.len() {
-        dependencies.push(Vec::new());
-        for object in facts[index].left {
-            object_facts[object.value] = index;
-        }
-    }
-    for dependency in state.initialization_dependencies {
-        match (object_facts[dependency.0.value], object_facts[dependency.1.value]) {
-            (Some(source), Some(target)) => if source != target || facts[source].left.len() == 1 {
-                let mut present = false;
-                for existing in dependencies[source] {
-                    if existing == target {
-                        present = true;
-                    }
-                }
-                if !present {
-                    dependencies[source].push(target)
-                }
-            },
-            _ => {},
-        }
-    }
-    dependencies
-}
-
-fn initializer_cycle_dependencies(state: CheckState, facts: Vec[InitializerFact]) -> Vec[bool] {
-    let cycle_objects = collections::BitSet::new();
-    for cycle in state.value_cycles {
-        for object in cycle.objects {
-            let _ = cycle_objects.insert(object.value);
-        }
-    }
-    let result: Vec[bool] = Vec::new();
-    for fact in facts {
-        let mut present = false;
-        if fact.left.len() > 1 {
-            for object in fact.left {
-                if cycle_objects.contains(object.value) {
-                    present = true;
-                }
+fn initializer_cycle_start(remaining: Vec[isize], emitted: collections::BitSet) -> isize {
+    let mut selected = -1;
+    for index in 0..remaining.len() {
+        if !emitted.contains(index) && (selected < 0 || remaining[index] < remaining[selected]) {
+            selected = index;
+            if remaining[index] == 1 {
+                break
             }
         }
-        result.push(present);
     }
-    result
+    selected
 }
 
-fn initializer_order_node(state: CheckState, fact: InitializerFact) -> syntax::NodeId {
-    if fact.left.is_empty() {
-        fact.right
-    } else {
-        let object = fact.left[0];
-        if object.value >= 0 && object.value < state.world.objects.len() {
-            state.world.objects[object.value].node.unwrap_or(fact.right)
-        } else {
-            fact.right
-        }
-    }
-}
-
-fn sort_independent_initializers(
-    facts: Vec[InitializerFact],
-    visible: Vec[bool],
-    order_files: Vec[isize],
-    order_starts: Vec[isize],
-    sorted: Vec[InitializerFact],
+fn initializer_dependencies(
+    state: CheckState,
+    fact: InitializerFact,
+    fact_index: isize,
+    dependents: Vec[Vec[isize]],
+    remaining: Vec[isize],
+    seen: Vec[isize],
 ) -> () {
-    let indices: Vec[isize] = Vec::with_capacity(facts.len());
-    for index in 0..facts.len() {
-        indices.push(index)
-    }
-    collections::stable_sort_by(
-        indices,
-        |left, right| {
-            if order_files[left] < order_files[right] {
-                -1
-            } else if order_files[left] > order_files[right] {
-                1
-            } else if order_starts[left] < order_starts[right] {
-                -1
-            } else if order_starts[left] > order_starts[right] {
-                1
-            } else {
-                0
+    for object in fact.left {
+        let Some(targets) = state.initialization_dependencies[object.value] else {
+            continue
+        };
+        for dependency in targets {
+            let Some(target) = state.pending_value_indices[dependency] else {
+                continue
+            };
+            if seen[target] == fact_index {
+                continue
             }
-        },
-    );
-    for index in indices {
-        if visible[index] {
-            sorted.push(facts[index])
+            seen[target] = fact_index;
+            for member in fact.left {
+                if let Some(source) = pending_value_index(state, member) {
+                    dependents[target].push(source);
+                    remaining[source] += 1;
+                }
+            }
         }
     }
 }
 
 fn sort_initializers(state: CheckState) -> () {
-    let facts: Vec[InitializerFact] = Vec::new();
-    let visible: Vec[bool] = Vec::new();
+    if state.info.init_order.len() < 2 {
+        return
+    }
+    let count = state.pending_values.len();
+    let fact_indices: Vec[isize] = Vec::with_capacity(count);
+    for _ in 0..count {
+        fact_indices.push(-1)
+    }
+    let facts: Vec[InitializerFact] = Vec::with_capacity(state.info.init_order.len());
     for fact in state.info.init_order {
-        facts.push(fact);
-        visible.push(true);
-    }
-    for pending in state.pending_values {
-        if !pending.constant_declaration && pending.value_nodes.is_empty() {
-            let mut present = false;
-            for fact in facts {
-                if fact.right.value == pending.declaration_node.value {
-                    present = true;
-                }
-            }
-            if !present {
-                let left: Vec[go_types::ObjectId] = Vec::new();
-                for candidate in state.pending_values {
-                    if !candidate.constant_declaration && candidate.value_nodes.is_empty()
-                        && candidate.declaration_node.value == pending.declaration_node.value {
-                        left.push(candidate.object);
-                    }
-                }
-                facts.push(InitializerFact { left, right: pending.declaration_node });
-                visible.push(false);
+        for object in fact.left {
+            if let Some(index) = pending_value_index(state, object) {
+                fact_indices[index] = facts.len();
             }
         }
+        facts.push(fact)
     }
-    let emitted: Vec[bool] = Vec::new();
-    for _ in facts {
-        emitted.push(false);
-    }
-    let dependencies = initializer_dependency_indices(state, facts);
-    let cycle_dependencies = initializer_cycle_dependencies(state, facts);
-    let order_files: Vec[isize] = Vec::with_capacity(facts.len());
-    let order_starts: Vec[isize] = Vec::with_capacity(facts.len());
-    for fact in facts {
-        let node = initializer_order_node(state, fact);
-        if node.value >= 0 && node.value < state.syntax.arena.nodes.len() {
-            let value = syntax::node_at(state.syntax.arena, node.value);
-            if value.file.value >= 0 && value.file.value < state.syntax.files.len() {
-                order_files.push(value.file.value)
-            } else {
-                order_files.push(-1)
+    state.info.init_order.clear();
+    let emitted_facts = collections::BitSet::new();
+    if state.initialization_dependencies.len() == 0 {
+        for index in fact_indices {
+            if index >= 0 && emitted_facts.insert(index) {
+                state.info.init_order.push(facts[index])
             }
-            order_starts.push(value.span.start)
-        } else {
-            order_files.push(-1);
-            order_starts.push(-1)
         }
+        return
     }
-    let sorted: Vec[InitializerFact] = Vec::with_capacity(facts.len());
-    let mut independent = true;
+    let remaining: Vec[isize] = Vec::with_capacity(count);
+    let dependents: Vec[Vec[isize]] = Vec::with_capacity(count);
+    let seen: Vec[isize] = Vec::with_capacity(count);
+    for _ in 0..count {
+        remaining.push(0);
+        dependents.push(Vec::new());
+        seen.push(-1);
+    }
     for index in 0..facts.len() {
-        if !dependencies[index].is_empty() || cycle_dependencies[index] {
-            independent = false;
-            break
+        initializer_dependencies(state, facts[index], index, dependents, remaining, seen)
+    }
+    let ready: collections::BinaryHeap[isize] = collections::BinaryHeap::with_capacity(count);
+    for index in 0..count {
+        if remaining[index] == 0 {
+            ready.push(-index)
         }
     }
-    if independent {
-        sort_independent_initializers(facts, visible, order_files, order_starts, sorted)
-    } else {
-        let mut completed = 0;
-        while completed < facts.len() {
-            let mut selected = -1;
-            let mut selected_dependencies = -1;
-            for index in 0..facts.len() {
-                if !emitted[index] {
-                    let dependency_count = initializer_dependency_count(
-                        dependencies[index],
-                        emitted,
-                        cycle_dependencies[index],
-                    );
-                    if selected < 0 || dependency_count < selected_dependencies
-                        || (dependency_count == selected_dependencies
-                            && (order_files[index] < order_files[selected]
-                                || (order_files[index] == order_files[selected]
-                                    && order_starts[index] < order_starts[selected]))) {
-                        selected = index;
-                        selected_dependencies = dependency_count;
-                    }
-                }
-            }
-            if selected < 0 {
-                return
-            }
-            emitted[selected] = true;
-            completed += 1;
-            if visible[selected] {
-                sorted.push(facts[selected]);
+    let emitted = collections::BitSet::new();
+    for _ in 0..count {
+        let selected = match ready.pop() {
+            Some(priority) => -priority,
+            None => initializer_cycle_start(remaining, emitted),
+        };
+        let _ = emitted.insert(selected);
+        let fact_index = fact_indices[selected];
+        if fact_index >= 0 && emitted_facts.insert(fact_index) {
+            state.info.init_order.push(facts[fact_index])
+        }
+        for dependent in dependents[selected] {
+            remaining[dependent] -= 1;
+            if remaining[dependent] == 0 && !emitted.contains(dependent) {
+                ready.push(-dependent)
             }
         }
-    }
-    while !state.info.init_order.is_empty() {
-        let _ = state.info.init_order.pop();
-    }
-    for fact in sorted {
-        state.info.init_order.push(fact);
     }
 }
 
 fn function_body(state: CheckState, object: go_types::ObjectId) -> Option[
     (syntax::NodeId, syntax::NodeId),
 ] {
-    for file in state.syntax.files {
-        match syntax::get_kind(state.syntax.arena, file.root) {
-            Some(syntax::SyntaxKind::File {
-                package_pos: _,
-                name: _,
-                declarations,
-                imports: _,
-                go_version: _,
-            }) => for declaration in declarations {
-                match syntax::get_kind(state.syntax.arena, declaration) {
-                    Some(syntax::SyntaxKind::FuncDecl { receiver: _, name, type_node, body }) => match (
-                        declared_object(state, name),
-                        body,
-                    ) {
-                        (Some(candidate), Some(body)) => if candidate.value == object.value {
-                            return Option::Some((type_node, body))
-                        },
-                        _ => {},
-                    },
-                    _ => {},
-                }
-            },
-            _ => {},
-        }
+    if let Some(index) = pending_function_index(state, object) {
+        let pending = state.pending_functions[index];
+        return pending.body.map(|body| (pending.type_node, body))
+    }
+    if let Some(index) = state.pending_method_indices[object.value] {
+        let method = state.pending_methods[index];
+        return method.body.map(|body| (method.type_node, body))
     }
     Option::None
 }
@@ -5084,14 +4944,10 @@ fn evaluate_function_dependency(state: CheckState, object: go_types::ObjectId) -
     if state.initialization_depth <= 0 || !state.function_dependencies_enabled {
         return
     }
-    let dependencies: Vec[go_types::ObjectId] = Vec::new();
-    for dependency in state.function_initialization_dependencies {
-        if dependency.0.value == object.value {
-            dependencies.push(dependency.1)
+    if let Some(dependencies) = state.function_initialization_dependencies[object.value] {
+        for dependency in dependencies.to_vec() {
+            save_initialization_dependency_for_active(state, go_types::object_id(dependency))
         }
-    }
-    for dependency in dependencies {
-        save_initialization_dependency_for_active(state, dependency)
     }
     if record_function_dependency_cycle(state, object) {
         return
@@ -5297,6 +5153,9 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
     } else if state.pending_values[index].status == 1 {
         record_value_cycle(state, state.pending_values[index].object);
         return
+    }
+    if state.early_body_depth > 0 && state.pending_values[index].constant_declaration {
+        state.early_constants.push(index)
     }
     state.pending_values[index].status = 1;
     let pending = state.pending_values[index];
@@ -5519,10 +5378,7 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
                 }
             } else if pending.value_nodes.len() != 1 || pending.value_index == 0 {
                 state.info.init_order.push(
-                    InitializerFact {
-                        left: pending_initializer_objects(state, pending),
-                        right: node,
-                    },
+                    InitializerFact { left: pending_initializer_objects(state, index), right: node },
                 )
             }
         } else if pending.constant_declaration {
@@ -5705,13 +5561,14 @@ fn prepare_file_methods(state: CheckState, file_index: isize) -> () {
             go_version: _,
         }) => for declaration in declarations {
             match syntax::get_kind(state.syntax.arena, declaration) {
-                Some(syntax::SyntaxKind::FuncDecl { receiver, name, type_node, body: _ }) => match receiver {
+                Some(syntax::SyntaxKind::FuncDecl { receiver, name, type_node, body }) => match receiver {
                     Some(receiver) => predeclare_method_declaration(
                         state,
                         file_scope,
                         receiver,
                         name,
                         type_node,
+                        body,
                     ),
                     None => {},
                 },
@@ -5986,10 +5843,8 @@ fn check_deferred_function_body_early(
     if !state.function_dependencies_enabled {
         return
     }
-    let pending_statuses: Vec[isize] = Vec::new();
-    for pending in state.pending_values {
-        pending_statuses.push(pending.status)
-    }
+    let constants_start = state.early_constants.len();
+    state.early_body_depth += 1;
     let diagnostics_start = state.diagnostics.len();
     let uses_start = state.info.uses.len();
     check_function_body(state, signature_node, signature, body);
@@ -6003,12 +5858,11 @@ fn check_deferred_function_body_early(
             }
         }
     }
-    for index in 0..state.pending_values.len() {
-        if state.pending_values[index].constant_declaration && pending_statuses[index] == 0
-            && state.pending_values[index].status != 0 {
-            state.pending_values[index].status = 0;
-        }
+    state.early_body_depth -= 1;
+    for index in constants_start..state.early_constants.len() {
+        state.pending_values[state.early_constants[index]].status = 0;
     }
+    state.early_constants.truncate(constants_start);
     let captured: Vec[CheckDiagnostic] = Vec::new();
     for index in diagnostics_start..state.diagnostics.len() {
         captured.push(state.diagnostics[index])
@@ -6292,8 +6146,10 @@ pub fn check_package_with_requested_names(
         pending_value_indices: HashMap::new(),
         active_value_objects: Vec::new(),
         active_initialization_objects: Vec::new(),
-        initialization_dependencies: Vec::new(),
-        function_initialization_dependencies: Vec::new(),
+        initialization_dependencies: HashMap::new(),
+        function_initialization_dependencies: HashMap::new(),
+        early_body_depth: 0,
+        early_constants: Vec::new(),
         value_cycles: Vec::new(),
         pending_types: Vec::new(),
         pending_type_indices: HashMap::new(),
@@ -6320,6 +6176,7 @@ pub fn check_package_with_requested_names(
         pending_functions: Vec::new(),
         pending_function_indices: HashMap::new(),
         pending_methods: Vec::new(),
+        pending_method_indices: HashMap::new(),
         receiver_validation_nodes: Vec::new(),
         active_function_objects: Vec::new(),
         reported_recursive_calls: collections::BitSet::new(),
