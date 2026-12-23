@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn reports_impossible_sizes_and_keeps_zero_size_elements_compact() -> () {
+    assert_matches_go("large_slices")
+}
