@@ -207,6 +207,7 @@ type typeCheckResponse struct {
 
 type typeNormalizer struct {
 	fset          *token.FileSet
+	importFiles   *token.FileSet
 	packagePath   string
 	roots         map[types.Type]*factType
 	table         *typeTable
@@ -729,8 +730,8 @@ func channelDirection(value types.ChanDir) string {
 	}
 }
 
-func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*ast.File, paths map[ast.Node]string, pkg *types.Package, info *types.Info, table *typeTable) {
-	normalizer := &typeNormalizer{fset: fset, packagePath: pkg.Path(), table: table}
+func normalizeInfo(response *typeCheckResponse, fset, importFiles *token.FileSet, files []*ast.File, paths map[ast.Node]string, pkg *types.Package, info *types.Info, table *typeTable) {
+	normalizer := &typeNormalizer{fset: fset, importFiles: importFiles, packagePath: pkg.Path(), table: table}
 	response.Package = normalizedPackage{Path: pkg.Path(), Name: pkg.Name(), Complete: pkg.Complete()}
 	response.UniverseScope = normalizedObjects(normalizer, types.Universe)
 	response.UnsafeScope = normalizedObjects(normalizer, types.Unsafe.Scope())
@@ -908,16 +909,18 @@ func checkPackage(input []byte, table *typeTable) typeCheckResponse {
 			Scopes: map[ast.Node]*types.Scope{}, InitOrder: []*types.Initializer{}, FileVersions: map[*ast.File]string{},
 		}
 	}
+	importFiles := token.NewFileSet()
+	importFiles.AddFile("", -1, fset.Base()-1)
 	config := &types.Config{
 		GoVersion: request.GoVersion, IgnoreFuncBodies: request.Config.IgnoreFuncBodies,
 		FakeImportC: request.Config.FakeImportC, DisableUnusedImportCheck: request.Config.DisableUnusedImportCheck,
-		Importer: importer.ForCompiler(fset, runtime.Compiler, nil), Sizes: sizes,
+		Importer: importer.ForCompiler(importFiles, runtime.Compiler, nil), Sizes: sizes,
 	}
 	config.Error = func(err error) { appendTypeDiagnostic(&response.Diagnostics, fset, err) }
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)
 	stabilizeTypeDiagnostics(response.Diagnostics)
 	if pkg != nil && collectInfo {
-		normalizeInfo(&response, fset, files, paths, pkg, info, table)
+		normalizeInfo(&response, fset, importFiles, files, paths, pkg, info, table)
 	}
 	response.OK = len(response.Diagnostics) == 0
 	return response

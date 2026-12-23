@@ -37,7 +37,7 @@ func sourceResultName(file *ast.File, fset *token.FileSet, line, index int) (str
 }
 
 func (normalizer *typeNormalizer) sourceResults(results *types.Tuple) *types.Tuple {
-	if results.Len() == 0 {
+	if results.Len() == 0 || normalizer.importFiles == nil {
 		return results
 	}
 	if cached := normalizer.importResults[results]; cached != nil {
@@ -53,7 +53,7 @@ func (normalizer *typeNormalizer) sourceResults(results *types.Tuple) *types.Tup
 			variable.Pkg() == nil || variable.Pkg().Path() == normalizer.packagePath {
 			continue
 		}
-		position := normalizer.fset.PositionFor(variable.Pos(), false)
+		position := normalizer.importFiles.PositionFor(variable.Pos(), false)
 		path, ok := strings.CutPrefix(filepath.ToSlash(position.Filename), "$GOROOT/src/")
 		if !ok || !filepath.IsLocal(path) {
 			continue
