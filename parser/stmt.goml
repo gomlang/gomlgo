@@ -148,8 +148,16 @@ fn parse_statement_list(parser: Parser, stop_at_case: bool) -> Vec[ast::Node] {
 fn parse_block_statement(parser: Parser) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrace);
     let statements = parse_statement_list(parser, false);
-    let right = expect(parser, token::Kind::Rbrace);
-    block_node(left.start, optional_nodes(statements), right.start)
+    let right = expect_and_advance(parser, token::Kind::Rbrace);
+    block_node(
+        left.start,
+        optional_nodes(statements),
+        if right.synthetic {
+            -1
+        } else {
+            right.start
+        },
+    )
 }
 
 fn skip_block_statement(parser: Parser) -> ast::Node {

@@ -24,19 +24,13 @@ fn parse_import_spec(parser: Parser) -> ast::Node {
         basic_lit_node(advance(parser))
     } else {
         let start = current(parser).start;
-        if at(parser, token::Kind::Char) {
+        let kind = peek(parser);
+        if literal_first(kind) || token::equal(kind, token::Kind::Ident) {
             report(parser, start, "import path must be a string");
             let _ = advance(parser);
         } else {
             report(parser, start, "missing import path");
-            if at(parser, token::Kind::Var) || at(parser, token::Kind::Const)
-                || at(parser, token::Kind::Type)
-                || at(parser, token::Kind::Func) {
-                recover_until(
-                    parser,
-                    Vec::from_array([token::Kind::Semicolon, token::Kind::Rparen, token::Kind::Eof]),
-                )
-            }
+            recover_expression(parser)
         }
         bad_expr(start, start)
     };
@@ -129,12 +123,8 @@ fn parse_general_declaration(parser: Parser) -> ast::Node {
         left = opening.start;
         while !at(parser, token::Kind::Rparen) && !eof(parser) {
             let before = cursor_position(parser);
-            if at(parser, token::Kind::Semicolon) {
-                let _ = advance(parser);
-            } else {
-                specs.push(parse_spec(parser, keyword.kind));
-                consume_semicolon(parser)
-            }
+            specs.push(parse_spec(parser, keyword.kind));
+            consume_semicolon(parser);
             let _ = ensure_progress(parser, before, "declaration group");
         }
         right = expect(parser, token::Kind::Rparen).start;
@@ -183,6 +173,10 @@ fn parse_function_declaration(parser: Parser) -> ast::Node {
             }
         }
     }
+    if at(parser, token::Kind::Semicolon) && token::equal(nth(parser, 1).kind, token::Kind::Lbrace) {
+        let _ = advance(parser);
+        report(parser, current(parser).start, "unexpected semicolon or newline before {")
+    }
     let body = if at(parser, token::Kind::Lbrace) {
         Option::Some(
             if parser.skip_function_bodies {
@@ -207,109 +201,42 @@ fn parse_function_declaration(parser: Parser) -> ast::Node {
     )
 }
 
-fn declaration_first(kind: token::Kind) -> bool {
-    token::equal(kind, token::Kind::Import) || token::equal(kind, token::Kind::Const)
-        || token::equal(kind, token::Kind::Type)
-        || token::equal(kind, token::Kind::Var)
-        || token::equal(kind, token::Kind::Func)
-}
-
 fn parse_declaration(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Func) {
-        parse_function_declaration(parser)
-    } else if at(parser, token::Kind::Import) || at(parser, token::Kind::Const)
-        || at(parser, token::Kind::Type)
-        || at(parser, token::Kind::Var) {
-        parse_general_declaration(parser)
-    } else {
-        let start = current(parser).start;
-        report(parser, start, "expected declaration");
-        recover_until(
-            parser,
-            Vec::from_array(
-                [
-                    token::Kind::Import,
-                    token::Kind::Const,
-                    token::Kind::Type,
-                    token::Kind::Var,
-                    token::Kind::Func,
-                    token::Kind::Eof,
-                ],
-            ),
-        );
-        bad_decl(start, current(parser).start)
-    }
+    let declaration = match peek(parser) {
+        Func => parse_function_declaration(parser),
+        Import | Const | Type | Var => parse_general_declaration(parser),
+        _ => {
+            let found = current(parser);
+            report(parser, found.start, "expected declaration, found " + found_token(found));
+            recover_until(
+                parser,
+                Vec::from_array(
+                    [token::Kind::Import, token::Kind::Const, token::Kind::Type, token::Kind::Var],
+                ),
+            );
+            return bad_decl(found.start, current(parser).start)
+        },
+    };
+    consume_semicolon(parser);
+    declaration
 }
 
 fn parse_file_node(parser: Parser) -> ast::Node {
-    let package_keyword = expect(parser, token::Kind::Package);
+    let initial_errors = parser.diagnostics.len();
+    let package_keyword = expect_and_advance(parser, token::Kind::Package);
     let name = parse_ident(parser);
     consume_semicolon(parser);
+    let valid_header = parser.diagnostics.len() == initial_errors;
     let declarations: Vec[ast::Node] = Vec::new();
-    let mut non_import_seen = false;
-    let mut late_import_reported = false;
-    while !eof(parser) {
+    let mut previous_import = true;
+    while valid_header && !eof(parser) {
         let before = cursor_position(parser);
-        if declaration_first(peek(parser)) {
-            if at(parser, token::Kind::Import) {
-                if non_import_seen && !late_import_reported {
-                    report(
-                        parser,
-                        current(parser).start,
-                        "imports must appear before other declarations",
-                    );
-                    late_import_reported = true;
-                }
-            } else {
-                non_import_seen = true;
-                late_import_reported = false;
-            }
-            declarations.push(parse_declaration(parser));
-            consume_semicolon(parser)
-        } else if at(parser, token::Kind::Semicolon) {
-            let semicolon = advance(parser);
-            if !semicolon.synthetic {
-                report(parser, semicolon.start, "expected declaration")
-            }
-        } else {
-            let start = current(parser).start;
-            let stray_rbrace = at(parser, token::Kind::Rbrace);
-            report(
-                parser,
-                start,
-                if stray_rbrace {
-                    "expected declaration, found '}'"
-                } else {
-                    "expected declaration"
-                },
-            );
-            recover_until(
-                parser,
-                if stray_rbrace {
-                    Vec::from_array(
-                        [
-                            token::Kind::Import,
-                            token::Kind::Const,
-                            token::Kind::Type,
-                            token::Kind::Var,
-                            token::Kind::Eof,
-                        ],
-                    )
-                } else {
-                    Vec::from_array(
-                        [
-                            token::Kind::Import,
-                            token::Kind::Const,
-                            token::Kind::Type,
-                            token::Kind::Var,
-                            token::Kind::Func,
-                            token::Kind::Eof,
-                        ],
-                    )
-                },
-            );
-            declarations.push(bad_decl(start, current(parser).start));
+        let importing = at(parser, token::Kind::Import);
+        if importing && !previous_import {
+            report(parser, current(parser).start, "imports must appear before other declarations")
         }
+        previous_import = importing;
+        declarations.push(parse_declaration(parser));
         let _ = ensure_progress(parser, before, "source file");
     }
     let end = if declarations.is_empty() {
