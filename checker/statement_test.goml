@@ -10,3 +10,59 @@ fn recovered_statements_keep_parser_errors_and_check_following_statements() -> (
     testing::assert_eq(result.diagnostics[2].message, "undefined: missing");
     check_source_diagnostics(source)
 }
+
+#[test]
+fn multi_result_calls_must_be_the_only_assignment_or_return_value() -> () {
+    let prefix = "package p\nfunc pair()(n int, ok bool){return}\n";
+    for statement in Vec::from_array(
+        [
+            "a,b:=pair(),0; _,_=a,b",
+            "var a,b = 1,pair(); _,_=a,b",
+            "_,_ = (pair()),0",
+            "var x int = pair(); _=x",
+            "var x,y = nil; _,_=x,y",
+            "var x,y,z = pair(); _,_,_=x,y,z",
+            "var x,y = pair(); _,_=x,y",
+        ],
+    ) {
+        check_source_diagnostics(prefix + "func f(){ " + statement + " }\n")
+    }
+    check_source_diagnostics(prefix + "var x,y = pair(),0\n");
+    check_source_diagnostics(prefix + "func f()(int,int){return pair(),0}\n")
+}
+
+#[test]
+fn type_switch_guards_require_an_identifier_and_parenthesized_calls_are_statements() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(s []int, c chan int) { ((copy(s,s))); (recover()); (<-c); (len(s)) }\n",
+    );
+    for left in Vec::from_array(["x", "_", "f()", "(x)", "x.M", "x[0]", "*x"]) {
+        check_source_diagnostics(
+            "package p\nfunc f(){ switch " + left + " := any(1).(type){default:} }\n",
+        )
+    }
+}
+
+#[test]
+fn keyed_struct_literals_cannot_name_blank_fields() -> () {
+    let prefix = "package p\ntype T struct{ _ int; A int }\n";
+    check_source_diagnostics(prefix + "var _ = T{_: 1}\n");
+    check_source_diagnostics(prefix + "var _ = T{_: missing}\n");
+    check_source_diagnostics(prefix + "var _ = T{0, 1}\n")
+}
+
+#[test]
+fn a_shared_initializer_is_checked_once_with_both_assignment_targets() -> () {
+    for declaration in Vec::from_array(
+        [
+            "var x,y = missing",
+            "var x,y,z int = missing",
+            "func empty(){}; var x,y = empty()",
+            "type B bool; var ch chan B; var x,ok B = <-ch",
+            "func f[T ~bool](ch chan T) { var x,ok T = <-ch; _,_=x,ok }",
+            "func f[T ~bool](m map[int]T) { var x,ok T = m[0]; _,_=x,ok }",
+        ],
+    ) {
+        check_source_diagnostics("package p\n" + declaration + "\n")
+    }
+}
