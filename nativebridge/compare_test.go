@@ -182,3 +182,25 @@ func TestNativeTypedNilPointers(t *testing.T) {
 		t.Fatal("unexpected nil pointer for an unknown type")
 	}
 }
+
+func TestNativeAggregateAssignment(t *testing.T) {
+	first, second := time.Unix(123, 456), time.Unix(789, 123)
+	target, source := Clone(ValueOf(first)), Clone(ValueOf(second))
+	address := target.Addr().Interface().(*time.Time)
+	if !AssignNativeAggregate(target, source) || *address != second {
+		t.Fatal("native assignment lost the original address")
+	}
+	source.Set(ValueOf(first))
+	if *address != second || target.Addr().Interface().(*time.Time) != address {
+		t.Fatal("assigned native values share storage")
+	}
+	array := Clone(ValueOf([2]int{}))
+	if !AssignNativeAggregate(array, ValueOf([2]int{1, 2})) || array.Interface() != [2]int{1, 2} {
+		t.Fatal("native array assignment failed")
+	}
+	hidden := ValueOf(struct{ stamp time.Time }{first}).Field(0)
+	if AssignNativeAggregate(target, hidden) || AssignNativeAggregate(target, array) ||
+		AssignNativeAggregate(ValueOf(first), source) || AssignNativeAggregate(Clone(ValueOf(1)), ValueOf(2)) {
+		t.Fatal("invalid native aggregate assignment succeeded")
+	}
+}

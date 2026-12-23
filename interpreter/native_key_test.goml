@@ -37,3 +37,13 @@ fn native_scalar_keys_match_go() -> () {
 fn native_pointer_keys_match_go() -> () {
     assert_native_keys_match_go("native_pointer_keys")
 }
+
+#[test]
+fn native_pointer_identity_matches_go() -> () {
+    assert_native_keys_match_go("native_pointer_identity")
+}
+
+#[test]
+fn native_pointer_fields_match_go() -> () {
+    assert_native_keys_match_go("native_pointer_fields")
+}
