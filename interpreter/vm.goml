@@ -212,6 +212,7 @@ struct VmState {
     instruction_exit: Ref[isize],
     zero_values: Vec[Option[Value]],
     native_type_indices: Vec[isize],
+    native_pointer_types: HashMap[isize, go_types::TypeId],
     constant_values: HashMap[string, Vec[CachedConstant]],
     frame_slots: Vec[FrameSlots],
     false_value: Value,
@@ -4501,7 +4502,7 @@ fn pointer_element_type(world: go_types::World, type_id: go_types::TypeId) -> Re
     go_types::TypeId,
     string,
 ] {
-    match go_types::get_type(world, go_types::unalias(world, type_id)) {
+    match go_types::get_type(world, go_types::underlying(world, type_id)) {
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => Result::Ok(
             element,
         ),
@@ -4925,6 +4926,30 @@ fn register_native_callback(state: VmState, target: NativeCallbackTarget) -> Res
     Result::Ok(token)
 }
 
+fn native_nil_pointer_argument(state: VmState, type_id: go_types::TypeId) -> Result[
+    dyn HostValueMarker,
+    string,
+] {
+    let world = state.program.world;
+    let element = go_types::unalias(world, pointer_element_type(world, type_id)?);
+    let key = match bytecode::native_scalar_spec(state.program, element) {
+        Some(spec) => spec.key,
+        None => match native_type_value(state, element) {
+            Some(native) => native.key,
+            None => match go_types::type_data(world, element).kind {
+                go_types::TypeKind::Basic { .. } => runtime_native_type_key(state, element)?,
+                _ => return Result::Err("interpreted pointer cannot cross the native bridge"),
+            },
+        },
+    };
+    let pointer = new_native_nil_pointer(key);
+    if native_host_value_valid(pointer) {
+        Result::Ok(pointer)
+    } else {
+        Result::Err("native pointer element type is not registered: " + key)
+    }
+}
+
 fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type_key: string) -> Result[
     dyn HostValueMarker,
     string,
@@ -4938,6 +4963,10 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
             let dynamic_value = value.get();
             match dynamic_value {
                 Value::Host { type_id: _, value } => Result::Ok(value),
+                Value::Local(LocalValue::Pointer(None)) => native_nil_pointer_argument(
+                    state,
+                    dynamic_type,
+                ),
                 _ => match native_argument(
                     state,
                     dynamic_value,
@@ -5180,8 +5209,29 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
     if name == "" {
         return Option::None
     }
+    if name.starts_with("*") {
+        let Some(element) = native_dynamic_type(state, path, name.byte_slice(1, name.byte_len())) else {
+            return Option::None;
+        };
+        if let Some(pointer) = state.native_pointer_types[element.value] {
+            return Option::Some(pointer)
+        }
+        let world = state.program.world;
+        for data in world.types {
+            if let go_types::TypeKind::Pointer { element: target } = data.kind {
+                if go_types::unalias(world, target).value == element.value {
+                    state.native_pointer_types[element.value] = data.id;
+                    return Option::Some(data.id)
+                }
+            }
+        }
+        return Option::None
+    }
     if path == "" {
         return go_types::basic_type(state.program.world, name)
+    }
+    if !go_types::is_exported(name) {
+        return Option::None
     }
     for native in state.program.native_types {
         if native.name == name && native.import_path == path {
@@ -9633,6 +9683,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         instruction_exit: Ref::new(0),
         zero_values: empty_slots(program.world.types.len()),
         native_type_indices: native_type_cache(program.world.types.len()),
+        native_pointer_types: HashMap::new(),
         constant_values: HashMap::new(),
         frame_slots: Vec::new(),
         false_value: Value::Local(LocalValue::Bool(false)),

@@ -1236,6 +1236,13 @@ pub fn native_manifest(program: BytecodeProgram) -> Result[native_api::Manifest,
                             program.world,
                             function.register_types[source.value],
                         );
+                        let source_type = match go_types::type_data(program.world, source_type).kind {
+                            go_types::TypeKind::Pointer { element } => go_types::unalias(
+                                program.world,
+                                element,
+                            ),
+                            _ => source_type,
+                        };
                         if !scalar_types.contains(source_type.value) {
                             let _ = scalar_types.insert(source_type.value);
                             if let Some(spec) = native_scalar_spec(program, source_type) {

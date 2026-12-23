@@ -1338,6 +1338,20 @@ func convertScalarValue(source reflect.Value, target reflect.Type) reflect.Value
 	return source.Convert(target)
 }
 
+func NewNilPointerValue(key string) any {
+	nativeTypes.RLock()
+	element := nativeTypes.values[key]
+	nativeTypes.RUnlock()
+	if element == nil {
+		var err error
+		element, err = typeForKey(key)
+		if err != nil {
+			return reflect.Value{}
+		}
+	}
+	return reflect.Zero(reflect.PointerTo(element))
+}
+
 func NativeScalarValue(value any, key string) any {
 	ref, ok := reflectedValue(value)
 	nativeTypes.RLock()

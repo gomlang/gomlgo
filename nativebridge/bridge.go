@@ -218,6 +218,9 @@ func DynamicType(value any) (string, string) {
 		return "", ""
 	}
 	t := ref.Type()
+	if t.Kind() == reflect.Pointer && t.Name() == "" && t.Elem().Name() != "" {
+		return t.Elem().PkgPath(), "*" + t.Elem().Name()
+	}
 	return t.PkgPath(), t.Name()
 }
 

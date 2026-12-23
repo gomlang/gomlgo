@@ -35,6 +35,9 @@ pub struct NativeChannelInvocation {
     pub value: HostValueRef,
 }
 
+#[go_ffi("gomlgo/nativebridge", "NewNilPointerValue")]
+extern fn new_native_nil_pointer(key: string) -> HostValueRef;
+
 #[go_ffi("gomlgo/nativebridge", "NativeScalarValue")]
 extern fn native_scalar_value(value: HostValueRef, key: string) -> HostValueRef;
 
