@@ -395,17 +395,54 @@ fn parse_parameter_list(
             },
         )
     }
+    let mixed = has_named && (missing_name >= 0 || !pending.is_empty());
     flush_unnamed_parameters(fields, pending);
     let closing = expect(parser, closing_kind);
     if type_parameters && fields.is_empty() {
         report(parser, closing.start, "empty type parameter list")
     }
-    let parameters = if has_ellipsis {
-        recover_ellipsis_parameters(parser, fields, ellipsis_allowed)
+    let parameters = if mixed {
+        recover_mixed_parameters(parser, fields, closing.start)
     } else {
         fields
     };
+    let parameters = if has_ellipsis {
+        recover_ellipsis_parameters(parser, parameters, ellipsis_allowed)
+    } else {
+        parameters
+    };
     field_list_node(opening.start, optional_nodes(parameters), closing.start)
+}
+
+fn recover_mixed_parameters(parser: Parser, fields: Vec[ast::Node], closing: isize) -> Vec[
+    ast::Node,
+] {
+    let recovered: Vec[ast::Node] = Vec::new();
+    let mut pending: Vec[ast::Node] = Vec::new();
+    for field in fields {
+        match field.fields {
+            ast::Fields::Field { names: None, type_node: Some(value), tag: _ } => {
+                if ast::kind_equal(value.kind, ast::Kind::Ident) {
+                    pending.push(value)
+                } else {
+                    pending.push(missing_ident(parser, value.span.start));
+                    recovered.push(field_node(Option::Some(pending), value, Option::None));
+                    pending = Vec::new();
+                }
+            },
+            _ => recovered.push(field),
+        }
+    }
+    for name in pending {
+        recovered.push(
+            field_node(
+                Option::Some(Vec::from_array([name])),
+                bad_expr(name.span.start, closing),
+                Option::None,
+            ),
+        )
+    }
+    recovered
 }
 
 fn recover_ellipsis_parameters(parser: Parser, fields: Vec[ast::Node], ellipsis_allowed: bool) -> Vec[
