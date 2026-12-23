@@ -6,6 +6,8 @@ use std::text;
 
 const JSON_CHUNK_SIZE: isize = 65536;
 
+const JSON_RECURSION_LIMIT: isize = 64;
+
 struct JsonWriter {
     buffer: text::StringBuilder,
     emitted: Ref[isize],
@@ -56,18 +58,18 @@ fn quoted(writer: JsonWriter, value: string) -> () {
     buffer.values.push(b'"')
 }
 
-fn write_value(writer: JsonWriter, value: Value) -> () {
+fn write_value(writer: JsonWriter, value: Value, depth: isize) -> () {
     let buffer = writer.buffer;
     match value {
         Null => buffer.write_string("null"),
-        Node(node) => write_node(writer, node),
+        Node(node) => write_node(writer, node, depth),
         Nodes(nodes) => {
             buffer.values.push(b'[');
             for index in 0..nodes.len() {
                 if index > 0 {
                     buffer.values.push(b',')
                 }
-                write_node(writer, nodes[index])
+                write_node(writer, nodes[index], depth)
             }
             buffer.values.push(b']')
         },
@@ -86,21 +88,25 @@ fn write_value(writer: JsonWriter, value: Value) -> () {
 struct JsonFields {
     writer: JsonWriter,
     start: isize,
+    depth: isize,
+}
+
+fn write_field_name(writer: JsonWriter, name: string, first: bool) -> () {
+    if !first {
+        writer.buffer.values.push(b',')
+    }
+    quoted(writer, name);
+    writer.buffer.values.push(b':')
 }
 
 impl FieldWriter for JsonFields {
     fn add(self: JsonFields, name: string, value: Value) -> () {
-        let buffer = self.writer.buffer;
-        if self.start != json_offset(self.writer) {
-            buffer.values.push(b',')
-        }
-        quoted(self.writer, name);
-        buffer.values.push(b':');
-        write_value(self.writer, value)
+        write_field_name(self.writer, name, self.start == json_offset(self.writer));
+        write_value(self.writer, value, self.depth)
     }
 }
 
-fn write_node(writer: JsonWriter, value: Node) -> () {
+fn open_node(writer: JsonWriter, value: Node) -> () {
     let buffer = writer.buffer;
     if buffer.len() >= JSON_CHUNK_SIZE {
         flush_json(writer)
@@ -111,23 +117,89 @@ fn write_node(writer: JsonWriter, value: Node) -> () {
     token::append_offset(buffer, value.span.start);
     buffer.write_string(",\"end\":");
     token::append_offset(buffer, value.span.end);
-    buffer.write_string(",\"fields\":{");
-    visit_fields(value, JsonFields { writer, start: json_offset(writer) });
-    buffer.write_string("}}");
-    if buffer.len() >= JSON_CHUNK_SIZE {
+    buffer.write_string(",\"fields\":{")
+}
+
+fn close_node(writer: JsonWriter) -> () {
+    writer.buffer.write_string("}}");
+    if writer.buffer.len() >= JSON_CHUNK_SIZE {
         flush_json(writer)
     }
 }
 
+struct JsonFrame {
+    fields: Vec[(string, Value)],
+    next: isize,
+    child: isize,
+}
+
+fn open_frame(writer: JsonWriter, node: Node) -> JsonFrame {
+    open_node(writer, node);
+    JsonFrame { fields: field_entries(node), next: 0, child: 0 }
+}
+
+fn write_deep_node(writer: JsonWriter, root: Node) -> () {
+    let stack = Vec::from_array([open_frame(writer, root)]);
+    while let Some(entry) = stack.pop() {
+        let mut frame = entry;
+        if frame.next == frame.fields.len() {
+            close_node(writer);
+            continue
+        }
+        let (name, value) = frame.fields[frame.next];
+        if frame.child == 0 {
+            write_field_name(writer, name, frame.next == 0)
+        }
+        match value {
+            Node(node) => {
+                frame.next += 1;
+                stack.push(frame);
+                stack.push(open_frame(writer, node));
+                continue
+            },
+            Nodes(nodes) => {
+                if frame.child == 0 {
+                    writer.buffer.values.push(b'[')
+                }
+                if frame.child < nodes.len() {
+                    if frame.child > 0 {
+                        writer.buffer.values.push(b',')
+                    }
+                    let node = nodes[frame.child];
+                    frame.child += 1;
+                    stack.push(frame);
+                    stack.push(open_frame(writer, node));
+                    continue
+                }
+                writer.buffer.values.push(b']');
+                frame.child = 0;
+            },
+            _ => write_value(writer, value, 0),
+        }
+        frame.next += 1;
+        stack.push(frame)
+    }
+}
+
+fn write_node(writer: JsonWriter, value: Node, depth: isize) -> () {
+    if depth >= JSON_RECURSION_LIMIT {
+        write_deep_node(writer, value);
+        return
+    }
+    open_node(writer, value);
+    visit_fields(value, JsonFields { writer, start: json_offset(writer), depth: depth + 1 });
+    close_node(writer)
+}
+
 pub fn encode(value: Node) -> string {
     let buffer = text::StringBuilder::new();
-    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::None }, value);
+    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::None }, value, 0);
     buffer.finish()
 }
 
 pub fn encode_to(value: Node, emit: (bytes::Bytes) -> ()) -> () {
     let buffer = text::StringBuilder::with_capacity(JSON_CHUNK_SIZE);
-    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::Some(emit) }, value);
+    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::Some(emit) }, value, 0);
     if !buffer.is_empty() {
         emit(bytes::Bytes::from_vec(buffer.values))
     }
