@@ -1,0 +1,41 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn map_mutation_and_range_match_go() -> () {
+    assert_matches_go("map_mutation")
+}
+
+#[test]
+fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
+    let program = load_bytecode("maps");
+    let int_type = testing::expect_some(go_types::basic_type(program.world, "int"), "missing int");
+    let map_type = go_types::add_type(
+        program.world,
+        go_types::TypeKind::Map { key: int_type, value: int_type },
+    );
+    let state = testing::expect_ok(
+        initialize_state(program, default_config()),
+        "VM initialization failed",
+    );
+    let id = state.maps.len();
+    let map = testing::expect_ok(new_map(state, map_type, 0), "map creation failed");
+    let key = integer_value(42.to_u64(), 64, true);
+    for index in 0..1000 {
+        let value = integer_value(index.to_u64(), 64, true);
+        testing::assert_ok(map_set(state, id, key, value));
+        testing::assert_ok(map_set(state, id, key, value));
+        testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 1);
+        testing::assert_ok(map_delete(state, id, key));
+        testing::assert_ok(map_delete(state, id, key));
+    }
+    testing::assert_eq(state.maps[id].entries.len(), 1);
+    testing::assert_eq(state.maps[id].buckets.len(), 0);
+    testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 0);
+    testing::assert_ok(map_set(state, id, key, key));
+    testing::assert_ok(clear_map(state, id));
+    testing::assert_eq(state.maps[id].entries.len(), 0);
+    testing::assert_eq(state.maps[id].buckets.len(), 0)
+}
