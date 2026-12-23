@@ -2398,3 +2398,35 @@ fn orders_dependent_initializers_by_supplied_file_order() -> () {
         testing::assert_eq(object.name, expected[index])
     }
 }
+
+#[test]
+fn recursive_interface_methods_share_the_instantiated_underlying_type() -> () {
+    let source = "package p\ntype Chain[T any] interface { Value() T; Equal(Chain[T]) bool; Next() Chain[T] }\nvar I Chain[int]\nvar S Chain[string]\n";
+    let result = check_source(source);
+    testing::assert_eq(result.diagnostics.len(), 0);
+    for name in Vec::from_array(["I", "S"]) {
+        let instance = package_object(result, name).type_id;
+        let methods = go_types::interface_methods(result.world, instance);
+        testing::assert_eq(methods.len(), 3);
+        for method in methods {
+            let signature = result.world.objects[method.value].type_id;
+            match result.world.types[signature.value].kind {
+                go_types::TypeKind::Signature {
+                    receiver: Some(receiver),
+                    receiver_type_params: _,
+                    type_params: _,
+                    params: _,
+                    results: _,
+                    variadic: _,
+                } => {
+                    testing::assert(go_types::identical(result.world, receiver.type_id, instance));
+                    testing::assert_eq(
+                        go_types::underlying(result.world, receiver.type_id).value,
+                        go_types::underlying(result.world, instance).value,
+                    )
+                },
+                _ => testing::fail("missing interface method receiver"),
+            }
+        }
+    }
+}
