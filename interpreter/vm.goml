@@ -4,6 +4,7 @@ use gomlgo::bytecode;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
 use std::bytes;
+use std::io;
 use std::math::bits as math_bits;
 
 pub struct VmConfig {
@@ -13,6 +14,7 @@ pub struct VmConfig {
     pub instruction_quantum: isize,
     pub select_seed: u64,
     pub program_executable: string,
+    pub stream_stderr: bool,
 }
 
 pub struct RuntimeError {
@@ -333,6 +335,7 @@ pub fn default_config() -> VmConfig {
         instruction_quantum: 64,
         select_seed: 1.to_u64(),
         program_executable: "",
+        stream_stderr: false,
     }
 }
 
@@ -2885,6 +2888,11 @@ fn append_output(state: VmState, values: Vec[Value], newline: bool) -> Result[()
     }
     if newline {
         state.stderr.push(b'\n')
+    }
+    if state.config.stream_stderr && !state.stderr.is_empty() {
+        let result = io::write_stderr_structured(state.stderr);
+        state.stderr.clear();
+        result.map_err(|error| error.to_string())?
     }
     Result::Ok(())
 }

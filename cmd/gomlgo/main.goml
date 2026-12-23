@@ -348,6 +348,7 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
             return
         }
     }
+    vm_config.stream_stderr = !program.native_calls.is_empty() || !program.native_types.is_empty();
     let result = interpreter::run(program, vm_config);
     match io::write_stdout_structured(result.stdout) {
         Ok(()) => {},
