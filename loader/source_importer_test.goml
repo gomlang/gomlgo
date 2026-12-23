@@ -355,3 +355,31 @@ fn propagates_the_original_cached_error_to_other_importers() -> () {
         testing::assert(session.state.loading.is_empty())
     }
 }
+
+#[test]
+fn resolves_aliased_and_dot_imports_while_skipping_unreferenced_dependencies() -> () {
+    let config = default_config();
+    config.root_path = "example/root";
+    let session = new_info_load_session(config);
+    session_source(
+        session,
+        "example/root",
+        "package root\nimport \"example/middle\"\nvar Value middle.Result\n",
+    );
+    session_source(
+        session,
+        "example/middle",
+        "package middle\nimport ( renamed \"example/left\"; . \"example/right\"; _ \"example/unused\" )\ntype Result struct { A renamed.Value; B Other }\n",
+    );
+    session_source(session, "example/left", "package left\ntype Value int\n");
+    session_source(session, "example/right", "package right\ntype Other string\n");
+    session_source(session, "example/unused", "package unused\nvar Wrong = missing\n");
+    let result = testing::expect_ok(
+        check_import_path_info_in_session(session, "example/root"),
+        "nested imports failed",
+    );
+    testing::assert(result.diagnostics.is_empty());
+    testing::assert(session.state.loaded.contains("example/left"));
+    testing::assert(session.state.loaded.contains("example/right"));
+    testing::assert(!session.state.loaded.contains("example/unused"))
+}

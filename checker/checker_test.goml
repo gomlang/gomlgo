@@ -2689,3 +2689,58 @@ fn infers_reused_function_targets_before_declaring_new_locals() -> () {
     testing::assert_eq(result.diagnostics.len(), 0);
     testing::assert_eq(result.info.instances.len(), 1)
 }
+
+#[test]
+fn isolates_import_bindings_when_rechecking_a_prepared_package() -> () {
+    let config = default_config();
+    config.exported_api_only = true;
+    config.ignore_func_bodies = true;
+    config.disable_unused_import_check = true;
+    let prepared = prepare_package(
+        config,
+        PackageInput {
+            path: "example/p",
+            files: Vec::from_array([source_file("p.go", "package p\nimport \"example/q\"\n")]),
+        },
+    );
+    let available = check_prepared_package_with_imports(
+        prepared,
+        go_types::new_world(),
+        Option::None,
+        Vec::from_array([AvailableImport { path: "example/q", name: "dep" }]),
+        Vec::new(),
+        Vec::new(),
+    );
+    testing::assert(available.diagnostics.is_empty());
+    testing::assert(
+        go_types::lookup_local(available.world, first_file_scope(available), "dep").is_some(),
+    );
+    let ignored = check_prepared_package_with_imports(
+        prepared,
+        go_types::new_world(),
+        Option::None,
+        Vec::new(),
+        Vec::from_array(["example/q"]),
+        Vec::new(),
+    );
+    testing::assert(ignored.diagnostics.is_empty());
+    testing::assert(
+        go_types::lookup_local(ignored.world, first_file_scope(ignored), "dep").is_none(),
+    );
+    let failed = check_prepared_package_with_imports(
+        prepared,
+        go_types::new_world(),
+        Option::None,
+        Vec::new(),
+        Vec::new(),
+        Vec::from_array([ImportFailure { path: "example/q", message: "dependency failed" }]),
+    );
+    testing::assert_eq(failed.diagnostics.len(), 1);
+    testing::assert_eq(
+        failed.diagnostics[0].message,
+        "could not import example/q (dependency failed)",
+    );
+    let original = check_prepared_package_in_world(prepared, go_types::new_world());
+    testing::assert_eq(original.diagnostics.len(), 1);
+    testing::assert_eq(original.diagnostics[0].message, "could not import example/q")
+}
