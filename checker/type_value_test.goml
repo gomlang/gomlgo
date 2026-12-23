@@ -1,0 +1,22 @@
+package checker;
+
+#[test]
+fn imported_type_names_are_not_values() -> () {
+    check_source_diagnostics("package p\nimport \"unsafe\"\nvar _ = unsafe.Pointer\n");
+    check_source_diagnostics("package p\nimport u \"unsafe\"\nvar _ = (u.Pointer)\n")
+}
+
+#[test]
+fn type_operand_diagnostics_keep_the_complete_expression() -> () {
+    check_source_diagnostics(
+        "package p\ntype N[T ~int] int\nfunc f(){ _ = (N[int]); _ = ((int)); _ = (*int); _ = []int }\n",
+    );
+    check_source_diagnostics("package p\nfunc f(){ _ = int[0]; _ = (int)[int] }\n")
+}
+
+#[test]
+fn value_contexts_keep_pointer_dereferences_and_generic_conversions() -> () {
+    check_source_diagnostics(
+        "package p\ntype N[T ~int] int\nfunc f(p *int, s []int){ _ = (*p); _ = (s[0]); _ = (N[int])(*p) }\n",
+    )
+}
