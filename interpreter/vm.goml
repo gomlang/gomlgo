@@ -3873,23 +3873,20 @@ fn execute_builtin(
         } else {
             Result::Err("slices.Grow has an invalid call shape")
         },
-        bytecode::BuiltinKind::Copy => if arguments.len() == 2 && results.len() == 1 {
-            match arguments[0] {
-                Value::Local(LocalValue::Slice(destination)) => Result::Ok(
-                    Vec::from_array(
-                        [
-                            integer_for_type(
-                                state,
-                                result_type(state, frame, results, 0)?,
-                                copy_builtin(state, destination, arguments[1])?,
-                            )?,
-                        ],
-                    ),
-                ),
-                _ => Result::Err("copy destination is not a slice"),
+        bytecode::BuiltinKind::Copy => {
+            if arguments.len() != 2 || results.len() > 1 {
+                return Result::Err("copy has an invalid call shape")
             }
-        } else {
-            Result::Err("copy has an invalid call shape")
+            let Value::Local(LocalValue::Slice(destination)) = arguments[0] else {
+                return Result::Err("copy destination is not a slice")
+            };
+            let copied = copy_builtin(state, destination, arguments[1])?;
+            if results.is_empty() {
+                Result::Ok(Vec::new())
+            } else {
+                let value = integer_for_type(state, result_type(state, frame, results, 0)?, copied)?;
+                Result::Ok(Vec::from_array([value]))
+            }
         },
         bytecode::BuiltinKind::Complex => if arguments.len() == 2 && results.len() == 1 {
             let kind = basic_kind(state.program.world, result_type(state, frame, results, 0)?).ok_or(
