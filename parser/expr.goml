@@ -106,7 +106,20 @@ fn parse_selector(parser: Parser, expression: ast::Node) -> ast::Node {
             },
         )
     } else {
-        let selector = parse_ident(parser);
+        let selector = if let Some(name) = eat(parser, token::Kind::Ident) {
+            ident_node(name)
+        } else {
+            let found = current(parser);
+            report(
+                parser,
+                found.start,
+                "expected selector or type assertion, found " + found_token(found),
+            );
+            if !token::equal(found.kind, token::Kind::Rbrace) && !eof(parser) {
+                let _ = advance(parser);
+            }
+            missing_ident(found.start)
+        };
         ast::typed_node(
             ast::Kind::SelectorExpr,
             expression.span.start,

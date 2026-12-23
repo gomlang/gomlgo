@@ -560,24 +560,17 @@ fn parse_struct_field(parser: Parser) -> ast::Node {
 
 fn parse_struct_type(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Struct);
-    let left = expect(parser, token::Kind::Lbrace);
+    let left = expect_and_advance(parser, token::Kind::Lbrace);
     let fields: Vec[ast::Node] = Vec::new();
-    let mut incomplete = false;
-    while !at(parser, token::Kind::Rbrace) && !eof(parser) {
+    while !eof(parser)
+        && (at(parser, token::Kind::Ident) || at(parser, token::Kind::Mul)
+            || at(parser, token::Kind::Lparen)) {
         let before = cursor_position(parser);
-        if at(parser, token::Kind::Ident) || at(parser, token::Kind::Mul)
-            || at(parser, token::Kind::Lparen) {
-            fields.push(with_comments(parser, parse_struct_field(parser)));
-            consume_semicolon(parser)
-        } else {
-            report(parser, current(parser).start, "expected field declaration");
-            incomplete = true;
-            recover_until(parser, Vec::from_array([token::Kind::Semicolon, token::Kind::Rbrace]));
-            let _ = eat(parser, token::Kind::Semicolon);
-        }
+        fields.push(with_comments(parser, parse_struct_field(parser)));
+        consume_semicolon(parser);
         let _ = ensure_progress(parser, before, "struct fields");
     }
-    let right = expect(parser, token::Kind::Rbrace);
+    let right = expect_and_advance(parser, token::Kind::Rbrace);
     let field_list = field_list_node(left.start, optional_nodes(fields), right.start);
     ast::typed_node(
         ast::Kind::StructType,
@@ -586,7 +579,7 @@ fn parse_struct_type(parser: Parser) -> ast::Node {
         ast::Fields::StructType {
             struct_pos: keyword.start,
             fields: field_list,
-            incomplete: incomplete,
+            incomplete: right.synthetic,
         },
     )
 }

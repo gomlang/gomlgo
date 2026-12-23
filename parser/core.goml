@@ -304,13 +304,12 @@ fn ensure_progress(parser: Parser, before: isize, context: string) -> bool {
 }
 
 fn recover_until(parser: Parser, recovery: Vec[token::Kind]) -> () {
-    let mut attempts = 0;
-    while !eof(parser) && !at_any(parser, recovery) && attempts < CURSOR_FUEL {
+    while !eof(parser) && !at_any(parser, recovery) {
+        let before = cursor_position(parser);
         let _ = advance(parser);
-        attempts += 1;
-    }
-    if attempts == CURSOR_FUEL && !eof(parser) {
-        report(parser, current(parser).start, "parser recovery limit reached")
+        if !ensure_progress(parser, before, "error recovery") {
+            break
+        }
     }
 }
 

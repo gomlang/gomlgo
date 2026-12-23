@@ -7,6 +7,7 @@ use gomlgo::token;
 #[derive(PartialEq, Eq)]
 enum SimpleContext {
     Ordinary,
+    Label,
     ForHeader,
     Communication,
 }
@@ -36,6 +37,14 @@ fn parse_simple_statement_in_context(parser: Parser, context: SimpleContext) -> 
         report(parser, first.span.start, "expected 1 expression")
     } else if assignment_kind(kind, context) {
         return parse_assignment(parser, Vec::from_array([first]), context)
+    }
+    if context != SimpleContext::Communication && token::equal(kind, token::Kind::Colon) {
+        let colon = advance(parser);
+        if context == SimpleContext::Label && ast::kind_equal(first.kind, ast::Kind::Ident) {
+            return parse_labeled_statement(parser, first, colon)
+        }
+        report(parser, colon.start, "illegal label declaration");
+        return bad_stmt(first.span.start, colon.end)
     }
     if token::equal(kind, token::Kind::Arrow) {
         let arrow = advance(parser);
@@ -146,7 +155,7 @@ fn parse_statement_list(parser: Parser, stop_at_case: bool) -> Vec[ast::Node] {
 }
 
 fn parse_block_statement(parser: Parser) -> ast::Node {
-    let left = expect(parser, token::Kind::Lbrace);
+    let left = expect_and_advance(parser, token::Kind::Lbrace);
     let statements = parse_statement_list(parser, false);
     let right = expect_and_advance(parser, token::Kind::Rbrace);
     block_node(
@@ -223,9 +232,11 @@ fn parse_go_or_defer(parser: Parser, deferred: bool) -> ast::Node {
     } else {
         parsed_call
     };
-    if !ast::kind_equal(call.kind, ast::Kind::CallExpr)
-        && !ast::kind_equal(call.kind, ast::Kind::BadExpr) {
-        report(parser, call.span.end, "expression in " + statement + " must be function call")
+    if !ast::kind_equal(call.kind, ast::Kind::CallExpr) {
+        if !ast::kind_equal(call.kind, ast::Kind::BadExpr) {
+            report(parser, call.span.end, "expression in " + statement + " must be function call")
+        }
+        return bad_stmt(keyword.start, keyword.end)
     }
     ast::node(
         if deferred {
@@ -343,10 +354,7 @@ fn parse_if_statement(parser: Parser) -> ast::Node {
         initialization = Option::None;
         first
     } else {
-        let _ = expect(parser, token::Kind::Semicolon);
-        if !token::equal(separator.kind, token::Kind::Semicolon) && !eof(parser) {
-            let _ = advance(parser);
-        }
+        let _ = expect_and_advance(parser, token::Kind::Semicolon);
         if at(parser, token::Kind::Lbrace) {
             Option::None
         } else {
@@ -356,15 +364,18 @@ fn parse_if_statement(parser: Parser) -> ast::Node {
     let condition = match condition_statement {
         Some(statement) => require_expression(parser, statement, "boolean expression"),
         None => {
-            report(
-                parser,
-                separator.start,
-                if separator.literal == "\n" {
-                    "unexpected newline, expecting { after if clause"
-                } else {
-                    "missing condition in if statement"
-                },
-            );
+            if token::equal(separator.kind, token::Kind::Semicolon)
+                || token::equal(separator.kind, token::Kind::Lbrace) {
+                report(
+                    parser,
+                    separator.start,
+                    if separator.literal == "\n" {
+                        "unexpected newline, expecting { after if clause"
+                    } else {
+                        "missing condition in if statement"
+                    },
+                );
+            }
             bad_expr(current(parser).start, current(parser).start)
         },
     };
@@ -373,10 +384,21 @@ fn parse_if_statement(parser: Parser) -> ast::Node {
     let alternative = if eat(parser, token::Kind::Else).is_some() {
         if at(parser, token::Kind::If) {
             Option::Some(parse_if_statement(parser))
+        } else if at(parser, token::Kind::Lbrace) {
+            let block = parse_block_statement(parser);
+            consume_semicolon(parser);
+            Option::Some(block)
         } else {
-            Option::Some(parse_block_statement(parser))
+            let found = current(parser);
+            report(
+                parser,
+                found.start,
+                "expected if statement or block, found " + found_token(found),
+            );
+            Option::Some(bad_stmt(found.start, found.start))
         }
     } else {
+        consume_semicolon(parser);
         Option::None
     };
     let end = match alternative {
@@ -404,7 +426,7 @@ fn parse_case_clause(parser: Parser) -> ast::Node {
     } else {
         Vec::new()
     };
-    let colon = expect(parser, token::Kind::Colon);
+    let colon = expect_and_advance(parser, token::Kind::Colon);
     let body = parse_statement_list(parser, true);
     let end = if body.is_empty() {
         colon.end
@@ -470,18 +492,7 @@ fn parse_switch_statement(parser: Parser) -> ast::Node {
         };
     }
     parser.expr_level.set(saved_level);
-    let left = expect(parser, token::Kind::Lbrace);
-    let clauses: Vec[ast::Node] = Vec::new();
-    while !at(parser, token::Kind::Rbrace) && !eof(parser) {
-        if at(parser, token::Kind::Case) || at(parser, token::Kind::Default) {
-            clauses.push(parse_case_clause(parser))
-        } else {
-            report(parser, current(parser).start, "expected case or default");
-            let _ = advance(parser);
-        }
-    }
-    let right = expect(parser, token::Kind::Rbrace);
-    let body = block_node(left.start, optional_nodes(clauses), right.start);
+    let body = parse_clause_block(parser, false);
     let type_switch = match tag_or_guard {
         Some(value) => is_type_switch_guard(parser, value),
         None => false,
@@ -526,7 +537,7 @@ fn parse_comm_clause(parser: Parser) -> ast::Node {
     } else {
         Option::Some(parse_simple_statement_in_context(parser, SimpleContext::Communication))
     };
-    let colon = expect(parser, token::Kind::Colon);
+    let colon = expect_and_advance(parser, token::Kind::Colon);
     let body = parse_statement_list(parser, true);
     let end = if body.is_empty() {
         colon.end
@@ -546,20 +557,25 @@ fn parse_comm_clause(parser: Parser) -> ast::Node {
     )
 }
 
+fn parse_clause_block(parser: Parser, communication: bool) -> ast::Node {
+    let left = expect_and_advance(parser, token::Kind::Lbrace);
+    let clauses: Vec[ast::Node] = Vec::new();
+    while at(parser, token::Kind::Case) || at(parser, token::Kind::Default) {
+        clauses.push(
+            if communication {
+                parse_comm_clause(parser)
+            } else {
+                parse_case_clause(parser)
+            },
+        )
+    }
+    let right = expect_and_advance(parser, token::Kind::Rbrace);
+    block_node(left.start, optional_nodes(clauses), right.start)
+}
+
 fn parse_select_statement(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Select);
-    let left = expect(parser, token::Kind::Lbrace);
-    let clauses: Vec[ast::Node] = Vec::new();
-    while !at(parser, token::Kind::Rbrace) && !eof(parser) {
-        if at(parser, token::Kind::Case) || at(parser, token::Kind::Default) {
-            clauses.push(parse_comm_clause(parser))
-        } else {
-            report(parser, current(parser).start, "expected case or default");
-            let _ = advance(parser);
-        }
-    }
-    let right = expect(parser, token::Kind::Rbrace);
-    let body = block_node(left.start, optional_nodes(clauses), right.start);
+    let body = parse_clause_block(parser, true);
     ast::typed_node(
         ast::Kind::SelectStmt,
         keyword.start,
@@ -674,42 +690,36 @@ fn parse_for_statement(parser: Parser) -> ast::Node {
     }
 }
 
-fn parse_labeled_or_simple(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Ident) && token::equal(nth(parser, 1).kind, token::Kind::Colon) {
-        let label = parse_ident(parser);
-        let colon = expect(parser, token::Kind::Colon);
-        let statement = if at(parser, token::Kind::Semicolon) {
-            let semicolon = advance(parser);
-            ast::typed_node(
-                ast::Kind::EmptyStmt,
-                semicolon.start,
-                if semicolon.synthetic {
-                    semicolon.start
-                } else {
-                    semicolon.end
-                },
-                ast::Fields::EmptyStmt { semicolon: semicolon.start, implicit: semicolon.synthetic },
-            )
-        } else if at(parser, token::Kind::Rbrace) {
-            let offset = current(parser).start;
-            ast::typed_node(
-                ast::Kind::EmptyStmt,
-                offset,
-                offset,
-                ast::Fields::EmptyStmt { semicolon: offset, implicit: true },
-            )
-        } else {
-            parse_statement(parser)
-        };
+fn parse_labeled_statement(parser: Parser, label: ast::Node, colon: token::Token) -> ast::Node {
+    let statement = if at(parser, token::Kind::Semicolon) {
+        let semicolon = advance(parser);
         ast::typed_node(
-            ast::Kind::LabeledStmt,
-            label.span.start,
-            statement.span.end,
-            ast::Fields::LabeledStmt { label: label, colon: colon.start, stmt: statement },
+            ast::Kind::EmptyStmt,
+            semicolon.start,
+            if semicolon.synthetic {
+                semicolon.start
+            } else {
+                semicolon.end
+            },
+            ast::Fields::EmptyStmt { semicolon: semicolon.start, implicit: semicolon.synthetic },
+        )
+    } else if at(parser, token::Kind::Rbrace) {
+        let offset = current(parser).start;
+        ast::typed_node(
+            ast::Kind::EmptyStmt,
+            offset,
+            offset,
+            ast::Fields::EmptyStmt { semicolon: offset, implicit: true },
         )
     } else {
-        parse_simple_statement(parser)
-    }
+        parse_statement(parser)
+    };
+    ast::typed_node(
+        ast::Kind::LabeledStmt,
+        label.span.start,
+        statement.span.end,
+        ast::Fields::LabeledStmt { label: label, colon: colon.start, stmt: statement },
+    )
 }
 
 fn parse_statement(parser: Parser) -> ast::Node {
@@ -729,21 +739,20 @@ fn parse_statement(parser: Parser) -> ast::Node {
         Defer => parse_go_or_defer(parser, true),
         Return => parse_return_statement(parser),
         Break | Continue | Goto | Fallthrough => parse_branch_statement(parser),
-        If => parse_if_statement(parser),
+        If => return parse_if_statement(parser),
         Switch => parse_switch_statement(parser),
         Select => parse_select_statement(parser),
         For => parse_for_statement(parser),
         _ => if expression_first(kind) && !token::equal(kind, token::Kind::Tilde) {
-            parse_labeled_or_simple(parser)
+            parse_simple_statement_in_context(parser, SimpleContext::Label)
         } else {
             let found = current(parser);
             report(parser, found.start, "expected statement, found " + found_token(found));
             recover_statement(parser);
-            bad_stmt(found.start, current(parser).start)
+            return bad_stmt(found.start, current(parser).start)
         },
     };
-    if !ast::kind_equal(statement.kind, ast::Kind::LabeledStmt)
-        && !ast::kind_equal(statement.kind, ast::Kind::BadStmt) {
+    if !ast::kind_equal(statement.kind, ast::Kind::LabeledStmt) {
         consume_semicolon(parser)
     }
     statement
