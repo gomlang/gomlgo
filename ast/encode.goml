@@ -8,11 +8,17 @@ const JSON_CHUNK_SIZE: isize = 65536;
 
 struct JsonWriter {
     buffer: text::StringBuilder,
+    emitted: Ref[isize],
     emit: Option[(bytes::Bytes) -> ()],
+}
+
+fn json_offset(writer: JsonWriter) -> isize {
+    writer.emitted.get() + writer.buffer.len()
 }
 
 fn flush_json(writer: JsonWriter) -> () {
     if let Some(emit) = writer.emit {
+        writer.emitted.set(json_offset(writer));
         emit(bytes::Bytes::from_vec(writer.buffer.values));
         writer.buffer.clear()
     }
@@ -77,6 +83,23 @@ fn write_value(writer: JsonWriter, value: Value) -> () {
     }
 }
 
+struct JsonFields {
+    writer: JsonWriter,
+    start: isize,
+}
+
+impl FieldWriter for JsonFields {
+    fn add(self: JsonFields, name: string, value: Value) -> () {
+        let buffer = self.writer.buffer;
+        if self.start != json_offset(self.writer) {
+            buffer.values.push(b',')
+        }
+        quoted(self.writer, name);
+        buffer.values.push(b':');
+        write_value(self.writer, value)
+    }
+}
+
 fn write_node(writer: JsonWriter, value: Node) -> () {
     let buffer = writer.buffer;
     if buffer.len() >= JSON_CHUNK_SIZE {
@@ -89,36 +112,7 @@ fn write_node(writer: JsonWriter, value: Node) -> () {
     buffer.write_string(",\"end\":");
     token::append_offset(buffer, value.span.end);
     buffer.write_string(",\"fields\":{");
-    match value.fields {
-        Ident(name) => {
-            buffer.write_string("\"name_pos\":");
-            token::append_offset(buffer, value.span.start);
-            buffer.write_string(",\"name\":");
-            quoted(writer, name)
-        },
-        Literal { token: kind, value: literal } => {
-            buffer.write_string("\"value_pos\":");
-            token::append_offset(buffer, value.span.start);
-            buffer.write_string(",\"value_end\":");
-            token::append_offset(buffer, value.span.end);
-            buffer.write_string(",\"token\":");
-            quoted(writer, kind);
-            buffer.write_string(",\"value\":");
-            quoted(writer, literal)
-        },
-        _ => {
-            let entries = field_entries(value);
-            for index in 0..entries.len() {
-                if index > 0 {
-                    buffer.values.push(b',')
-                }
-                let entry = entries[index];
-                quoted(writer, entry.0);
-                buffer.values.push(b':');
-                write_value(writer, entry.1)
-            }
-        },
-    }
+    visit_fields(value, JsonFields { writer, start: json_offset(writer) });
     buffer.write_string("}}");
     if buffer.len() >= JSON_CHUNK_SIZE {
         flush_json(writer)
@@ -127,13 +121,13 @@ fn write_node(writer: JsonWriter, value: Node) -> () {
 
 pub fn encode(value: Node) -> string {
     let buffer = text::StringBuilder::new();
-    write_node(JsonWriter { buffer, emit: Option::None }, value);
+    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::None }, value);
     buffer.finish()
 }
 
 pub fn encode_to(value: Node, emit: (bytes::Bytes) -> ()) -> () {
     let buffer = text::StringBuilder::with_capacity(JSON_CHUNK_SIZE);
-    write_node(JsonWriter { buffer, emit: Option::Some(emit) }, value);
+    write_node(JsonWriter { buffer, emitted: Ref::new(0), emit: Option::Some(emit) }, value);
     if !buffer.is_empty() {
         emit(bytes::Bytes::from_vec(buffer.values))
     }

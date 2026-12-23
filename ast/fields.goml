@@ -272,52 +272,84 @@ pub enum Fields {
     },
 }
 
+fn optional_nodes(values: Option[Vec[Node]]) -> Value {
+    match values {
+        Some(children) => Value::Nodes(children),
+        None => Value::Null,
+    }
+}
+
+trait FieldWriter {
+    fn add(self: Self, name: string, value: Value) -> ();
+}
+
+struct FieldCollector {
+    entries: Vec[(string, Value)],
+}
+
+impl FieldWriter for FieldCollector {
+    fn add(self: FieldCollector, name: string, value: Value) -> () {
+        self.entries.push((name, value))
+    }
+}
+
 pub fn field_entries(value: Node) -> Vec[(string, Value)] {
+    if let Named(fields) = value.fields {
+        return fields
+    }
+    let entries = Vec::with_capacity(4);
+    visit_fields(value, FieldCollector { entries });
+    entries
+}
+
+fn visit_fields[W: FieldWriter](value: Node, writer: W) -> () {
     match value.fields {
-        Named(fields) => fields,
-        Ident(name) => Vec::from_array(
-            [("name_pos", Value::Int(value.span.start)), ("name", Value::String(name))],
-        ),
-        Literal { token, value: literal } => Vec::from_array(
-            [
-                ("value_pos", Value::Int(value.span.start)),
-                ("value_end", Value::Int(value.span.end)),
-                ("token", Value::String(token)),
-                ("value", Value::String(literal)),
-            ],
-        ),
-        Fields::Comment { slash: field_slash, text: field_text } => Vec::from_array(
-            [("slash", Value::Int(field_slash)), ("text", Value::String(field_text))],
-        ),
-        Fields::CommentGroup { list: field_list } => Vec::from_array(
-            [("list", Value::Nodes(field_list))],
-        ),
-        Fields::ParenExpr { lparen: field_lparen, x: field_x, rparen: field_rparen } => Vec::from_array(
-            [
-                ("lparen", Value::Int(field_lparen)),
-                ("x", Value::Node(field_x)),
-                ("rparen", Value::Int(field_rparen)),
-            ],
-        ),
-        Fields::FuncLit { type_node: field_type, body: field_body } => Vec::from_array(
-            [("type", Value::Node(field_type)), ("body", Value::Node(field_body))],
-        ),
+        Named(fields) => {
+            for entry in fields {
+                writer.add(entry.0, entry.1)
+            }
+        },
+        Ident(name) => {
+            writer.add("name_pos", Value::Int(value.span.start));
+            writer.add("name", Value::String(name))
+        },
+        Literal { token, value: literal } => {
+            writer.add("value_pos", Value::Int(value.span.start));
+            writer.add("value_end", Value::Int(value.span.end));
+            writer.add("token", Value::String(token));
+            writer.add("value", Value::String(literal))
+        },
+        Fields::Comment { slash: field_slash, text: field_text } => {
+            writer.add("slash", Value::Int(field_slash));
+            writer.add("text", Value::String(field_text))
+        },
+        Fields::CommentGroup { list: field_list } => {
+            writer.add("list", Value::Nodes(field_list))
+        },
+        Fields::ParenExpr { lparen: field_lparen, x: field_x, rparen: field_rparen } => {
+            writer.add("lparen", Value::Int(field_lparen));
+            writer.add("x", Value::Node(field_x));
+            writer.add("rparen", Value::Int(field_rparen))
+        },
+        Fields::FuncLit { type_node: field_type, body: field_body } => {
+            writer.add("type", Value::Node(field_type));
+            writer.add("body", Value::Node(field_body))
+        },
         Fields::TypeAssertExpr {
             x: field_x,
             lparen: field_lparen,
             type_node: field_type,
             rparen: field_rparen,
-        } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("lparen", Value::Int(field_lparen)),
-                ("type", optional_node(field_type)),
-                ("rparen", Value::Int(field_rparen)),
-            ],
-        ),
-        Fields::SelectorExpr { x: field_x, sel: field_sel } => Vec::from_array(
-            [("x", Value::Node(field_x)), ("sel", Value::Node(field_sel))],
-        ),
+        } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("lparen", Value::Int(field_lparen));
+            writer.add("type", optional_node(field_type));
+            writer.add("rparen", Value::Int(field_rparen))
+        },
+        Fields::SelectorExpr { x: field_x, sel: field_sel } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("sel", Value::Node(field_sel))
+        },
         Fields::SliceExpr {
             x: field_x,
             lbrack: field_lbrack,
@@ -326,185 +358,136 @@ pub fn field_entries(value: Node) -> Vec[(string, Value)] {
             max: field_max,
             slice3: field_slice3,
             rbrack: field_rbrack,
-        } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("lbrack", Value::Int(field_lbrack)),
-                ("low", optional_node(field_low)),
-                ("high", optional_node(field_high)),
-                ("max", optional_node(field_max)),
-                ("slice3", Value::Bool(field_slice3)),
-                ("rbrack", Value::Int(field_rbrack)),
-            ],
-        ),
+        } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("lbrack", Value::Int(field_lbrack));
+            writer.add("low", optional_node(field_low));
+            writer.add("high", optional_node(field_high));
+            writer.add("max", optional_node(field_max));
+            writer.add("slice3", Value::Bool(field_slice3));
+            writer.add("rbrack", Value::Int(field_rbrack))
+        },
         Fields::IndexExpr {
             x: field_x,
             lbrack: field_lbrack,
             index: field_index,
             rbrack: field_rbrack,
-        } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("lbrack", Value::Int(field_lbrack)),
-                ("index", Value::Node(field_index)),
-                ("rbrack", Value::Int(field_rbrack)),
-            ],
-        ),
+        } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("lbrack", Value::Int(field_lbrack));
+            writer.add("index", Value::Node(field_index));
+            writer.add("rbrack", Value::Int(field_rbrack))
+        },
         Fields::IndexListExpr {
             x: field_x,
             lbrack: field_lbrack,
             indices: field_indices,
             rbrack: field_rbrack,
-        } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("lbrack", Value::Int(field_lbrack)),
-                ("indices", Value::Nodes(field_indices)),
-                ("rbrack", Value::Int(field_rbrack)),
-            ],
-        ),
+        } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("lbrack", Value::Int(field_lbrack));
+            writer.add("indices", Value::Nodes(field_indices));
+            writer.add("rbrack", Value::Int(field_rbrack))
+        },
         Fields::CallExpr {
             fun: field_fun,
             lparen: field_lparen,
             args: field_args,
             ellipsis: field_ellipsis,
             rparen: field_rparen,
-        } => Vec::from_array(
-            [
-                ("fun", Value::Node(field_fun)),
-                ("lparen", Value::Int(field_lparen)),
-                (
-                    "args",
-                    match field_args {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("ellipsis", Value::Int(field_ellipsis)),
-                ("rparen", Value::Int(field_rparen)),
-            ],
-        ),
-        Fields::KeyValueExpr { key: field_key, colon: field_colon, value: field_value } => Vec::from_array(
-            [
-                ("key", Value::Node(field_key)),
-                ("colon", Value::Int(field_colon)),
-                ("value", Value::Node(field_value)),
-            ],
-        ),
+        } => {
+            writer.add("fun", Value::Node(field_fun));
+            writer.add("lparen", Value::Int(field_lparen));
+            writer.add("args", optional_nodes(field_args));
+            writer.add("ellipsis", Value::Int(field_ellipsis));
+            writer.add("rparen", Value::Int(field_rparen))
+        },
+        Fields::KeyValueExpr { key: field_key, colon: field_colon, value: field_value } => {
+            writer.add("key", Value::Node(field_key));
+            writer.add("colon", Value::Int(field_colon));
+            writer.add("value", Value::Node(field_value))
+        },
         Fields::CompositeLit {
             type_node: field_type,
             lbrace: field_lbrace,
             elts: field_elts,
             rbrace: field_rbrace,
             incomplete: field_incomplete,
-        } => Vec::from_array(
-            [
-                ("type", optional_node(field_type)),
-                ("lbrace", Value::Int(field_lbrace)),
-                (
-                    "elts",
-                    match field_elts {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("rbrace", Value::Int(field_rbrace)),
-                ("incomplete", Value::Bool(field_incomplete)),
-            ],
-        ),
-        Fields::StarExpr { star: field_star, x: field_x } => Vec::from_array(
-            [("star", Value::Int(field_star)), ("x", Value::Node(field_x))],
-        ),
-        Fields::UnaryExpr { op_pos: field_op_pos, op: field_op, x: field_x } => Vec::from_array(
-            [
-                ("op_pos", Value::Int(field_op_pos)),
-                ("op", Value::String(field_op)),
-                ("x", Value::Node(field_x)),
-            ],
-        ),
-        Fields::BinaryExpr { x: field_x, op_pos: field_op_pos, op: field_op, y: field_y } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("op_pos", Value::Int(field_op_pos)),
-                ("op", Value::String(field_op)),
-                ("y", Value::Node(field_y)),
-            ],
-        ),
-        Fields::ImportSpec { name: field_name, path: field_path_node, end_pos: field_end_pos } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("name", optional_node(field_name)),
-                ("path", Value::Node(field_path_node)),
-                ("comment", Value::Null),
-                ("end_pos", Value::Int(field_end_pos)),
-            ],
-        ),
-        Fields::ValueSpec { names: field_names, type_node: field_type, values: field_values } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("names", Value::Nodes(field_names)),
-                ("type", optional_node(field_type)),
-                (
-                    "values",
-                    match field_values {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("comment", Value::Null),
-            ],
-        ),
+        } => {
+            writer.add("type", optional_node(field_type));
+            writer.add("lbrace", Value::Int(field_lbrace));
+            writer.add("elts", optional_nodes(field_elts));
+            writer.add("rbrace", Value::Int(field_rbrace));
+            writer.add("incomplete", Value::Bool(field_incomplete))
+        },
+        Fields::StarExpr { star: field_star, x: field_x } => {
+            writer.add("star", Value::Int(field_star));
+            writer.add("x", Value::Node(field_x))
+        },
+        Fields::UnaryExpr { op_pos: field_op_pos, op: field_op, x: field_x } => {
+            writer.add("op_pos", Value::Int(field_op_pos));
+            writer.add("op", Value::String(field_op));
+            writer.add("x", Value::Node(field_x))
+        },
+        Fields::BinaryExpr { x: field_x, op_pos: field_op_pos, op: field_op, y: field_y } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("op_pos", Value::Int(field_op_pos));
+            writer.add("op", Value::String(field_op));
+            writer.add("y", Value::Node(field_y))
+        },
+        Fields::ImportSpec { name: field_name, path: field_path_node, end_pos: field_end_pos } => {
+            writer.add("doc", Value::Null);
+            writer.add("name", optional_node(field_name));
+            writer.add("path", Value::Node(field_path_node));
+            writer.add("comment", Value::Null);
+            writer.add("end_pos", Value::Int(field_end_pos))
+        },
+        Fields::ValueSpec { names: field_names, type_node: field_type, values: field_values } => {
+            writer.add("doc", Value::Null);
+            writer.add("names", Value::Nodes(field_names));
+            writer.add("type", optional_node(field_type));
+            writer.add("values", optional_nodes(field_values));
+            writer.add("comment", Value::Null)
+        },
         Fields::TypeSpec {
             name: field_name,
             type_params: field_type_params,
             assign: field_assign,
             type_node: field_type,
-        } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("name", Value::Node(field_name)),
-                ("type_params", optional_node(field_type_params)),
-                ("assign", Value::Int(field_assign)),
-                ("type", Value::Node(field_type)),
-                ("comment", Value::Null),
-            ],
-        ),
+        } => {
+            writer.add("doc", Value::Null);
+            writer.add("name", Value::Node(field_name));
+            writer.add("type_params", optional_node(field_type_params));
+            writer.add("assign", Value::Int(field_assign));
+            writer.add("type", Value::Node(field_type));
+            writer.add("comment", Value::Null)
+        },
         Fields::GenDecl {
             token_pos: field_token_pos,
             token: field_token,
             lparen: field_lparen,
             specs: field_specs,
             rparen: field_rparen,
-        } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("token_pos", Value::Int(field_token_pos)),
-                ("token", Value::String(field_token)),
-                ("lparen", Value::Int(field_lparen)),
-                (
-                    "specs",
-                    match field_specs {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("rparen", Value::Int(field_rparen)),
-            ],
-        ),
+        } => {
+            writer.add("doc", Value::Null);
+            writer.add("token_pos", Value::Int(field_token_pos));
+            writer.add("token", Value::String(field_token));
+            writer.add("lparen", Value::Int(field_lparen));
+            writer.add("specs", optional_nodes(field_specs));
+            writer.add("rparen", Value::Int(field_rparen))
+        },
         Fields::FuncDecl {
             recv: field_recv,
             name: field_name,
             type_node: field_type,
             body: field_body,
-        } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("recv", optional_node(field_recv)),
-                ("name", Value::Node(field_name)),
-                ("type", Value::Node(field_type)),
-                ("body", optional_node(field_body)),
-            ],
-        ),
+        } => {
+            writer.add("doc", Value::Null);
+            writer.add("recv", optional_node(field_recv));
+            writer.add("name", Value::Node(field_name));
+            writer.add("type", Value::Node(field_type));
+            writer.add("body", optional_node(field_body))
+        },
         Fields::File {
             package_pos: field_package,
             name: field_name,
@@ -514,102 +497,59 @@ pub fn field_entries(value: Node) -> Vec[(string, Value)] {
             imports: field_imports,
             comments: field_comments,
             go_version: field_go_version,
-        } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                ("package", Value::Int(field_package)),
-                ("name", Value::Node(field_name)),
-                (
-                    "decls",
-                    match field_decls {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("file_start", Value::Int(field_file_start)),
-                ("file_end", Value::Int(field_file_end)),
-                (
-                    "imports",
-                    match field_imports {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                (
-                    "comments",
-                    match field_comments {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("go_version", Value::String(field_go_version)),
-            ],
-        ),
-        Fields::BadExpr { from: field_from, to: field_to } => Vec::from_array(
-            [("from", Value::Int(field_from)), ("to", Value::Int(field_to))],
-        ),
-        Fields::BadStmt { from: field_from, to: field_to } => Vec::from_array(
-            [("from", Value::Int(field_from)), ("to", Value::Int(field_to))],
-        ),
-        Fields::BadDecl { from: field_from, to: field_to } => Vec::from_array(
-            [("from", Value::Int(field_from)), ("to", Value::Int(field_to))],
-        ),
-        Fields::Field { names: field_names, type_node: field_type, tag: field_tag } => Vec::from_array(
-            [
-                ("doc", Value::Null),
-                (
-                    "names",
-                    match field_names {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("type", optional_node(field_type)),
-                ("tag", optional_node(field_tag)),
-                ("comment", Value::Null),
-            ],
-        ),
-        Fields::FieldList { opening: field_opening, list: field_list, closing: field_closing } => Vec::from_array(
-            [
-                ("opening", Value::Int(field_opening)),
-                (
-                    "list",
-                    match field_list {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("closing", Value::Int(field_closing)),
-            ],
-        ),
-        Fields::ExprStmt { x: field_x } => Vec::from_array([("x", Value::Node(field_x))]),
-        Fields::BlockStmt { lbrace: field_lbrace, list: field_list, rbrace: field_rbrace } => Vec::from_array(
-            [
-                ("lbrace", Value::Int(field_lbrace)),
-                (
-                    "list",
-                    match field_list {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("rbrace", Value::Int(field_rbrace)),
-            ],
-        ),
-        Fields::SendStmt { channel: field_chan, arrow: field_arrow, value: field_value } => Vec::from_array(
-            [
-                ("chan", Value::Node(field_chan)),
-                ("arrow", Value::Int(field_arrow)),
-                ("value", Value::Node(field_value)),
-            ],
-        ),
-        Fields::IncDecStmt { x: field_x, token_pos: field_token_pos, token: field_token } => Vec::from_array(
-            [
-                ("x", Value::Node(field_x)),
-                ("token_pos", Value::Int(field_token_pos)),
-                ("token", Value::String(field_token)),
-            ],
-        ),
+        } => {
+            writer.add("doc", Value::Null);
+            writer.add("package", Value::Int(field_package));
+            writer.add("name", Value::Node(field_name));
+            writer.add("decls", optional_nodes(field_decls));
+            writer.add("file_start", Value::Int(field_file_start));
+            writer.add("file_end", Value::Int(field_file_end));
+            writer.add("imports", optional_nodes(field_imports));
+            writer.add("comments", optional_nodes(field_comments));
+            writer.add("go_version", Value::String(field_go_version))
+        },
+        Fields::BadExpr { from: field_from, to: field_to } => {
+            writer.add("from", Value::Int(field_from));
+            writer.add("to", Value::Int(field_to))
+        },
+        Fields::BadStmt { from: field_from, to: field_to } => {
+            writer.add("from", Value::Int(field_from));
+            writer.add("to", Value::Int(field_to))
+        },
+        Fields::BadDecl { from: field_from, to: field_to } => {
+            writer.add("from", Value::Int(field_from));
+            writer.add("to", Value::Int(field_to))
+        },
+        Fields::Field { names: field_names, type_node: field_type, tag: field_tag } => {
+            writer.add("doc", Value::Null);
+            writer.add("names", optional_nodes(field_names));
+            writer.add("type", optional_node(field_type));
+            writer.add("tag", optional_node(field_tag));
+            writer.add("comment", Value::Null)
+        },
+        Fields::FieldList { opening: field_opening, list: field_list, closing: field_closing } => {
+            writer.add("opening", Value::Int(field_opening));
+            writer.add("list", optional_nodes(field_list));
+            writer.add("closing", Value::Int(field_closing))
+        },
+        Fields::ExprStmt { x: field_x } => {
+            writer.add("x", Value::Node(field_x))
+        },
+        Fields::BlockStmt { lbrace: field_lbrace, list: field_list, rbrace: field_rbrace } => {
+            writer.add("lbrace", Value::Int(field_lbrace));
+            writer.add("list", optional_nodes(field_list));
+            writer.add("rbrace", Value::Int(field_rbrace))
+        },
+        Fields::SendStmt { channel: field_chan, arrow: field_arrow, value: field_value } => {
+            writer.add("chan", Value::Node(field_chan));
+            writer.add("arrow", Value::Int(field_arrow));
+            writer.add("value", Value::Node(field_value))
+        },
+        Fields::IncDecStmt { x: field_x, token_pos: field_token_pos, token: field_token } => {
+            writer.add("x", Value::Node(field_x));
+            writer.add("token_pos", Value::Int(field_token_pos));
+            writer.add("token", Value::String(field_token))
+        },
         Fields::RangeStmt {
             for_pos: field_for,
             key: field_key,
@@ -619,205 +559,154 @@ pub fn field_entries(value: Node) -> Vec[(string, Value)] {
             range_pos: field_range,
             x: field_x,
             body: field_body,
-        } => Vec::from_array(
-            [
-                ("for", Value::Int(field_for)),
-                ("key", optional_node(field_key)),
-                ("value", optional_node(field_value)),
-                ("token_pos", Value::Int(field_token_pos)),
-                ("token", Value::String(field_token)),
-                ("range", Value::Int(field_range)),
-                ("x", optional_node(field_x)),
-                ("body", optional_node(field_body)),
-            ],
-        ),
+        } => {
+            writer.add("for", Value::Int(field_for));
+            writer.add("key", optional_node(field_key));
+            writer.add("value", optional_node(field_value));
+            writer.add("token_pos", Value::Int(field_token_pos));
+            writer.add("token", Value::String(field_token));
+            writer.add("range", Value::Int(field_range));
+            writer.add("x", optional_node(field_x));
+            writer.add("body", optional_node(field_body))
+        },
         Fields::AssignStmt {
             lhs: field_lhs,
             token_pos: field_token_pos,
             token: field_token,
             rhs: field_rhs,
-        } => Vec::from_array(
-            [
-                ("lhs", Value::Nodes(field_lhs)),
-                ("token_pos", Value::Int(field_token_pos)),
-                ("token", Value::String(field_token)),
-                ("rhs", Value::Nodes(field_rhs)),
-            ],
-        ),
-        Fields::EmptyStmt { semicolon: field_semicolon, implicit: field_implicit } => Vec::from_array(
-            [("semicolon", Value::Int(field_semicolon)), ("implicit", Value::Bool(field_implicit))],
-        ),
-        Fields::ReturnStmt { return_pos: field_return, results: field_results } => Vec::from_array(
-            [
-                ("return", Value::Int(field_return)),
-                (
-                    "results",
-                    match field_results {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-            ],
-        ),
-        Fields::BranchStmt { token_pos: field_token_pos, token: field_token, label: field_label } => Vec::from_array(
-            [
-                ("token_pos", Value::Int(field_token_pos)),
-                ("token", Value::String(field_token)),
-                ("label", optional_node(field_label)),
-            ],
-        ),
+        } => {
+            writer.add("lhs", Value::Nodes(field_lhs));
+            writer.add("token_pos", Value::Int(field_token_pos));
+            writer.add("token", Value::String(field_token));
+            writer.add("rhs", Value::Nodes(field_rhs))
+        },
+        Fields::EmptyStmt { semicolon: field_semicolon, implicit: field_implicit } => {
+            writer.add("semicolon", Value::Int(field_semicolon));
+            writer.add("implicit", Value::Bool(field_implicit))
+        },
+        Fields::ReturnStmt { return_pos: field_return, results: field_results } => {
+            writer.add("return", Value::Int(field_return));
+            writer.add("results", optional_nodes(field_results))
+        },
+        Fields::BranchStmt { token_pos: field_token_pos, token: field_token, label: field_label } => {
+            writer.add("token_pos", Value::Int(field_token_pos));
+            writer.add("token", Value::String(field_token));
+            writer.add("label", optional_node(field_label))
+        },
         Fields::IfStmt {
             if_pos: field_if,
             init: field_init,
             cond: field_cond,
             body: field_body,
             else_node: field_else,
-        } => Vec::from_array(
-            [
-                ("if", Value::Int(field_if)),
-                ("init", optional_node(field_init)),
-                ("cond", Value::Node(field_cond)),
-                ("body", Value::Node(field_body)),
-                ("else", optional_node(field_else)),
-            ],
-        ),
+        } => {
+            writer.add("if", Value::Int(field_if));
+            writer.add("init", optional_node(field_init));
+            writer.add("cond", Value::Node(field_cond));
+            writer.add("body", Value::Node(field_body));
+            writer.add("else", optional_node(field_else))
+        },
         Fields::CaseClause {
             case_pos: field_case,
             list: field_list,
             colon: field_colon,
             body: field_body,
-        } => Vec::from_array(
-            [
-                ("case", Value::Int(field_case)),
-                (
-                    "list",
-                    match field_list {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-                ("colon", Value::Int(field_colon)),
-                (
-                    "body",
-                    match field_body {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-            ],
-        ),
+        } => {
+            writer.add("case", Value::Int(field_case));
+            writer.add("list", optional_nodes(field_list));
+            writer.add("colon", Value::Int(field_colon));
+            writer.add("body", optional_nodes(field_body))
+        },
         Fields::CommClause {
             case_pos: field_case,
             comm: field_comm,
             colon: field_colon,
             body: field_body,
-        } => Vec::from_array(
-            [
-                ("case", Value::Int(field_case)),
-                ("comm", optional_node(field_comm)),
-                ("colon", Value::Int(field_colon)),
-                (
-                    "body",
-                    match field_body {
-                        Some(children) => Value::Nodes(children),
-                        None => Value::Null,
-                    },
-                ),
-            ],
-        ),
-        Fields::SelectStmt { select_pos: field_select, body: field_body } => Vec::from_array(
-            [("select", Value::Int(field_select)), ("body", Value::Node(field_body))],
-        ),
+        } => {
+            writer.add("case", Value::Int(field_case));
+            writer.add("comm", optional_node(field_comm));
+            writer.add("colon", Value::Int(field_colon));
+            writer.add("body", optional_nodes(field_body))
+        },
+        Fields::SelectStmt { select_pos: field_select, body: field_body } => {
+            writer.add("select", Value::Int(field_select));
+            writer.add("body", Value::Node(field_body))
+        },
         Fields::ForStmt {
             for_pos: field_for,
             init: field_init,
             cond: field_cond,
             post: field_post,
             body: field_body,
-        } => Vec::from_array(
-            [
-                ("for", Value::Int(field_for)),
-                ("init", optional_node(field_init)),
-                ("cond", optional_node(field_cond)),
-                ("post", optional_node(field_post)),
-                ("body", Value::Node(field_body)),
-            ],
-        ),
-        Fields::LabeledStmt { label: field_label, colon: field_colon, stmt: field_stmt } => Vec::from_array(
-            [
-                ("label", Value::Node(field_label)),
-                ("colon", Value::Int(field_colon)),
-                ("stmt", Value::Node(field_stmt)),
-            ],
-        ),
-        Fields::DeclStmt { decl: field_decl } => Vec::from_array(
-            [("decl", Value::Node(field_decl))],
-        ),
-        Fields::Ellipsis { ellipsis: field_ellipsis, elt: field_elt } => Vec::from_array(
-            [("ellipsis", Value::Int(field_ellipsis)), ("elt", optional_node(field_elt))],
-        ),
-        Fields::ArrayType { lbrack: field_lbrack, len: field_len, elt: field_elt } => Vec::from_array(
-            [
-                ("lbrack", Value::Int(field_lbrack)),
-                ("len", optional_node(field_len)),
-                ("elt", Value::Node(field_elt)),
-            ],
-        ),
+        } => {
+            writer.add("for", Value::Int(field_for));
+            writer.add("init", optional_node(field_init));
+            writer.add("cond", optional_node(field_cond));
+            writer.add("post", optional_node(field_post));
+            writer.add("body", Value::Node(field_body))
+        },
+        Fields::LabeledStmt { label: field_label, colon: field_colon, stmt: field_stmt } => {
+            writer.add("label", Value::Node(field_label));
+            writer.add("colon", Value::Int(field_colon));
+            writer.add("stmt", Value::Node(field_stmt))
+        },
+        Fields::DeclStmt { decl: field_decl } => {
+            writer.add("decl", Value::Node(field_decl))
+        },
+        Fields::Ellipsis { ellipsis: field_ellipsis, elt: field_elt } => {
+            writer.add("ellipsis", Value::Int(field_ellipsis));
+            writer.add("elt", optional_node(field_elt))
+        },
+        Fields::ArrayType { lbrack: field_lbrack, len: field_len, elt: field_elt } => {
+            writer.add("lbrack", Value::Int(field_lbrack));
+            writer.add("len", optional_node(field_len));
+            writer.add("elt", Value::Node(field_elt))
+        },
         Fields::FuncType {
             func_pos: field_func,
             type_params: field_type_params,
             params: field_params,
             results: field_results,
-        } => Vec::from_array(
-            [
-                ("func", Value::Int(field_func)),
-                ("type_params", optional_node(field_type_params)),
-                ("params", Value::Node(field_params)),
-                ("results", optional_node(field_results)),
-            ],
-        ),
+        } => {
+            writer.add("func", Value::Int(field_func));
+            writer.add("type_params", optional_node(field_type_params));
+            writer.add("params", Value::Node(field_params));
+            writer.add("results", optional_node(field_results))
+        },
         Fields::StructType {
             struct_pos: field_struct,
             fields: field_fields,
             incomplete: field_incomplete,
-        } => Vec::from_array(
-            [
-                ("struct", Value::Int(field_struct)),
-                ("fields", Value::Node(field_fields)),
-                ("incomplete", Value::Bool(field_incomplete)),
-            ],
-        ),
+        } => {
+            writer.add("struct", Value::Int(field_struct));
+            writer.add("fields", Value::Node(field_fields));
+            writer.add("incomplete", Value::Bool(field_incomplete))
+        },
         Fields::InterfaceType {
             interface_pos: field_interface,
             methods: field_methods,
             incomplete: field_incomplete,
-        } => Vec::from_array(
-            [
-                ("interface", Value::Int(field_interface)),
-                ("methods", Value::Node(field_methods)),
-                ("incomplete", Value::Bool(field_incomplete)),
-            ],
-        ),
-        Fields::MapType { map_pos: field_map, key: field_key, value: field_value } => Vec::from_array(
-            [
-                ("map", Value::Int(field_map)),
-                ("key", Value::Node(field_key)),
-                ("value", Value::Node(field_value)),
-            ],
-        ),
+        } => {
+            writer.add("interface", Value::Int(field_interface));
+            writer.add("methods", Value::Node(field_methods));
+            writer.add("incomplete", Value::Bool(field_incomplete))
+        },
+        Fields::MapType { map_pos: field_map, key: field_key, value: field_value } => {
+            writer.add("map", Value::Int(field_map));
+            writer.add("key", Value::Node(field_key));
+            writer.add("value", Value::Node(field_value))
+        },
         Fields::ChanType {
             begin: field_begin,
             arrow: field_arrow,
             dir: field_dir,
             value: field_value,
-        } => Vec::from_array(
-            [
-                ("begin", Value::Int(field_begin)),
-                ("arrow", Value::Int(field_arrow)),
-                ("dir", Value::Int(field_dir)),
-                ("value", Value::Node(field_value)),
-            ],
-        ),
+        } => {
+            writer.add("begin", Value::Int(field_begin));
+            writer.add("arrow", Value::Int(field_arrow));
+            writer.add("dir", Value::Int(field_dir));
+            writer.add("value", Value::Node(field_value))
+        },
     }
 }
 
