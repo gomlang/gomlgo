@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn matches_go126_for_range_assignments() -> () {
+    assert_matches_go("range_assign")
+}
