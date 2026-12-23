@@ -316,7 +316,7 @@ fn substitute_inner(
                                     id: _,
                                     kind: TypeKind::Named {
                                         object: receiver_object,
-                                        underlying: _,
+                                        underlying: receiver_underlying,
                                         type_params: receiver_parameters,
                                         type_args: receiver_arguments,
                                         methods: _,
@@ -342,7 +342,10 @@ fn substitute_inner(
                                             world,
                                             TypeKind::Named {
                                                 object: receiver_object,
-                                                underlying: world.invalid,
+                                                underlying: substituted_entry(
+                                                    entries,
+                                                    receiver_underlying,
+                                                ).unwrap_or(world.invalid),
                                                 type_params: receiver_parameters,
                                                 type_args: arguments,
                                                 methods: Vec::new(),
