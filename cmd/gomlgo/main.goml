@@ -59,10 +59,6 @@ fn read_bytes(file: string) -> Result[bytes::Bytes, string] {
     fs::read_bytes_structured(file).map_err(|error| error.to_string())
 }
 
-fn read_file(file: string) -> Result[string, string] {
-    fs::read_file_structured(file).map_err(|error| error.to_string())
-}
-
 fn read_source(file: string) -> bytes::Bytes {
     match read_bytes(file) {
         Ok(source) => source,
@@ -221,62 +217,29 @@ fn artifact_source() -> Result[string, string] {
     }
 }
 
-fn bridge_sources() -> Result[Vec[native::GeneratedFile], string] {
-    match env::var_structured(BRIDGE_SOURCE_ENV) {
-        Ok(value) => {
-            let directory = path::parent(value).ok_or("native bridge source has no parent")?;
-            Result::Ok(
-                Vec::from_array(
-                    [
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/bridge.go",
-                            content: read_file(value)?,
-                        },
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/advanced.go",
-                            content: read_file(path::join(directory, "advanced.go"))?,
-                        },
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/catalog.go",
-                            content: read_file(path::join(directory, "catalog.go"))?,
-                        },
-                    ],
-                ),
-            )
-        },
-        Err(_) => {
-            let generated = artifact_source()?;
-            let package_root = artifact_module_root(generated)?;
-            Result::Ok(
-                Vec::from_array(
-                    [
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/bridge.go",
-                            content: read_file(path::join(package_root, "nativebridge/bridge.go"))?,
-                        },
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/advanced.go",
-                            content: read_file(path::join(package_root, "nativebridge/advanced.go"))?,
-                        },
-                        native::GeneratedFile {
-                            relative_path: "nativebridge/catalog.go",
-                            content: read_file(path::join(package_root, "nativebridge/catalog.go"))?,
-                        },
-                    ],
-                ),
-            )
-        },
-    }
-}
-
-fn cache_root() -> Result[string, string] {
-    match env::var_structured(CACHE_ROOT_ENV) {
-        Ok(value) => Result::Ok(value),
-        Err(_) => {
-            let module_root = artifact_module_root(artifact_source()?)?;
-            Result::Ok(path::join(path::join(module_root, "_artifact"), "native-cache"))
-        },
-    }
+fn bridge_sources(module_root: string) -> Result[Vec[native::GeneratedFile], string] {
+    let bridge = env::var_structured(BRIDGE_SOURCE_ENV).unwrap_or(
+        path::join(module_root, "nativebridge/bridge.go"),
+    );
+    let directory = path::parent(bridge).ok_or("native bridge source has no parent")?;
+    Result::Ok(
+        Vec::from_array(
+            [
+                native::GeneratedFile {
+                    relative_path: "nativebridge/bridge.go",
+                    content: native::read_image_source(bridge)?,
+                },
+                native::GeneratedFile {
+                    relative_path: "nativebridge/advanced.go",
+                    content: native::read_image_source(path::join(directory, "advanced.go"))?,
+                },
+                native::GeneratedFile {
+                    relative_path: "nativebridge/catalog.go",
+                    content: native::read_image_source(path::join(directory, "catalog.go"))?,
+                },
+            ],
+        ),
+    )
 }
 
 fn native_image(
@@ -288,17 +251,24 @@ fn native_image(
     let module_root = artifact_module_root(generated)?;
     let image_sources = Vec::from_array(
         [
-            native::GeneratedFile { relative_path: "main.go", content: read_file(generated)? },
+            native::GeneratedFile {
+                relative_path: "main.go",
+                content: native::read_image_source(generated)?,
+            },
             native::GeneratedFile {
                 relative_path: "rawstring/rawstring.go",
-                content: read_file(path::join(module_root, "rawstring/rawstring.go"))?,
+                content: native::read_image_source(
+                    path::join(module_root, "rawstring/rawstring.go"),
+                )?,
             },
         ],
     );
     let plan = native::build_plan(
         native::BuildRequest {
             go_binary: toolchain.binary,
-            cache_root: cache_root()?,
+            cache_root: env::var_structured(CACHE_ROOT_ENV).unwrap_or(
+                path::join(path::join(module_root, "_artifact"), "native-cache"),
+            ),
             cache: native::CacheKeyInput {
                 go_version: toolchain.version,
                 goos: toolchain.host_goos,
@@ -310,7 +280,7 @@ fn native_image(
                 source_hash: source_hash(files)?,
                 import_manifest_hash: imported_paths_hash(program),
             },
-            bridge_sources: bridge_sources()?,
+            bridge_sources: bridge_sources(module_root)?,
             image_sources,
         },
         bytecode::native_manifest(program)?,

@@ -1,8 +1,6 @@
 package native;
 
-use std::bytes;
 use std::collections;
-use std::crypto::hash;
 use std::path;
 use std::text;
 
@@ -160,28 +158,25 @@ fn canonical_bridge_sources(values: Vec[GeneratedFile]) -> Result[Vec[GeneratedF
     Result::Ok(result)
 }
 
-fn append_cache_field(builder: text::StringBuilder, value: string) -> () {
-    builder.write_string(value.byte_len().to_string());
-    builder.write_string(":");
-    builder.write_string(value)
-}
+#[go_ffi("gomlgo/nativebridge", "ImageCacheFieldsHash")]
+extern fn image_cache_fields_hash(fields: Slice[string]) -> string;
 
 fn generated_files_hash(values: Vec[GeneratedFile]) -> string {
-    let builder = text::StringBuilder::new();
-    append_cache_field(builder, values.len().to_string());
+    let fields: Vec[string] = Vec::with_capacity(1 + values.len() * 2);
+    fields.push(values.len().to_string());
     for value in values {
-        append_cache_field(builder, value.relative_path);
-        append_cache_field(builder, value.content)
+        fields.push(value.relative_path);
+        fields.push(value.content)
     }
-    hash::sha256(bytes::Bytes::from_string(builder.finish()))
+    image_cache_fields_hash(fields.slice(0, fields.len()))
 }
 
-fn cache_key_material(
+fn image_cache_key(
     input: CacheKeyInput,
     native_manifest_hash: string,
     bridge_source_hash: string,
     image_source_hash: string,
-) -> Result[string, string] {
+) -> Result[(string, Vec[string]), string] {
     if input.go_version == "" || input.goos == "" || input.goarch == "" {
         return Result::Err("native cache requires Go version, GOOS, and GOARCH")
     } else if !valid_hash(input.source_hash) {
@@ -192,63 +187,40 @@ fn cache_key_material(
         return Result::Err("native manifest hash must be lowercase SHA-256")
     }
     let tags = canonical_tags(input.tags)?;
-    let builder = text::StringBuilder::new();
-    append_cache_field(builder, "gomlgo-native-cache");
-    append_cache_field(builder, NATIVE_CACHE_SCHEMA_VERSION.to_string());
-    append_cache_field(builder, NATIVE_REGISTRY_GENERATOR_VERSION.to_string());
-    append_cache_field(builder, NATIVE_BRIDGE_ABI_VERSION.to_string());
-    append_cache_field(builder, input.go_version);
-    append_cache_field(builder, input.goos);
-    append_cache_field(builder, input.goarch);
-    append_cache_field(builder, input.goamd64);
-    append_cache_field(builder, input.goexperiment);
-    append_cache_field(
-        builder,
-        if input.cgo {
-            "1"
-        } else {
-            "0"
-        },
+    let fields = Vec::from_array(
+        [
+            "gomlgo-native-cache",
+            NATIVE_CACHE_SCHEMA_VERSION.to_string(),
+            NATIVE_REGISTRY_GENERATOR_VERSION.to_string(),
+            NATIVE_BRIDGE_ABI_VERSION.to_string(),
+            input.go_version,
+            input.goos,
+            input.goarch,
+            input.goamd64,
+            input.goexperiment,
+            if input.cgo {
+                "1"
+            } else {
+                "0"
+            },
+            tags.len().to_string(),
+        ],
     );
-    append_cache_field(builder, tags.len().to_string());
     for tag in tags {
-        append_cache_field(builder, tag)
+        fields.push(tag)
     }
-    append_cache_field(builder, input.source_hash);
-    append_cache_field(builder, input.import_manifest_hash);
-    append_cache_field(builder, native_manifest_hash);
-    append_cache_field(builder, bridge_source_hash);
-    append_cache_field(builder, image_source_hash);
-    Result::Ok(builder.finish())
-}
-
-fn cache_key_with_sources(
-    input: CacheKeyInput,
-    value: Manifest,
-    bridge_sources: Vec[GeneratedFile],
-    image_sources: Vec[GeneratedFile],
-) -> Result[string, string] {
-    let native_manifest_hash = manifest_hash(value)?;
-    let canonical_bridge = canonical_bridge_sources(bridge_sources)?;
-    let canonical_sources = canonical_image_sources(image_sources)?;
-    let bridge_source_hash = generated_files_hash(canonical_bridge);
-    let image_source_hash = generated_files_hash(canonical_sources);
-    Result::Ok(
-        hash::sha256(
-            bytes::Bytes::from_string(
-                cache_key_material(
-                    input,
-                    native_manifest_hash,
-                    bridge_source_hash,
-                    image_source_hash,
-                )?,
-            ),
-        ),
-    )
+    fields.push(input.source_hash);
+    fields.push(input.import_manifest_hash);
+    fields.push(native_manifest_hash);
+    fields.push(bridge_source_hash);
+    fields.push(image_source_hash);
+    Result::Ok((image_cache_fields_hash(fields.slice(0, fields.len())), tags))
 }
 
 pub fn cache_key(input: CacheKeyInput, value: Manifest) -> Result[string, string] {
-    cache_key_with_sources(input, value, Vec::new(), Vec::new())
+    let empty = generated_files_hash(Vec::new());
+    let (key, _) = image_cache_key(input, manifest_hash(value)?, empty, empty)?;
+    Result::Ok(key)
 }
 
 fn execution_go_mod() -> string {
@@ -284,13 +256,16 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
     } else if request.cache.cgo {
         return Result::Err("native execution images do not support cgo")
     }
-    let canonical = canonical_manifest(value)?;
+    let native_manifest_hash = manifest_hash(value)?;
     let bridge_sources = canonical_bridge_sources(request.bridge_sources)?;
     let sources = canonical_image_sources(request.image_sources)?;
-    let native_manifest_hash = manifest_hash(canonical)?;
-    let key = cache_key_with_sources(request.cache, canonical, bridge_sources, sources)?;
+    let (key, tags) = image_cache_key(
+        request.cache,
+        native_manifest_hash,
+        generated_files_hash(bridge_sources),
+        generated_files_hash(sources),
+    )?;
     let final_directory = path::join(request.cache_root, key);
-    let tags = canonical_tags(request.cache.tags)?;
     let arguments: Vec[string] = Vec::from_array(
         ["build", "-trimpath", "-buildvcs=false", "-o", "gomlgo-execution"],
     );
@@ -304,10 +279,7 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
             GeneratedFile { relative_path: "go.mod", content: execution_go_mod() },
             GeneratedFile {
                 relative_path: "gomlgo_native_registry.go",
-                content: generate_registry_source_with_bridge(
-                    canonical,
-                    EXECUTION_BRIDGE_IMPORT_PATH,
-                )?,
+                content: generate_registry_source_with_bridge(value, EXECUTION_BRIDGE_IMPORT_PATH)?,
             },
         ],
     );

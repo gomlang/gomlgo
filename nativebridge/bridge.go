@@ -1,14 +1,40 @@
 package nativebridge
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"os"
 	"reflect"
 	"runtime"
+	"strconv"
 	"sync"
 	"syscall"
+	"unicode/utf8"
 )
+
+func ImageCacheFieldsHash(fields []string) string {
+	digest := sha256.New()
+	var buffer [32 << 10]byte
+	for _, field := range fields {
+		prefix := strconv.AppendInt(buffer[:0], int64(len(field)), 10)
+		digest.Write(append(prefix, ':'))
+		for len(field) != 0 {
+			n := copy(buffer[:], field)
+			digest.Write(buffer[:n])
+			field = field[n:]
+		}
+	}
+	return hex.EncodeToString(digest.Sum(nil))
+}
+
+func ImageSourceText(content []byte) (string, bool) {
+	if !utf8.Valid(content) {
+		return "", false
+	}
+	return string(content), true
+}
 
 func LockImageBuild(path string) (int, string) {
 	file, err := syscall.Open(path, syscall.O_CREAT|syscall.O_RDWR|syscall.O_CLOEXEC, 0o600)

@@ -1,6 +1,7 @@
 package native;
 
 use std::fs;
+use std::io;
 use std::path;
 use std::process;
 use std::utf8;
@@ -11,6 +12,27 @@ extern fn lock_image_build(path: string) -> (isize, string);
 
 #[go_ffi("gomlgo/nativebridge", "UnlockImageBuild")]
 extern fn unlock_image_build(file: isize) -> ();
+
+#[go_ffi("gomlgo/nativebridge", "ImageSourceText")]
+extern fn image_source_text(data: Slice[byte]) -> (string, bool);
+
+pub fn read_image_source(file: string) -> Result[string, string] {
+    let data = fs::read_bytes_structured(file).map_err(|error| error.to_string())?;
+    let (source, valid) = image_source_text(data.as_slice());
+    if valid {
+        Result::Ok(source)
+    } else {
+        data.to_string_utf8().map_err(
+            |error| fs::Error::new(
+                io::ErrorKind::InvalidData,
+                "read file",
+                Option::Some(file),
+                Option::None,
+                error.to_string(),
+            ).to_string(),
+        )
+    }
+}
 
 fn build_directory_valid(plan: BuildPlan) -> bool {
     valid_hash(plan.cache_key)
