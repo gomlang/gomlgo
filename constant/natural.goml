@@ -560,7 +560,7 @@ fn parse_digit(byte: byte, radix: u32) -> Result[u32, string] {
     }
 }
 
-fn packed_digits(value: string, radix: u32) -> Result[Natural, string] {
+fn packed_digits(value: string, radix: u32, point: isize) -> Result[Natural, string] {
     let width = bits::trailing_zeros32(radix);
     let limbs: Vec[u32] = Vec::with_capacity((value.byte_len() * width + 31) / 32);
     let mut buffered = 0;
@@ -570,7 +570,7 @@ fn packed_digits(value: string, radix: u32) -> Result[Natural, string] {
     while index > 0 {
         index -= 1;
         let byte = value.byte_get(index);
-        if byte == b'_' {
+        if byte == b'_' || index == point {
             continue
         }
         let digit = match parse_digit(byte, radix) {
@@ -612,11 +612,15 @@ fn accumulate_chunk(limbs: Vec[u32], multiplier: u64, chunk: u64) -> () {
 }
 
 pub fn natural_parse_digits(value: string, radix: u32) -> Result[Natural, string] {
+    parse_digits(value, radix, -1)
+}
+
+fn parse_digits(value: string, radix: u32, point: isize) -> Result[Natural, string] {
     if radix < 2.to_u32() || radix > 16.to_u32() {
         return Result::Err("unsupported radix")
     }
     if value.byte_len() > 16 && (radix & (radix - 1.to_u32())) == 0.to_u32() {
-        return packed_digits(value, radix)
+        return packed_digits(value, radix, point)
     }
     let limbs: Vec[u32] = Vec::with_capacity((value.byte_len() + 7) / 8);
     let mut digits = 0;
@@ -625,7 +629,7 @@ pub fn natural_parse_digits(value: string, radix: u32) -> Result[Natural, string
     let limit = (1.to_u64() << 32) / radix.to_u64();
     for index in 0..value.byte_len() {
         let byte = value.byte_get(index);
-        if byte == b'_' {
+        if byte == b'_' || index == point {
             continue
         }
         let digit = parse_digit(byte, radix)?;
@@ -658,17 +662,26 @@ fn natural_power_of_two(exponent: isize) -> Natural {
     Natural { limbs }
 }
 
-pub fn natural_pow_small(base: u32, exponent: isize) -> Natural {
+fn power_word(base: u32, exponent: isize) -> Option[u64] {
     if exponent <= 0 {
-        return natural_one()
-    } else if base == 2.to_u32() {
-        return natural_power_of_two(exponent)
+        return Option::Some(1.to_u64())
+    } else if base == 2.to_u32() && exponent < 64 {
+        return Option::Some(1.to_u64() << exponent)
     } else if (base == 10.to_u32() && exponent <= 19) || (base == 5.to_u32() && exponent <= 27) {
         let mut result = 1.to_u64();
         for _ in 0..exponent {
             result *= base.to_u64();
         }
-        return natural_from_uint64(result)
+        return Option::Some(result)
+    }
+    Option::None
+}
+
+pub fn natural_pow_small(base: u32, exponent: isize) -> Natural {
+    if let Some(value) = power_word(base, exponent) {
+        return natural_from_uint64(value)
+    } else if base == 2.to_u32() {
+        return natural_power_of_two(exponent)
     }
     let mut result = natural_one();
     let mut factor = natural_from_uint64(base.to_u64());

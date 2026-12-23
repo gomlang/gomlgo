@@ -84,34 +84,25 @@ fn exponent_marker(value: string, hexadecimal: bool) -> Option[isize] {
     Option::None
 }
 
-fn remove_point(value: string) -> Result[(string, isize), string] {
-    if value != "" && !value.contains(".") {
-        return Result::Ok((value, 0))
+fn parse_mantissa(value: string, radix: u32) -> Result[(Natural, isize), string] {
+    if value == "" || value == "." {
+        return Result::Err("missing mantissa")
     }
-    let builder = text::StringBuilder::with_capacity(value.byte_len());
-    let mut fraction = 0;
-    let mut seen_point = false;
-    let mut digits = 0;
+    let mut point = -1;
     for index in 0..value.byte_len() {
-        let byte = value.byte_get(index);
-        if byte == b'.' {
-            if seen_point {
+        if value.byte_get(index) == b'.' {
+            if point >= 0 {
                 return Result::Err("multiple decimal points")
             }
-            seen_point = true;
-        } else {
-            builder.values.push(byte);
-            digits += 1;
-            if seen_point {
-                fraction += 1;
-            }
+            point = index;
         }
     }
-    if digits == 0 {
-        Result::Err("missing mantissa")
+    let fraction = if point < 0 {
+        0
     } else {
-        Result::Ok((builder.finish(), fraction))
-    }
+        value.byte_len() - point - 1
+    };
+    Result::Ok((parse_digits(value, radix, point)?, fraction))
 }
 
 fn scaled_rational(magnitude: Natural, radix: u32, exponent: isize) -> Result[BigRat, string] {
@@ -125,6 +116,11 @@ fn scaled_rational(magnitude: Natural, radix: u32, exponent: isize) -> Result[Bi
         };
         Result::Ok(BigRat { numerator: integer_from_parts(1, scaled), denominator: natural_one() })
     } else {
+        if magnitude.limbs.len() <= 2 {
+            if let Some(denominator) = power_word(radix, -exponent) {
+                return Result::Ok(rational_from_words(1, natural_low64(magnitude), denominator))
+            }
+        }
         rational_new(integer_from_parts(1, magnitude), natural_pow_small(radix, -exponent))
     }
 }
@@ -165,9 +161,8 @@ fn parse_float_parts(value: string, minimum_exponent: isize) -> Result[
     } else {
         0
     };
-    let parts = remove_point(normalized.byte_slice(mantissa_start, mantissa_end))?;
-    let magnitude = natural_parse_digits(
-        parts.0,
+    let (magnitude, fraction) = parse_mantissa(
+        normalized.byte_slice(mantissa_start, mantissa_end),
         if hexadecimal {
             16.to_u32()
         } else {
@@ -175,9 +170,9 @@ fn parse_float_parts(value: string, minimum_exponent: isize) -> Result[
         },
     )?;
     let scaled_exponent = if hexadecimal {
-        exponent - 4 * parts.1
+        exponent - 4 * fraction
     } else {
-        exponent - parts.1
+        exponent - fraction
     };
     Result::Ok((magnitude, scaled_exponent, hexadecimal))
 }
