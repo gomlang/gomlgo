@@ -1,6 +1,7 @@
 package native;
 
 use gomlgo::toolchain;
+use std::bytes;
 use std::env;
 use std::fs;
 use std::path;
@@ -654,6 +655,86 @@ fn rejects_cgo_and_unsafe_image_paths() -> () {
             ),
         ).is_err(),
     )
+}
+
+#[test]
+fn hashes_generated_files_with_byte_length_prefixes() -> () {
+    let files = Vec::from_array(
+        [
+            GeneratedFile { relative_path: "a.go", content: "界:中" },
+            GeneratedFile { relative_path: "z.go", content: "" },
+        ],
+    );
+    testing::assert_eq(
+        generated_files_hash(files),
+        "32f37cb54e9bbc19c7390cf7b1918bbcae3e40cf670563439415d33c0bf682ab",
+    )
+}
+
+#[test]
+fn image_source_errors_preserve_file_diagnostics() -> () {
+    let root = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/image-source-errors",
+    );
+    testing::expect_ok(fs::create_dir_all(root), "could not create image source directory");
+    let file = path::join(root, "invalid.go");
+    testing::expect_ok(
+        fs::write_bytes_structured(file, bytes::Bytes::from_vec(Vec::from_array([b'a', 255, b'z']))),
+        "could not write invalid source",
+    );
+    for source in Vec::from_array([file, path::join(root, "missing.go")]) {
+        let actual = read_image_source(source);
+        let expected = fs::read_file_structured(source).map_err(|error| error.to_string());
+        testing::assert_eq(
+            testing::expect_err(actual, "invalid image input accepted"),
+            testing::expect_err(expected, "expected a file diagnostic"),
+        )
+    }
+    testing::expect_ok(fs::remove_dir_all(root), "could not remove image source directory")
+}
+
+#[test]
+fn cached_images_require_matching_executable_content_and_metadata() -> () {
+    let root = path::join(env::current_dir_structured().unwrap_or("."), "_artifact/image-integrity");
+    let plan = testing::expect_ok(
+        build_plan(
+            BuildRequest {
+                go_binary: "/missing/gomlgo-go",
+                cache_root: root,
+                cache: cache_input(Vec::new()),
+                bridge_sources: bridge_sources(),
+                image_sources: image_sources(),
+            },
+            example_manifest(),
+        ),
+        "build plan failed",
+    );
+    testing::expect_ok(fs::create_dir_all(plan.final_directory), "could not create image directory");
+    let executable = image_path(plan);
+    let complete = completion_path(plan);
+    testing::expect_ok(fs::write_file_structured(executable, "image"), "could not write test image");
+    let digest = testing::expect_ok(fs::sha256_file(executable), "could not hash test image");
+    let metadata = testing::expect_ok(
+        completion_metadata(plan, digest),
+        "could not encode metadata",
+    );
+    testing::expect_ok(fs::write_file_structured(complete, metadata), "could not write metadata");
+    testing::assert_eq(
+        testing::expect_ok(build_execution_image(plan), "cache hit failed"),
+        executable,
+    );
+    testing::expect_ok(
+        fs::write_file_structured(complete, metadata + "x"),
+        "metadata change failed",
+    );
+    testing::assert(!valid_cached_image(plan));
+    testing::expect_ok(fs::write_file_structured(complete, metadata), "metadata restore failed");
+    testing::expect_ok(fs::write_file_structured(executable, "other"), "image change failed");
+    testing::assert(!valid_cached_image(plan));
+    testing::assert(build_execution_image(plan).is_err());
+    testing::assert(!fs::exists(plan.staging_root));
+    testing::expect_ok(fs::remove_dir_all(root), "could not remove image directory")
 }
 
 #[test]
