@@ -442,3 +442,45 @@ func assertSuccessful(t *testing.T, result CallResult) {
 		t.Fatalf("call failed: %#v", result)
 	}
 }
+
+func TestByteSliceViews(t *testing.T) {
+	data := []byte{7, 8, 9, 10, 11}
+	argument := NewByteSliceValue(data[1:4], 2)
+	if ValueLength(argument) != 2 || ValueCapacity(argument) != 3 || NilValue(argument) {
+		t.Fatal("incorrect byte view shape")
+	}
+	buf := ByteSliceStorage(argument)
+	if len(buf) != 3 || cap(buf) != 3 || buf[2] != 10 || ByteSliceAddress(buf, 1) != ByteSliceAddress(data, 2) {
+		t.Fatal("incorrect byte storage")
+	}
+	buf[1] = 42
+	if data[2] != 42 || ByteSliceAddress(buf, 2) == ByteSliceAddress(data, 2) {
+		t.Fatal("byte storage lost its identity")
+	}
+	if NilValue(NewByteSliceValue(nil, 0)) || !NilValue(NewSliceValue("[]uint8", 0, true)) {
+		t.Fatal("non-nil empty byte slice confused with nil")
+	}
+	if ValidValue(NewByteSliceValue(data, -1)) || ValidValue(NewByteSliceValue(data, 6)) || ByteSliceAddress(buf, 3) != 0 || ByteSliceAddress(buf, -1) != 0 {
+		t.Fatal("invalid bounds accepted")
+	}
+	if ByteSliceStorage(nil) != nil || ByteSliceStorage(ValueOf([]int{1})) != nil || ByteSliceStorage(ValueOf("string")) != nil {
+		t.Fatal("accepted a non-byte slice")
+	}
+}
+
+func TestInvocationSharesOverlappingByteSlices(t *testing.T) {
+	call := NewValueInvocation(ValueOf(func(dst, src []byte) []byte {
+		return append(dst[:1], src...)
+	}), false)
+	data := []byte("wxyz")
+	InvocationAppend(call, NewByteSliceValue(data, 2))
+	InvocationAppend(call, NewByteSliceValue(data[:3], 3))
+	InvocationRun(call)
+	if InvocationError(call) != "" || InvocationPanicked(call) {
+		t.Fatalf("byte call failed: %v", InvocationError(call))
+	}
+	result := ByteSliceStorage(InvocationResult(call, 0))
+	if string(result) != "wwxy" || string(data) != "wwxy" || &result[0] != &data[0] {
+		t.Fatalf("incorrect overlapping append %q %q", result, data)
+	}
+}
