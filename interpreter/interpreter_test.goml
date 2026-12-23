@@ -650,7 +650,8 @@ fn matches_go126_for_m1_single_file_corpus() -> () {
 
 #[test]
 fn matches_go126_for_mixed_numeric_switch_comparisons() -> () {
-    assert_matches_go("float_match")
+    assert_matches_go("float_match");
+    assert_matches_go("complex_quotient")
 }
 
 #[test]
