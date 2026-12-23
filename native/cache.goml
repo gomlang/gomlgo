@@ -12,6 +12,10 @@ const EXECUTION_MODULE_PATH: string = "gomlgo";
 
 const EXECUTION_BRIDGE_IMPORT_PATH: string = "gomlgo/nativebridge";
 
+const RUNTIME_COMPILER_FLAGS: string = "-gcflags=gomlgo/internal/goml=-dwarf=false";
+
+const IMAGE_LINKER_FLAGS: string = "-w";
+
 pub struct GeneratedFile {
     pub relative_path: string,
     pub content: string,
@@ -194,6 +198,8 @@ fn image_cache_key(
             NATIVE_CACHE_SCHEMA_VERSION.to_string(),
             NATIVE_REGISTRY_GENERATOR_VERSION.to_string(),
             NATIVE_BRIDGE_ABI_VERSION.to_string(),
+            RUNTIME_COMPILER_FLAGS,
+            IMAGE_LINKER_FLAGS,
             input.go_version,
             input.goos,
             input.goarch,
@@ -271,7 +277,15 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
         |error| error.to_string(),
     )?;
     let arguments: Vec[string] = Vec::from_array(
-        ["build", "-trimpath", "-buildvcs=false", "-o", "gomlgo-execution"],
+        [
+            "build",
+            "-trimpath",
+            "-buildvcs=false",
+            RUNTIME_COMPILER_FLAGS,
+            "-ldflags=" + IMAGE_LINKER_FLAGS,
+            "-o",
+            "gomlgo-execution",
+        ],
     );
     if !tags.is_empty() {
         arguments.push("-tags");

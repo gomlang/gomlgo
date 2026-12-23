@@ -82,6 +82,7 @@ fn isolated_asset_imports(tags: Vec[string]) -> Result[Vec[string], string] {
             "-export",
             "-trimpath",
             "-buildvcs=false",
+            RUNTIME_COMPILER_FLAGS,
             "-f",
             "{{if and .Export .DepOnly}}packagefile {{.ImportPath}}={{.Export}}{{end}}",
         ],
@@ -140,6 +141,7 @@ fn link_isolated_assets(plan: BuildPlan, assets: IsolatedAssets, dependencies: s
             [
                 "tool",
                 "link",
+                IMAGE_LINKER_FLAGS,
                 "-importcfg=.objects/imports",
                 "-o=" + plan.executable_relative_path,
                 ".objects/main.a",
