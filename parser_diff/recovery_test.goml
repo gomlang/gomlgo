@@ -1,0 +1,40 @@
+package parser_diff;
+
+use gomlgo::ast;
+use gomlgo::differential;
+use gomlgo::parser;
+use std::bytes;
+use std::testing;
+
+#[test]
+fn matches_recovered_parameter_fields_and_delayed_diagnostics() -> () {
+    for declaration in[
+        "func F(x int, y, ...T) {}",
+        "func F(x, ...T, y int) {}",
+        "func F(x int, y ;...T) {}",
+        "func F(x, *T, y int) (z, *U, w int, q) {}",
+        "func F[T any, U, ~int, V]() {}",
+        "func F(x int, y, z) {}",
+    ] {
+        let source = bytes::Bytes::from_string("package p\n" + declaration + "\n");
+        let expected = testing::expect_ok(
+            differential::run_oracle("parse-file", source),
+            declaration,
+        );
+        testing::assert(!expected.ok);
+        for actual in[
+            parser::parse_file_bytes(source),
+            parser::parse_file_bytes_without_comments(source),
+        ] {
+            if let Err(message) = compare_diagnostics(declaration, actual, expected) {
+                testing::fail(message)
+            }
+            let root = testing::expect_some(actual.root, declaration);
+            if let Some(diff) = compare_ast(ast::to_json(root), expected.ast, Mode::Comments) {
+                testing::fail(
+                    f"{declaration} {diff.path} expected={diff.expected} actual={diff.actual}",
+                )
+            }
+        }
+    }
+}
