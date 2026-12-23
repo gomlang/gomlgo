@@ -432,7 +432,7 @@ fn executes_generic_function_and_method_instances() -> () {
     testing::assert_eq(result.stdout.to_string_utf8().unwrap_or(""), "");
     testing::assert_eq(
         result.stderr.to_string_utf8().unwrap_or(""),
-        "3 go\n4 ml 0\n7 box\n7 box\n12\n",
+        "0 true true 0\n3 go\n4 ml 0\n7 box\n7 box\n12\n",
     );
     testing::assert(result.error.is_none())
 }

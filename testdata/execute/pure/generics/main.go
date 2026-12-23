@@ -23,7 +23,13 @@ func (box Box[T]) Get() T {
 	return box.value
 }
 
+func zero[T any]() T {
+	var value T
+	return value
+}
+
 func main() {
+	println(zero[int](), zero[string]() == "", zero[[]int]() == nil, zero[Box[int]]().Get())
 	println(identity[int](3), identity("go"))
 	left, right := pair(4, "ml")
 	println(left, right, countdown(5))
