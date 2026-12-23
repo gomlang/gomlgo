@@ -48,7 +48,9 @@ fn numeric_literals_match_the_go_constant_oracle() -> () {
 
 #[test]
 fn integer_based_imaginary_literals_match_the_go_constant_oracle() -> () {
-    for value in Vec::from_array(["0b111i", "0o567i", "0xabci"]) {
+    for value in Vec::from_array(
+        ["0b111i", "0o567i", "0xabci", "0xdeadbeefi", "0XFE_Ei", "0x1.ep+2i", "0129i"],
+    ) {
         testing::assert_eq(exact(parse_imaginary_literal(value)), oracle_exact(value))
     }
 }

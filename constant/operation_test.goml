@@ -265,3 +265,21 @@ fn real_arithmetic_uses_the_correct_result_kind_and_preserves_operands() -> () {
     testing::assert_eq(constant_compare(negative, fraction).unwrap_or(0), -1);
     testing::assert_eq(constant_compare(fraction, float_constant("-4", "5")).unwrap_or(0), 1)
 }
+
+#[test]
+fn complex_quotients_with_integer_components_keep_fractional_parts() -> () {
+    let left = make_complex(integer_constant("1"), integer_constant("2"));
+    let right = make_complex(integer_constant("3"), integer_constant("-4"));
+    let quotient = constant_div(left, right);
+    testing::assert_eq(constant_exact_string(quotient), oracle_exact("(1 + 2i) / (3 - 4i)"));
+    let one = testing::expect_ok(parse_imaginary_literal("0x1i"), "hex imaginary");
+    let three = testing::expect_ok(parse_imaginary_literal("0b11i"), "binary imaginary");
+    testing::assert_eq(
+        constant_exact_string(constant_div(one, three)),
+        oracle_exact("0x1i / 0b11i"),
+    );
+    testing::assert_eq(
+        constant_kind(constant_div(left, integer_constant("0"))),
+        ConstantKind::Unknown,
+    )
+}
