@@ -2461,11 +2461,44 @@ fn check_function(
     }
 }
 
+fn check_runtime_fault_types(program: BytecodeProgram, diagnostics: Vec[VerifyDiagnostic]) -> () {
+    let world = program.world;
+    let valid_error = match go_types::get_type(world, program.runtime_faults.error_string) {
+        Some(go_types::TypeData { kind: go_types::TypeKind::Named { object, underlying, .. }, .. }) => valid_object(
+            program,
+            object,
+        )
+            && valid_type(program, underlying)
+            && go_types::basic_kind(world, underlying) == Option::Some(go_types::BasicKind::String),
+        _ => false,
+    };
+    if !valid_error {
+        report(diagnostics, Option::None, Option::None, -1, "invalid runtime error type")
+    }
+    let valid_panic_nil = match go_types::get_type(world, program.runtime_faults.panic_nil) {
+        Some(go_types::TypeData { kind: go_types::TypeKind::Pointer { element }, .. }) => match go_types::get_type(
+            world,
+            element,
+        ) {
+            Some(go_types::TypeData { kind: go_types::TypeKind::Named { object, .. }, .. }) => valid_object(
+                program,
+                object,
+            ),
+            _ => false,
+        },
+        _ => false,
+    };
+    if !valid_panic_nil {
+        report(diagnostics, Option::None, Option::None, -1, "invalid panic nil type")
+    }
+}
+
 pub fn verify(program: BytecodeProgram) -> Vec[VerifyDiagnostic] {
     let diagnostics: Vec[VerifyDiagnostic] = Vec::new();
     let type_parameter_cache = int_slots(program.world.types.len(), -1);
     let type_parameter_marks = int_slots(program.world.types.len(), 0);
     let next_type_parameter_generation = Ref::new(0);
+    check_runtime_fault_types(program, diagnostics);
     if !function_valid(program, program.main) {
         report(diagnostics, Option::None, Option::None, -1, "invalid main function")
     } else {
