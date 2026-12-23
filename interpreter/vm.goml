@@ -141,6 +141,7 @@ struct FrameCallResult {
 }
 
 struct MapEntry {
+    hash: u64,
     key: Value,
     value: Value,
     generation: isize,
@@ -150,7 +151,7 @@ struct MapEntry {
 struct MapValue {
     entries: Vec[MapEntry],
     free: Vec[isize],
-    buckets: HashMap[u64, isize],
+    buckets: Vec[isize],
     generation: isize,
 }
 
@@ -3632,13 +3633,20 @@ fn map_types(world: go_types::World, type_id: go_types::TypeId) -> Result[
 }
 
 fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result[Value, string] {
-    if capacity < 0 {
-        return Result::Err("makemap: size out of range")
-    }
     let _ = map_types(state.program.world, type_id)?;
     let id = state.maps.len();
+    let hint = if capacity > 0 && capacity <= 65536 {
+        capacity
+    } else {
+        0
+    };
     state.maps.push(
-        MapValue { entries: Vec::new(), free: Vec::new(), buckets: HashMap::new(), generation: 0 },
+        MapValue {
+            entries: Vec::with_capacity(hint),
+            free: Vec::new(),
+            buckets: Vec::new(),
+            generation: 0,
+        },
     );
     Result::Ok(Value::Local(LocalValue::Map(id)))
 }
@@ -3752,11 +3760,37 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
     }
 }
 
+fn map_bucket(map: MapValue, hash: u64) -> isize {
+    let folded = hash ^ (hash >> 32);
+    let mixed = folded * 0x61c8864680b583eb.to_u64();
+    ((mixed ^ (mixed >> 32)) & (map.buckets.len() - 1).to_u64()).to_isize()
+}
+
+fn grow_map_buckets(map: MapValue) -> () {
+    let mut size = 8;
+    while size <= map.entries.len() {
+        size *= 2;
+    }
+    map.buckets.clear();
+    map.buckets.reserve(size);
+    for _ in 0..size {
+        map.buckets.push(-1)
+    }
+    for index in 0..map.entries.len() {
+        let slot = map_bucket(map, map.entries[index].hash);
+        map.entries[index].next = map.buckets[slot];
+        map.buckets[slot] = index;
+    }
+}
+
 fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Result[
     (isize, isize),
     string,
 ] {
-    let mut index = map.buckets.get(hash).unwrap_or(-1);
+    if map.buckets.is_empty() {
+        return Result::Ok((-1, -1))
+    }
+    let mut index = map.buckets[map_bucket(map, hash)];
     let mut previous = -1;
     let mut visited = 0;
     while index >= 0 {
@@ -3764,7 +3798,7 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Resu
             return Result::Err("invalid map bucket chain")
         }
         let entry = map.entries[index];
-        if values_equal(state.program.world, entry.key, key)? {
+        if entry.hash == hash && values_equal(state.program.world, entry.key, key)? {
             return Result::Ok((index, previous))
         }
         previous = index;
@@ -3801,13 +3835,18 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         map.entries[index].value = copy_value(value);
         return Result::Ok(())
     }
+    if map.free.is_empty() && map.entries.len() == map.buckets.len() {
+        grow_map_buckets(map)
+    }
+    let bucket = map_bucket(map, hash);
     let generation = map.generation + 1;
     state.maps[id].generation = generation;
     let entry = MapEntry {
+        hash,
         key: copy_value(key),
         value: copy_value(value),
         generation,
-        next: map.buckets.get(hash).unwrap_or(-1),
+        next: map.buckets[bucket],
     };
     let slot = match map.free.pop() {
         Some(index) => {
@@ -3820,7 +3859,7 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
             index
         },
     };
-    map.buckets.set(hash, slot);
+    map.buckets[bucket] = slot;
     Result::Ok(())
 }
 
@@ -3835,12 +3874,11 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
         let next = map.entries[index].next;
         if previous >= 0 {
             map.entries[previous].next = next;
-        } else if next >= 0 {
-            map.buckets.set(hash, next)
         } else {
-            map.buckets.remove(hash)
+            map.buckets[map_bucket(map, hash)] = next;
         }
         map.entries[index] = MapEntry {
+            hash: 0.to_u64(),
             key: Value::Local(LocalValue::Unit),
             value: Value::Local(LocalValue::Unit),
             generation: 0,
@@ -3857,7 +3895,7 @@ fn clear_map(state: VmState, id: isize) -> Result[(), string] {
         if map.entries.len() > map.free.len() {
             map.entries.clear();
             map.free.clear();
-            state.maps[id].buckets = HashMap::new();
+            map.buckets.clear();
         }
     }
     Result::Ok(())
@@ -6669,7 +6707,14 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
         ),
         bytecode::InstructionKind::MakeMap { target, type_id, capacity } => {
             let capacity = match capacity {
-                Some(value) => integer_host(register(frame, value)?)?,
+                Some(value) => {
+                    let (bits, width, signed) = integer_bits(register(frame, value)?)?;
+                    if signed {
+                        signed_integer(bits, width).to_isize()
+                    } else {
+                        bits.to_isize()
+                    }
+                },
                 None => 0,
             };
             set_register(frame, target, new_map(state, type_id, capacity)?)
