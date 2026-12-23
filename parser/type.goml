@@ -652,7 +652,9 @@ fn parse_chan_type(parser: Parser) -> ast::Node {
     if let Some(receive) = eat(parser, token::Kind::Arrow) {
         arrow = receive.start;
         direction = 2;
-        let _ = expect(parser, token::Kind::Chan);
+        if expect(parser, token::Kind::Chan).synthetic && !eof(parser) {
+            let _ = advance(parser);
+        }
     } else {
         let _ = expect(parser, token::Kind::Chan);
         if let Some(send) = eat(parser, token::Kind::Arrow) {
@@ -703,16 +705,7 @@ fn parse_type(parser: Parser) -> ast::Node {
     } else {
         let found = current(parser);
         let start = found.start;
-        let message = if token::equal(found.kind, token::Kind::Int)
-            || token::equal(found.kind, token::Kind::Float)
-            || token::equal(found.kind, token::Kind::Imag)
-            || token::equal(found.kind, token::Kind::Char)
-            || token::equal(found.kind, token::Kind::String) {
-            "expected type, found " + found.literal
-        } else {
-            "expected type, found '" + token::name(found.kind) + "'"
-        };
-        report(parser, start, message);
+        report(parser, start, "expected type, found " + found_token(found));
         if at(parser, token::Kind::Comma) || at(parser, token::Kind::Colon)
             || at(parser, token::Kind::Semicolon)
             || at(parser, token::Kind::Rparen)

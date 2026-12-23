@@ -228,6 +228,16 @@ fn eat(parser: Parser, kind: token::Kind) -> Option[token::Token] {
     }
 }
 
+fn found_token(value: token::Token) -> string {
+    if token::equal(value.kind, token::Kind::Semicolon) && value.synthetic {
+        "newline"
+    } else if token::equal(value.kind, token::Kind::Ident) || literal_first(value.kind) {
+        value.literal
+    } else {
+        "'" + token::name(value.kind) + "'"
+    }
+}
+
 fn expect(parser: Parser, kind: token::Kind) -> token::Token {
     match eat(parser, kind) {
         Some(value) => value,
@@ -236,7 +246,7 @@ fn expect(parser: Parser, kind: token::Kind) -> token::Token {
             report(
                 parser,
                 found.start,
-                "expected '" + token::name(kind) + "', found '" + token::name(found.kind) + "'",
+                "expected '" + token::name(kind) + "', found " + found_token(found),
             );
             token::make(kind, token::name(kind), found.start, found.start, true)
         },

@@ -79,7 +79,7 @@ fn parse_operand(parser: Parser) -> ast::Node {
         parse_type(parser)
     } else {
         let start = current(parser).start;
-        report(parser, start, "expected operand, found '" + token::name(current(parser).kind) + "'");
+        report(parser, start, "expected operand, found " + found_token(current(parser)));
         if !eof(parser) {
             let consumed = advance(parser);
             bad_expr(start, consumed.end)
@@ -137,11 +137,7 @@ fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::
         values.push(first)
     } else if at(parser, token::Kind::Rbrack) {
         let position = current(parser).start;
-        report(
-            parser,
-            position,
-            "expected operand, found '" + token::name(current(parser).kind) + "'",
-        );
+        report(parser, position, "expected operand, found " + found_token(current(parser)));
         values.push(bad_expr(position, position))
     }
     match eat(parser, token::Kind::Colon) {

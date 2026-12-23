@@ -72,7 +72,7 @@ fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node 
         report(
             parser,
             current(parser).start,
-            "expected type, found '" + token::name(current(parser).kind) + "'",
+            "expected type, found " + found_token(current(parser)),
         )
     }
     let effective_type = if missing_type {
