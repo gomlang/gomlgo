@@ -3,6 +3,7 @@ package execution;
 use gomlgo::types as go_types;
 use gomlgo::checker;
 use gomlgo::syntax;
+use std::bytes;
 use std::env;
 use std::fs;
 use std::path;
@@ -662,4 +663,78 @@ fn package_order_reconsiders_newly_ready_packages_and_rejects_invalid_graphs() -
         testing::expect_err(package_order(graph), "duplicate package accepted"),
         "go list repeated package b",
     )
+}
+
+fn test_source(name: string, source: string) -> checker::SourceFile {
+    checker::SourceFile { name, source: bytes::Bytes::from_string(source) }
+}
+
+#[test]
+fn import_free_detection_requires_a_clean_header_in_every_source() -> () {
+    let main = test_source("main.go", "package main\nfunc main() { println(\"import\") }\n");
+    for source in Vec::from_array(
+        [
+            "package main",
+            "package main; const name = \"import\"",
+            "package /* skip */ main // skip\nvar v = 1",
+            "/* import */ package main /* skip\n */ type T int",
+            "//go:build linux\n\npackage main\nfunc f() {}",
+        ],
+    ) {
+        testing::assert(
+            import_free_sources(Vec::from_array([main, test_source("other.go", source)])),
+        )
+    }
+    for source in Vec::from_array(
+        [
+            "",
+            "package\n",
+            "package main import \"os\"",
+            "package main\nimport",
+            "package main; import (\n. \"fmt\"\n)",
+            "package main // skip\n/* skip */ import _ `unsafe`",
+            "package main\n/* unfinished",
+            "package main\n@",
+        ],
+    ) {
+        testing::assert(
+            !import_free_sources(Vec::from_array([main, test_source("other.go", source)])),
+        )
+    }
+}
+
+#[test]
+fn directory_headers_follow_file_selection_and_dependency_restrictions() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/entry-import-gate",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "go.mod"),
+            "module example.org/entry\n\ngo 1.26\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "main.go"),
+            "package main\nfunc main() {}\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "other.go"),
+            "//go:build extra\n\npackage main\nimport _ \"unsafe\"\n",
+        ),
+    );
+    let config = default_config();
+    let loaded = testing::expect_ok(load_directory(config, directory), "entry package failed");
+    let program = testing::expect_some(loaded.program, "import-free program is missing");
+    testing::assert_eq(program.packages.len(), 1);
+    config.tags.push("extra");
+    let rejected = testing::expect_ok(load_directory(config, directory), "tagged package failed");
+    testing::assert(rejected.program.is_none());
+    testing::assert(has_diagnostic(rejected, "unsafe imports in example.org/entry"));
+    testing::assert_ok(fs::remove_dir_all(directory))
 }
