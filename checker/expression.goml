@@ -980,8 +980,8 @@ fn check_index_expression(
     node: syntax::NodeId,
     expression: syntax::NodeId,
     index: syntax::NodeId,
+    base: Operand,
 ) -> Operand {
-    let base = check_expression(state, scope, expression);
     let recursive = record_active_value_type_cycle(state, base.type_id, true);
     if recursive {
         omit_indirect_cycle_facts(state, node, expression)

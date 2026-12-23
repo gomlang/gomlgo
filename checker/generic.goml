@@ -3646,13 +3646,13 @@ fn incomplete_import_selector(state: CheckState, scope: go_types::ScopeId, node:
     }
 }
 
-fn check_explicit_instance(
+fn check_index_or_instance(
     state: CheckState,
     scope: go_types::ScopeId,
     node: syntax::NodeId,
     expression: syntax::NodeId,
     argument_nodes: Vec[syntax::NodeId],
-) -> Option[Operand] {
+) -> Operand {
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() + 1);
     let origin = check_expression(state, scope, expression);
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() - 1);
@@ -3672,12 +3672,26 @@ fn check_explicit_instance(
                 }
             }
         }
-        return Option::Some(invalid_operand(state))
+        return invalid_operand(state)
     }
     if generic_parameter_count(state, origin.type_id) == 0 {
-        return Option::None
+        if argument_nodes.is_empty() {
+            if indexed_type(state, origin.type_id).is_none() {
+                diagnostic(
+                    state,
+                    expression,
+                    "cannot index " + operand_string(state, expression, origin),
+                    false,
+                )
+            }
+            return invalid_operand(state)
+        }
+        if argument_nodes.len() > 1 {
+            diagnostic(state, argument_nodes[1], "invalid operation: more than one index", false)
+        }
+        return check_index_expression(state, scope, node, expression, argument_nodes[0], origin)
     } else if argument_nodes.is_empty() {
-        return Option::Some(invalid_operand(state))
+        return invalid_operand(state)
     }
     if !go_version_at_least(state, node, 18) {
         diagnostic_at_position(
@@ -3761,7 +3775,7 @@ fn check_explicit_instance(
                 _ => {},
             }
         }
-        return Option::Some(invalid_operand(state))
+        return invalid_operand(state)
     }
     let parameter_count = generic_parameter_count(state, origin.type_id);
     if arguments.len() > parameter_count {
@@ -3772,14 +3786,12 @@ fn check_explicit_instance(
             false,
         );
         let _ = state.failed_inference_nodes.insert(node.value);
-        return Option::Some(
-            Operand {
-                type_id: origin.type_id,
-                value: Option::None,
-                addressable: false,
-                assignable: false,
-            },
-        )
+        return Operand {
+            type_id: origin.type_id,
+            value: Option::None,
+            addressable: false,
+            assignable: false,
+        }
     }
     let partial_failure = if arguments.len() < parameter_count {
         partial_explicit_constraint_failure(state, origin.type_id, arguments)
@@ -3801,7 +3813,7 @@ fn check_explicit_instance(
                 + diagnostic_type_string(state, parameter.constraint),
             false,
         );
-        return Option::Some(invalid_operand(state))
+        return invalid_operand(state)
     }
     let explicit_bindings = inference_bindings_from_explicit(state, origin.type_id, arguments);
     let inferred_explicit = complete_inference_arguments(explicit_bindings);
@@ -3847,7 +3859,5 @@ fn check_explicit_instance(
             },
         }
     };
-    Option::Some(
-        Operand { type_id: result, value: Option::None, addressable: false, assignable: false },
-    )
+    Operand { type_id: result, value: Option::None, addressable: false, assignable: false }
 }

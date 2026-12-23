@@ -5253,44 +5253,21 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
                 diagnostic(state, expression, "cannot index " + builtin + " (built-in)", false);
                 invalid_operand(state)
             },
-            None => match check_explicit_instance(
+            None => check_index_or_instance(
                 state,
                 scope,
                 node,
                 expression,
                 Vec::from_array([index]),
-            ) {
-                Some(value) => value,
-                None => check_index_expression(state, scope, node, expression, index),
-            },
+            ),
         },
-        Some(syntax::SyntaxKind::IndexListExpr { expression, lbrack: _, indices, rbrack: _ }) => match check_explicit_instance(
+        Some(syntax::SyntaxKind::IndexListExpr { expression, indices, .. }) => check_index_or_instance(
             state,
             scope,
             node,
             expression,
             indices,
-        ) {
-            Some(value) => value,
-            None => if indices.len() > 1 {
-                diagnostic(state, indices[1], "invalid operation: more than one index", false);
-                check_index_expression(state, scope, node, expression, indices[0])
-            } else if indices.len() == 1 {
-                check_index_expression(state, scope, node, expression, indices[0])
-            } else {
-                let base = check_expression(state, scope, expression);
-                if base.type_id.value != state.world.invalid.value
-                    && indexed_type(state, base.type_id).is_none() {
-                    diagnostic(
-                        state,
-                        expression,
-                        "cannot index " + operand_string(state, expression, base),
-                        false,
-                    )
-                }
-                invalid_operand(state)
-            },
-        },
+        ),
         Some(syntax::SyntaxKind::SliceExpr {
             expression,
             lbrack: _,
