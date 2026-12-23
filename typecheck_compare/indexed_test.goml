@@ -1,0 +1,72 @@
+package typecheck_compare;
+
+use gomlgo::typecheck_diff;
+use std::json;
+use std::testing;
+use std::text;
+
+#[test]
+fn indexed_checks_compare_complete_type_fields() -> () {
+    let (header, lines) = testing::expect_ok(
+        typecheck_diff::run_indexed_check(
+            typecheck_diff::request(
+                "example/p",
+                Vec::from_array(
+                    [typecheck_diff::SourceFile { name: "a.go", source: method_source() }],
+                ),
+            ),
+        ),
+        "indexed check failed",
+    );
+    let actual = method_check();
+    testing::assert(header.ok);
+    testing::assert_eq(header.mode, "type-check-indexed");
+    testing::expect_ok(compare_indexed_info("a.go", actual, header, lines), "lossy check");
+    let original = lines[1];
+    lines[1] = text::replace(original, "\"name\":\"S\"", "\"name\":\"Altered\"");
+    let message = testing::expect_err(
+        compare_indexed_info("a.go", actual, header, lines),
+        "modified type matched",
+    );
+    testing::assert(message.contains("Altered"));
+    testing::assert(message.contains("type.name"));
+    lines[1] = original;
+    lines.push("{}");
+    testing::assert_err(compare_indexed_info("a.go", actual, header, lines));
+    lines.truncate(3);
+    testing::assert_err(compare_indexed_info("a.go", actual, header, lines))
+}
+
+fn batch_check(lines: Vec[string]) -> Result[(), string] {
+    let check = IndexedCheck {
+        file: "case.go",
+        lines,
+        position: Ref::new(0),
+        table: Vec::from_array([testing::expect_ok(json::parse("{\"kind\":\"Basic\"}"), "type")]),
+    };
+    compare_indexed_section(check, "types", Vec::from_array([number_value(1), number_value(2)]))
+}
+
+#[test]
+fn indexed_checks_reject_truncation_and_invalid_references() -> () {
+    let first = "{\"section\":\"types\",\"final\":false,\"rows\":[1]}";
+    let second = "{\"section\":\"types\",\"final\":true,\"rows\":[2]}";
+    testing::assert_ok(batch_check(Vec::from_array([first, second])));
+    testing::assert_err(batch_check(Vec::from_array([first])));
+    testing::assert_err(batch_check(Vec::from_array([first, first])));
+    testing::assert_err(
+        batch_check(Vec::from_array([first, text::replace(second, "types", "defs")])),
+    );
+    testing::assert_err(batch_check(Vec::from_array([first, text::replace(second, "[2]", "[]")])));
+    testing::assert_err(
+        batch_check(Vec::from_array([first, text::replace(second, "[2]", "[2,3]")])),
+    );
+    for reference in["0", "-1", "2", "null", "true"] {
+        let item = "[{\"type_ref\":" + reference + "}]";
+        let message = testing::expect_err(
+            batch_check(Vec::from_array([first, text::replace(second, "[2]", item)])),
+            "accepted invalid reference",
+        );
+        testing::assert(message.contains("type reference"))
+    }
+}
