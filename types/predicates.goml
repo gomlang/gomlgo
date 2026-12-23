@@ -1,5 +1,7 @@
 package types;
 
+use std::collections;
+
 struct TypePair {
     left: TypeId,
     right: TypeId,
@@ -498,53 +500,49 @@ pub fn supports_add(world: World, value: TypeId) -> bool {
     }
 }
 
-pub fn comparable(world: World, value: TypeId) -> bool {
-    match type_data(world, unalias(world, value)) {
-        TypeData { id: _, kind: TypeKind::TypeParam { object: _, constraint: _, index: _ } } => return type_set_strictly_comparable(
+fn comparable_inner(world: World, value: TypeId, seen: Option[collections::HashSet[isize]]) -> bool {
+    let base = underlying(world, value);
+    let kind = type_data(world, base).kind;
+    match kind {
+        TypeKind::Invalid | TypeKind::Pointer { element: _ } | TypeKind::Chan {
+            direction: _,
+            element: _,
+        } | TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => return true,
+        TypeKind::Basic { basic, name: _, untyped: _ } => return basic != BasicKind::UntypedNil,
+        TypeKind::TypeParam { object: _, constraint: _, index: _ } => return type_set_strictly_comparable(
             world,
             value,
         ),
-        _ => {},
+        TypeKind::Array { length: _, element: _ } | TypeKind::Struct { fields: _ } => {},
+        _ => return false,
     }
-    match type_data(world, underlying(world, value)) {
-        TypeData { id: _, kind: TypeKind::Invalid } => true,
-        TypeData {
-            id: _,
-            kind: TypeKind::Basic { basic: BasicKind::UntypedNil, name: _, untyped: _ },
-        } => {
-            false
-        },
-        TypeData { id: _, kind: TypeKind::Basic { basic: _, name: _, untyped: _ } } => true,
-        TypeData { id: _, kind: TypeKind::Array { length: _, element } } => {
-            comparable(world, element)
-        },
-        TypeData { id: _, kind: TypeKind::Struct { fields } } => {
+    let visited = match seen {
+        Some(visited) => visited,
+        None => collections::HashSet::new(),
+    };
+    if !visited.insert(base.value) {
+        return true
+    }
+    match kind {
+        TypeKind::Array { length: _, element } => comparable_inner(
+            world,
+            element,
+            Option::Some(visited),
+        ),
+        TypeKind::Struct { fields } => {
             for field in fields {
-                if !comparable(world, field.variable.type_id) {
+                if !comparable_inner(world, field.variable.type_id, Option::Some(visited)) {
                     return false
                 }
             }
             true
         },
-        TypeData { id: _, kind: TypeKind::Pointer { element: _ } } | TypeData {
-            id: _,
-            kind: TypeKind::Chan { direction: _, element: _ },
-        } | TypeData {
-            id: _,
-            kind: TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ },
-        } => true,
-        TypeData { id: _, kind: TypeKind::TypeParam { object: _, constraint, index: _ } } => match type_data(
-            world,
-            underlying(world, constraint),
-        ) {
-            TypeData {
-                id: _,
-                kind: TypeKind::Interface { methods: _, embeddeds: _, comparable, implicit: _ },
-            } => comparable,
-            _ => false,
-        },
         _ => false,
     }
+}
+
+pub fn comparable(world: World, value: TypeId) -> bool {
+    comparable_inner(world, value, Option::None)
 }
 
 fn is_nilable(world: World, value: TypeId) -> bool {
