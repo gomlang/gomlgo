@@ -254,6 +254,9 @@ fn scalar_map_keys_keep_the_full_integer_and_presence_flag() -> () {
         go_types::basic_type(state.program.world, "int"),
         "missing int",
     );
+    let code = scalar_layout_code(
+        ScalarLayout { kind: ScalarKind::Integer, width: 64, signed: true },
+    );
     let collision: u64 = 0xce965057aff69570;
     let keys = Vec::from_array([11.to_u64(), collision]);
     for bits in keys {
@@ -261,7 +264,7 @@ fn scalar_map_keys_keep_the_full_integer_and_presence_flag() -> () {
         testing::assert_ok(map_set(state, handle, value, value))
     }
     for bits in keys {
-        let key = IntegerMapKey { bits };
+        let key = IntegerMapKey { bits, code };
         let (value, found) = testing::expect_ok(
             map_lookup(state, handle, key, int_type),
             "lookup failed",
@@ -275,4 +278,10 @@ fn scalar_map_keys_keep_the_full_integer_and_presence_flag() -> () {
         );
         testing::assert(!present)
     }
+}
+
+#[test]
+fn integer_map_updates_and_deletes_preserve_key_semantics() -> () {
+    assert_matches_go("map_update_keys");
+    assert_matches_go("map_delete_keys")
 }
