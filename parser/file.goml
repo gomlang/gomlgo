@@ -1,6 +1,7 @@
 package parser;
 
 use gomlgo::ast;
+use gomlgo::scanner;
 use gomlgo::token;
 use std::bytes;
 
@@ -364,16 +365,22 @@ pub fn parse_file_bytes(source: bytes::Bytes) -> ParseResult {
     result(parser, Option::Some(root))
 }
 
-pub fn parse_file_bytes_without_comments(source: bytes::Bytes) -> ParseResult {
-    let parser = parser_new_with_mode(source, false, false);
+pub fn parse_file_with_source_text(source: bytes::Bytes, skip_function_bodies: bool) -> (
+    ParseResult,
+    Option[string],
+) {
+    let parser = parser_new_with_mode(source, false, skip_function_bodies);
     let root = parse_file_node(parser);
-    result(parser, Option::Some(root))
+    let text = parser.scanner_cursor.and_then(|cursor| scanner::cursor_source_text(cursor));
+    (result(parser, Option::Some(root)), text)
+}
+
+pub fn parse_file_bytes_without_comments(source: bytes::Bytes) -> ParseResult {
+    parse_file_with_source_text(source, false).0
 }
 
 pub fn parse_file_bytes_without_bodies(source: bytes::Bytes) -> ParseResult {
-    let parser = parser_new_with_mode(source, false, true);
-    let root = parse_file_node(parser);
-    result(parser, Option::Some(root))
+    parse_file_with_source_text(source, true).0
 }
 
 pub fn parse_file(source: string) -> ParseResult {

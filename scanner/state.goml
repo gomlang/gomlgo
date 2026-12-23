@@ -357,6 +357,10 @@ pub fn next_token(cursor: Scanner) -> gomlgo::token::Token {
     scan_one(cursor)
 }
 
+pub fn cursor_source_text(cursor: Scanner) -> Option[string] {
+    cursor.source_string
+}
+
 pub fn cursor_diagnostics(cursor: Scanner) -> Vec[diagnostic::Diagnostic] {
     cursor.diagnostics
 }

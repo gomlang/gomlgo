@@ -9,8 +9,6 @@ use gomlgo::types as go_types;
 use std::collections;
 use std::num;
 use std::text;
-use std::utf8;
-use utf8::BytesUtf8;
 
 struct PendingValue {
     object: go_types::ObjectId,
@@ -6030,14 +6028,13 @@ pub fn prepare_package(config: CheckConfig, input: PackageInput) -> PreparedPack
     let source_texts: Vec[(string, string)] = Vec::new();
     for file in input.files {
         source_lengths.push((file.name, file.source.len()));
-        if let Ok(text) = file.source.to_string_utf8() {
+        let (parsed, source_text) = parser::parse_file_with_source_text(
+            file.source,
+            config.exported_api_only,
+        );
+        if let Some(text) = source_text {
             source_texts.push((file.name, text))
         }
-        let parsed = if config.exported_api_only {
-            parser::parse_file_bytes_without_bodies(file.source)
-        } else {
-            parser::parse_file_bytes_without_comments(file.source)
-        };
         for value in parsed.diagnostics {
             diagnostics.push(
                 CheckDiagnostic {
