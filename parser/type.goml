@@ -634,7 +634,7 @@ fn parse_chan_type(parser: Parser) -> ast::Node {
 fn parse_parenthesized_type(parser: Parser) -> ast::Node {
     let left = expect(parser, token::Kind::Lparen);
     let type_value = parse_type(parser);
-    let right = expect(parser, token::Kind::Rparen);
+    let right = close_parentheses(parser);
     ast::typed_node(
         ast::Kind::ParenExpr,
         left.start,

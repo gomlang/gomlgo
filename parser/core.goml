@@ -243,6 +243,14 @@ fn expect(parser: Parser, kind: token::Kind) -> token::Token {
     }
 }
 
+fn close_parentheses(parser: Parser) -> token::Token {
+    let closing = expect(parser, token::Kind::Rparen);
+    if closing.synthetic && !eof(parser) {
+        let _ = advance(parser);
+    }
+    closing
+}
+
 fn report(parser: Parser, offset: isize, message: string) -> () {
     if parser.diagnostics.len() < DIAGNOSTIC_LIMIT {
         parser.diagnostics.push(diagnostic::make(message, offset))

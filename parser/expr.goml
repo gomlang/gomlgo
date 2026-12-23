@@ -35,11 +35,7 @@ fn unary_first(kind: token::Kind) -> bool {
 fn parse_expression_list(parser: Parser) -> Vec[ast::Node] {
     let values: Vec[ast::Node] = Vec::from_array([parse_expression(parser)]);
     while eat(parser, token::Kind::Comma).is_some() {
-        if expression_first(peek(parser)) {
-            values.push(parse_expression(parser))
-        } else {
-            break
-        }
+        values.push(parse_expression(parser))
     }
     values
 }
@@ -55,7 +51,7 @@ fn parse_operand(parser: Parser) -> ast::Node {
         parser.expr_level.set(saved_level + 1);
         let expression = parse_expression(parser);
         parser.expr_level.set(saved_level);
-        let right = expect(parser, token::Kind::Rparen);
+        let right = close_parentheses(parser);
         ast::typed_node(
             ast::Kind::ParenExpr,
             left.start,
