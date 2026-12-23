@@ -2078,6 +2078,44 @@ fn execute_scheduled_step(scheduler: Scheduler, goroutine_index: isize) -> Resul
     if current.message != "" {
         Result::Err(current.message)
     } else if current.present {
+        let state = scheduler.state;
+        let frame = scheduled.frame;
+        let block_id = frame.block.get().value;
+        let operation = state.sequential_operations[frame.function.value][block_id][current.index];
+        if operation.kind > 0 && operation.kind <= 18 {
+            let block = frame.blocks[block_id];
+            let message = if operation.kind == 18 {
+                execute_sequential_constant(
+                    state,
+                    frame,
+                    block,
+                    current.index,
+                    operation.source,
+                    operation.target,
+                )
+            } else {
+                execute_sequential_integer_binary(
+                    state,
+                    frame,
+                    block,
+                    current.index,
+                    operation.kind,
+                    operation.place,
+                    operation.source,
+                    operation.target,
+                )
+            };
+            if message == "" {
+                advance_scheduled(scheduled);
+                return Result::Ok(Option::None)
+            }
+            return finish_scheduled_instruction(
+                scheduler,
+                goroutine_index,
+                scheduled,
+                instruction_failure(state, message),
+            )
+        }
         execute_scheduled_instruction(
             scheduler,
             goroutine_index,
@@ -2087,6 +2125,31 @@ fn execute_scheduled_step(scheduler: Scheduler, goroutine_index: isize) -> Resul
     } else {
         let function = scheduler.state.program.functions[scheduled.frame.function.value];
         let block = function.blocks[scheduled.frame.block.get().value];
+        let branch = scheduler.state.sequential_terminators[scheduled.frame.function.value][scheduled.frame.block.get().value];
+        if branch.kind != 0 {
+            if !count_step(scheduler.state) {
+                scheduler.state.location.set(
+                    frame_location(scheduled.frame, block.terminator.location),
+                );
+                return Result::Err("instruction limit exceeded")
+            }
+            let target = if branch.kind == 1
+                || boolean_register(scheduled.frame, bytecode::register_id(branch.condition))? {
+                branch.first
+            } else {
+                branch.second
+            };
+            scheduled.frame.block_arguments.clear();
+            enter_block(
+                function,
+                scheduled.frame,
+                bytecode::block_id(target),
+                scheduled.frame.block_arguments,
+            )?;
+            scheduled.instruction.set(0);
+            scheduled.waiting.set(false);
+            return Result::Ok(Option::None)
+        }
         match execute_terminator(scheduler.state, scheduled.frame, block.terminator)? {
             FunctionControl::Jump { target, arguments } => {
                 enter_block_registers(function, scheduled.frame, target, arguments)?;
