@@ -51,3 +51,21 @@ fn copies_overlapping_boolean_slices_and_traps_impossible_allocations() -> () {
 fn retains_string_slice_aliases_and_bytes_through_overlapping_copies() -> () {
     assert_matches_go("string_storage")
 }
+
+#[test]
+fn captured_locals_do_not_accumulate_in_the_cell_arena() -> () {
+    let program = load_bytecode("captured_lifetimes");
+    let state = testing::expect_ok(
+        initialize_state(program, default_config()),
+        "VM initialization failed",
+    );
+    let count = state.memory.length.get();
+    match testing::expect_ok(execute_program(state), "capture execution failed") {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail("captured program did not return"),
+    }
+    testing::assert_eq(state.memory.length.get(), count);
+    testing::assert(state.memory.frame_cells.is_empty());
+    assert_program_matches_go("captured_lifetimes", program);
+    assert_matches_go("captured_lifetimes_scheduled")
+}

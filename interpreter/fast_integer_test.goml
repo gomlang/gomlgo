@@ -92,20 +92,25 @@ fn preserves_defer_arguments_order_recovery_and_limits() -> () {
 fn snapshots_integer_captures_for_addresses_defers_and_interfaces() -> () {
     assert_matches_go("integer_capture");
     let memory = new_memory();
+    let initial = integer_value(1.to_u64(), 8, true);
+    check_integer_snapshot(memory, allocate_cell(memory, initial));
+    check_integer_snapshot(memory, allocate_heap_cell(memory, initial))
+}
+
+fn check_integer_snapshot(memory: Memory, cell: CellId) -> () {
     let layout = ScalarLayout { width: 8, signed: true, kind: ScalarKind::Integer };
-    let cell = allocate_cell(memory, integer_value(1.to_u64(), 8, true));
     let place = root_place(cell);
-    set_captured_integer(memory, cell.value, 259.to_u64(), layout);
+    set_captured_integer(memory, cell, 259.to_u64(), layout);
     let old = testing::expect_ok(load_place(memory, place), "capture snapshot failed");
     let heap = heap_place(memory, old);
-    set_captured_integer(memory, cell.value, 261.to_u64(), layout);
+    set_captured_integer(memory, cell, 261.to_u64(), layout);
     let (saved, _, _) = testing::expect_ok(integer_bits(old), "snapshot is not an integer");
     let (stored, _, _) = testing::expect_ok(
         integer_bits(testing::expect_ok(load_place(memory, heap), "heap snapshot failed")),
         "stored snapshot is not an integer",
     );
     let (current, _, _) = testing::expect_ok(
-        integer_bits(cell_value(memory, cell.value)),
+        integer_bits(cell_value(memory, cell)),
         "updated capture is not an integer",
     );
     testing::assert_eq(saved, 3.to_u64());
@@ -116,7 +121,7 @@ fn snapshots_integer_captures_for_addresses_defers_and_interfaces() -> () {
         "capture overwrite failed",
     );
     testing::assert_eq(
-        testing::expect_some(captured_integer(memory, cell.value, layout), "lost capture"),
+        testing::expect_some(captured_integer(memory, cell, layout), "lost capture"),
         9.to_u64(),
     )
 }
@@ -137,6 +142,6 @@ fn excludes_noninteger_calls_and_captures_from_integer_plans() -> () {
     let memory = new_memory();
     let cell = allocate_cell(memory, integer_value(1.to_u64(), 32, false));
     let layout = ScalarLayout { width: 32, signed: false, kind: ScalarKind::Float };
-    testing::assert(captured_integer(memory, cell.value, layout).is_none());
+    testing::assert(captured_integer(memory, cell, layout).is_none());
     assert_program_matches_go("scalar_dispatch", program)
 }
