@@ -204,3 +204,29 @@ func TestNativeAggregateAssignment(t *testing.T) {
 		t.Fatal("invalid native aggregate assignment succeeded")
 	}
 }
+
+func TestNativeInterfaceTypeInformation(t *testing.T) {
+	for _, test := range []struct {
+		value any
+		name  string
+	}{
+		{[]int{1}, "[]int"},
+		{[]byte(nil), "[]uint8"},
+		{[]string{"x"}, "[]string"},
+		{[]time.Time{}, ""},
+	} {
+		path, name := DynamicType(ValueOf(test.value))
+		if path != "" || name != test.name {
+			t.Fatalf("native slice %T reported as %q.%q", test.value, path, name)
+		}
+	}
+	var cause error = errors.New("marker")
+	for _, current := range []reflect.Value{ValueOf(cause), reflect.ValueOf(&cause).Elem()} {
+		if !ImplementsError(current) {
+			t.Fatal("native error was not recognized")
+		}
+	}
+	if ImplementsError(ValueOf("marker")) || ImplementsError(ValueOf(nil)) {
+		t.Fatal("non-error native value reported as error")
+	}
+}

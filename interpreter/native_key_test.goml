@@ -47,3 +47,8 @@ fn native_pointer_identity_matches_go() -> () {
 fn native_pointer_fields_match_go() -> () {
     assert_native_keys_match_go("native_pointer_fields")
 }
+
+#[test]
+fn native_dynamic_assertions_match_go() -> () {
+    assert_native_keys_match_go("native_dynamic_assertions")
+}
