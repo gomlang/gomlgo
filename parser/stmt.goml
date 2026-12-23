@@ -158,17 +158,6 @@ fn skip_block_statement(parser: Parser) -> ast::Node {
     block_node(left.start, Vec::new(), right)
 }
 
-fn unparenthesized_call_expression(value: ast::Node) -> ast::Node {
-    if ast::kind_equal(value.kind, ast::Kind::ParenExpr) {
-        match ast::get_node(value, "x") {
-            Some(inner) => unparenthesized_call_expression(inner),
-            None => value,
-        }
-    } else {
-        value
-    }
-}
-
 fn parse_go_or_defer(parser: Parser, deferred: bool) -> ast::Node {
     let keyword = advance(parser);
     let parsed_call = parse_expression(parser);
@@ -183,7 +172,7 @@ fn parse_go_or_defer(parser: Parser, deferred: bool) -> ast::Node {
             parsed_call.span.start,
             "expression in " + statement + " must not be parenthesized",
         );
-        unparenthesized_call_expression(parsed_call)
+        unparenthesized_expression(parsed_call)
     } else {
         parsed_call
     };
@@ -280,35 +269,51 @@ fn parse_if_statement(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::If);
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(-1);
-    let missing_first = at(parser, token::Kind::Lbrace);
-    let first = if missing_first {
-        bad_stmt(current(parser).start, current(parser).start)
+    let mut initialization = if at(parser, token::Kind::Lbrace)
+        || at(parser, token::Kind::Semicolon) {
+        Option::None
     } else {
-        parse_simple_statement(parser)
-    };
-    let mut initialization: Option[ast::Node] = Option::None;
-    let condition = if missing_first {
-        report(parser, current(parser).start, "missing condition in if statement");
-        bad_expr(current(parser).start, current(parser).start)
-    } else {
-        match eat(parser, token::Kind::Semicolon) {
-            Some(separator) => {
-                initialization = Option::Some(first);
-                if at(parser, token::Kind::Lbrace) {
-                    report(parser, separator.start, "missing condition in if statement");
-                    bad_expr(current(parser).start, current(parser).start)
-                } else {
-                    parse_expression(parser)
-                }
-            },
-            None => match expression_from_statement(first) {
-                Some(value) => value,
-                None => {
-                    report(parser, first.span.start, "expected boolean expression");
-                    bad_expr(first.span.start, first.span.end)
-                },
-            },
+        if eat(parser, token::Kind::Var).is_some() {
+            report(parser, current(parser).start, "var declaration not allowed in if initializer")
         }
+        Option::Some(parse_simple_statement(parser))
+    };
+    let separator = current(parser);
+    let condition_statement = if at(parser, token::Kind::Lbrace) {
+        let first = initialization;
+        initialization = Option::None;
+        first
+    } else {
+        let _ = expect(parser, token::Kind::Semicolon);
+        if !token::equal(separator.kind, token::Kind::Semicolon) && !eof(parser) {
+            let _ = advance(parser);
+        }
+        if at(parser, token::Kind::Lbrace) {
+            Option::None
+        } else {
+            Option::Some(parse_simple_statement(parser))
+        }
+    };
+    let condition = match condition_statement {
+        Some(statement) => match expression_from_statement(statement) {
+            Some(value) => value,
+            None => {
+                report(parser, statement.span.start, "expected boolean expression");
+                bad_expr(statement.span.start, statement.span.end)
+            },
+        },
+        None => {
+            report(
+                parser,
+                separator.start,
+                if separator.literal == "\n" {
+                    "unexpected newline, expecting { after if clause"
+                } else {
+                    "missing condition in if statement"
+                },
+            );
+            bad_expr(current(parser).start, current(parser).start)
+        },
     };
     parser.expr_level.set(saved_level);
     let body = parse_block_statement(parser);

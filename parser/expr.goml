@@ -332,6 +332,30 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node]) -> ast
     )
 }
 
+fn unparenthesized_expression(value: ast::Node) -> ast::Node {
+    if ast::kind_equal(value.kind, ast::Kind::ParenExpr) {
+        match ast::get_node(value, "x") {
+            Some(inner) => unparenthesized_expression(inner),
+            None => value,
+        }
+    } else {
+        value
+    }
+}
+
+fn composite_literal_type(parser: Parser, expression: ast::Node) -> bool {
+    let inner = unparenthesized_expression(expression);
+    let allowed = match inner.kind {
+        ArrayType | StructType | MapType => true,
+        BadExpr | Ident | SelectorExpr | IndexExpr | IndexListExpr => parser.expr_level.get() >= 0,
+        _ => false,
+    };
+    if allowed && ast::kind_equal(expression.kind, ast::Kind::ParenExpr) {
+        report(parser, inner.span.start, "cannot parenthesize type in composite literal")
+    }
+    allowed
+}
+
 fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
     let mut expression = initial;
     let mut continuing = true;
@@ -342,11 +366,7 @@ fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
             expression = parse_index_slice_or_instance(parser, expression);
         } else if at(parser, token::Kind::Lparen) {
             expression = parse_call(parser, expression);
-        } else if at(parser, token::Kind::Lbrace)
-            && (parser.expr_level.get() >= 0
-                || ast::kind_equal(expression.kind, ast::Kind::ArrayType)
-                || ast::kind_equal(expression.kind, ast::Kind::StructType)
-                || ast::kind_equal(expression.kind, ast::Kind::MapType)) {
+        } else if at(parser, token::Kind::Lbrace) && composite_literal_type(parser, expression) {
             expression = parse_composite_literal(parser, Option::Some(expression));
         } else {
             continuing = false;

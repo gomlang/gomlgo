@@ -168,7 +168,11 @@ fn parse_array_type(parser: Parser) -> ast::Node {
             ),
         )
     } else {
-        Option::Some(parse_expression(parser))
+        let saved_level = parser.expr_level.get();
+        parser.expr_level.set(saved_level + 1);
+        let length = parse_expression(parser);
+        parser.expr_level.set(saved_level);
+        Option::Some(length)
     };
     let _ = expect(parser, token::Kind::Rbrack);
     let element = parse_type(parser);
