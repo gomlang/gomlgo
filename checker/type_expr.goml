@@ -3,6 +3,8 @@ package checker;
 use gomlgo::constant;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
+use std::cmp;
+use std::collections;
 
 struct TypeParameterBinding {
     object: go_types::ObjectId,
@@ -1088,49 +1090,18 @@ fn resolve_function_signature(
     }
 }
 
-fn interface_method_object(state: CheckState, methods: Vec[go_types::ObjectId], name: string) -> Option[
-    go_types::ObjectId,
-] {
-    for method in methods {
-        match go_types::get_object(state.world, method) {
-            Some(value) => if value.name == name {
-                return Option::Some(method)
-            },
-            None => {},
-        }
-    }
-    Option::None
-}
-
-fn interface_method_name(state: CheckState, method: go_types::ObjectId) -> string {
-    match go_types::get_object(state.world, method) {
-        Some(object) => object.name,
-        None => "",
-    }
-}
-
-fn interface_method_occurrence(
+fn remember_interface_method(
     state: CheckState,
-    methods: Vec[InterfaceMethodOccurrence],
+    occurrences: HashMap[string, InterfaceMethodOccurrence],
     method: go_types::ObjectId,
+    node: syntax::NodeId,
 ) -> Option[InterfaceMethodOccurrence] {
-    let Some(value) = go_types::get_object(state.world, method) else {
-        return Option::None;
-    };
-    for existing in methods {
-        match go_types::get_object(state.world, existing.method) {
-            Some(existing_object) => if go_types::method_name_identical(
-                value.name,
-                value.owner,
-                existing_object.name,
-                existing_object.owner,
-            ) {
-                return Option::Some(existing)
-            },
-            None => {},
-        }
+    let key = go_types::method_identity_key(state.world.objects[method.value]);
+    let existing = occurrences[key];
+    if existing.is_none() {
+        occurrences[key] = InterfaceMethodOccurrence { method, node };
     }
-    Option::None
+    existing
 }
 
 fn report_interface_overlap(
@@ -1156,17 +1127,11 @@ fn report_interface_overlap(
 }
 
 fn sort_interface_methods(state: CheckState, methods: Vec[go_types::ObjectId]) -> () {
-    for index in 1..methods.len() {
-        let mut current = index;
-        while current > 0
-            && interface_method_name(state, methods[current])
-                < interface_method_name(state, methods[current - 1]) {
-            let previous = methods[current - 1];
-            methods[current - 1] = methods[current];
-            methods[current] = previous;
-            current -= 1;
-        }
-    }
+    let objects = state.world.objects;
+    collections::stable_sort_by_ordering(
+        methods,
+        |left, right| cmp::compare(objects[left.value].name, objects[right.value].name),
+    )
 }
 
 fn set_interface_method_receivers(
@@ -1326,7 +1291,8 @@ fn resolve_interface_type(
     methods_node: syntax::NodeId,
 ) -> go_types::TypeId {
     let methods: Vec[go_types::ObjectId] = Vec::new();
-    let method_occurrences: Vec[InterfaceMethodOccurrence] = Vec::new();
+    let method_occurrences: HashMap[string, InterfaceMethodOccurrence] = HashMap::new();
+    let method_declarations: HashMap[string, go_types::ObjectId] = HashMap::new();
     let embeddeds: Vec[go_types::TypeId] = Vec::new();
     let mut comparable = false;
     let mut invalid_type_set = false;
@@ -1421,7 +1387,12 @@ fn resolve_interface_type(
                     comparable = true;
                 } else {
                     for method in go_types::interface_methods(state.world, embedded) {
-                        match interface_method_occurrence(state, method_occurrences, method) {
+                        match remember_interface_method(
+                            state,
+                            method_occurrences,
+                            method,
+                            type_node,
+                        ) {
                             Some(existing) => {
                                 let same_signature = match (
                                     go_types::get_object(state.world, existing.method),
@@ -1439,13 +1410,11 @@ fn resolve_interface_type(
                                         state,
                                         type_node,
                                         existing.node,
-                                        interface_method_name(state, method),
+                                        state.world.objects[method.value].name,
                                     )
                                 }
                             },
-                            None => method_occurrences.push(
-                                InterfaceMethodOccurrence { method, node: type_node },
-                            ),
+                            None => {},
                         }
                     }
                 }
@@ -1480,7 +1449,7 @@ fn resolve_interface_type(
                     for name_node in names {
                         let name = identifier(state, name_node).unwrap_or("");
                         if name != "_" {
-                            let existing_method = interface_method_object(state, methods, name);
+                            let existing_method = method_declarations[name];
                             match existing_method {
                                 Some(existing) => if state.active_type_objects.is_empty() {
                                     diagnostic(state, name_node, "duplicate method " + name, false);
@@ -1522,10 +1491,12 @@ fn resolve_interface_type(
                             match existing_method {
                                 Some(_) => {},
                                 None => {
-                                    match interface_method_occurrence(
+                                    method_declarations[name] = object;
+                                    match remember_interface_method(
                                         state,
                                         method_occurrences,
                                         object,
+                                        name_node,
                                     ) {
                                         Some(existing) => {
                                             let same_signature = match go_types::get_object(
@@ -1549,12 +1520,7 @@ fn resolve_interface_type(
                                                 )
                                             }
                                         },
-                                        None => method_occurrences.push(
-                                            InterfaceMethodOccurrence {
-                                                method: object,
-                                                node: name_node,
-                                            },
-                                        ),
+                                        None => {},
                                     };
                                 },
                             }

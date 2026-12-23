@@ -1,5 +1,8 @@
 package types;
 
+use std::cmp;
+use std::collections;
+
 pub struct Selection {
     pub object: ObjectId,
     pub index: Vec[isize],
@@ -57,16 +60,14 @@ fn pointer_indirection_forbidden(world: World, value: TypeId) -> bool {
     }
 }
 
-fn name_seen(world: World, values: Vec[ObjectId], name: string, owner: Option[PackageId]) -> bool {
-    for object_id in values {
-        if valid_object_id(world, object_id) {
-            let object = world.objects[object_id.value];
-            if method_name_identical(object.name, object.owner, name, owner) {
-                return true
-            }
-        }
+pub fn method_identity_key(method: Object) -> string {
+    if method.exported {
+        return method.name
     }
-    false
+    match method.owner {
+        Some(owner) => f"{owner.value}.{method.name}",
+        None => "." + method.name,
+    }
 }
 
 pub fn method_name_identical(
@@ -78,24 +79,27 @@ pub fn method_name_identical(
     left_name == right_name && (is_exported(left_name) || same_package(left_owner, right_owner))
 }
 
-fn interface_methods_inner(world: World, value: TypeId, visited: Vec[TypeId], result: Vec[ObjectId]) -> () {
+fn interface_methods_inner(
+    world: World,
+    value: TypeId,
+    visited: collections::HashSet[isize],
+    names: collections::HashSet[string],
+    result: Vec[ObjectId],
+) -> () {
     let resolved = underlying(world, value);
-    if type_seen(visited, resolved) {
+    if !visited.insert(resolved.value) {
         return
     }
-    visited.push(resolved);
     match type_data(world, resolved).kind {
         TypeKind::Interface { methods, embeddeds, comparable: _, implicit: _ } => {
             for method in methods {
-                if valid_object_id(world, method) {
-                    let object = world.objects[method.value];
-                    if !name_seen(world, result, object.name, object.owner) {
-                        result.push(method)
-                    }
+                if valid_object_id(world, method)
+                    && names.insert(method_identity_key(world.objects[method.value])) {
+                    result.push(method)
                 }
             }
             for embedded in embeddeds {
-                interface_methods_inner(world, embedded, visited, result)
+                interface_methods_inner(world, embedded, visited, names, result)
             }
         },
         _ => {},
@@ -103,36 +107,34 @@ fn interface_methods_inner(world: World, value: TypeId, visited: Vec[TypeId], re
 }
 
 fn interface_method_order_key(world: World, value: ObjectId) -> string {
-    if valid_object_id(world, value) {
-        let object = world.objects[value.value];
-        if is_exported(object.name) {
-            object.name
-        } else {
-            match object.owner {
-                Some(owner) => match get_package(world, owner) {
-                    Some(pkg) => pkg.path + "." + object.name,
-                    None => object.name,
-                },
-                None => object.name,
+    let object = world.objects[value.value];
+    if !object.exported {
+        if let Some(owner) = object.owner {
+            if let Some(pkg) = get_package(world, owner) {
+                return pkg.path + "." + object.name
             }
         }
-    } else {
-        ""
     }
+    object.name
 }
 
 pub fn interface_methods(world: World, value: TypeId) -> Vec[ObjectId] {
     let result: Vec[ObjectId] = Vec::new();
-    interface_methods_inner(world, value, Vec::new(), result);
-    for index in 1..result.len() {
-        let mut current = index;
-        while current > 0
-            && interface_method_order_key(world, result[current])
-                < interface_method_order_key(world, result[current - 1]) {
-            let previous = result[current - 1];
-            result[current - 1] = result[current];
-            result[current] = previous;
-            current -= 1;
+    interface_methods_inner(
+        world,
+        value,
+        collections::HashSet::new(),
+        collections::HashSet::new(),
+        result,
+    );
+    if result.len() > 1 {
+        let ordered: Vec[(string, ObjectId)] = Vec::with_capacity(result.len());
+        for method in result {
+            ordered.push((interface_method_order_key(world, method), method))
+        }
+        collections::stable_sort_by_ordering(ordered, |left, right| cmp::compare(left.0, right.0));
+        for index in 0..result.len() {
+            result[index] = ordered[index].1;
         }
     }
     result
