@@ -1,5 +1,6 @@
 package bytecode;
 
+use gomlgo::execution;
 use gomlgo::types as go_types;
 use std::collections;
 
@@ -2577,6 +2578,16 @@ pub fn verify(program: BytecodeProgram) -> Vec[VerifyDiagnostic] {
             report(diagnostics, Option::None, Option::None, -1, "global metadata is invalid")
         } else {
             let object = program.world.objects[global.object.value];
+            if global.embedded_content.is_some()
+                && !execution::valid_embedded_scalar_type(program.world, global.type_id) {
+                report(
+                    diagnostics,
+                    Option::None,
+                    Option::None,
+                    -1,
+                    "embedded global must have string or byte slice type",
+                )
+            }
             if object.kind != go_types::ObjectKind::Var {
                 report(
                     diagnostics,

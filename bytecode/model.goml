@@ -511,6 +511,7 @@ pub struct Global {
     pub object: go_types::ObjectId,
     pub name: string,
     pub type_id: go_types::TypeId,
+    pub embedded_content: Option[string],
 }
 
 pub struct NativeCall {

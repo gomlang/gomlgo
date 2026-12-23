@@ -9774,7 +9774,16 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         fast_functions: fast_functions(program),
     };
     for global in state.program.globals {
-        state.globals.push(allocate_cell(memory, runtime_zero_value(state, global.type_id)?))
+        let value = match global.embedded_content {
+            Some(content) => if basic_kind(state.program.world, global.type_id)
+                == Option::Some(go_types::BasicKind::String) {
+                Value::Local(LocalValue::String(content))
+            } else {
+                string_to_slice(state, content, global.type_id)?
+            },
+            None => runtime_zero_value(state, global.type_id)?,
+        };
+        state.globals.push(allocate_cell(memory, value))
     }
     Result::Ok(state)
 }

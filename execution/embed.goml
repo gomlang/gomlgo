@@ -63,7 +63,16 @@ fn standalone_directive(source: string, start: isize) -> bool {
     true
 }
 
-fn embedded_content(package_value: GoListPackage, name: string) -> Result[string, string] {
+struct EmbeddedFiles {
+    package_value: GoListPackage,
+    contents: HashMap[string, string],
+}
+
+fn embedded_content(files: EmbeddedFiles, name: string) -> Result[string, string] {
+    if let Some(content) = files.contents[name] {
+        return Result::Ok(content)
+    }
+    let package_value = files.package_value;
     let directory = package_value.directory;
     let filename = path::join(directory, name);
     let actual = match package_value.overlay.and_then(|entries| entries[filename]) {
@@ -74,13 +83,14 @@ fn embedded_content(package_value: GoListPackage, name: string) -> Result[string
     };
     let (content, error) = read_embedded_file(directory, actual);
     if error == "" {
+        files.contents[name] = content;
         Result::Ok(content)
     } else {
         Result::Err(error)
     }
 }
 
-fn valid_embed_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
+pub fn valid_embedded_scalar_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
     match go_types::type_data(world, go_types::underlying(world, type_id)).kind {
         go_types::TypeKind::Basic { basic: go_types::BasicKind::String, .. } => true,
         go_types::TypeKind::Slice { element } => go_types::basic_kind(world, element)
@@ -104,7 +114,7 @@ fn embed_filesystem_type(world: go_types::World, type_id: go_types::TypeId) -> b
 }
 
 fn resolve_embed(
-    package_value: GoListPackage,
+    embedded: EmbeddedFiles,
     checked: checker::CheckResult,
     index: TypeInfoIndex,
     source: string,
@@ -145,6 +155,7 @@ fn resolve_embed(
         return Result::Err("go:embed cannot apply to var with initializer")
     }
     let type_node = type_node.ok_or("go:embed cannot apply to var without type")?;
+    let package_value = embedded.package_value;
     let version = checker_language_version(package_value);
     if num::parse_int_structured(version.byte_slice(4, version.byte_len())).unwrap_or(26) < 16 {
         return Result::Err("go:embed requires go1.16 or later")
@@ -153,7 +164,7 @@ fn resolve_embed(
     let type_id = require_node_type(index, type_node)?.type_id;
     let world = checked.world;
     let filesystem = embed_filesystem_type(world, type_id);
-    if !filesystem && !valid_embed_type(world, type_id) {
+    if !filesystem && !valid_embedded_scalar_type(world, type_id) {
         return Result::Err(
             "go:embed cannot apply to var of type " + go_types::format_type(world, type_id),
         )
@@ -175,11 +186,11 @@ fn resolve_embed(
     let value = if filesystem {
         let assets: Vec[(string, string)] = Vec::with_capacity(files.len());
         for name in files {
-            assets.push((name, embedded_content(package_value, name)?))
+            assets.push((name, embedded_content(embedded, name)?))
         }
         EmbeddedValue::Files(assets)
     } else {
-        EmbeddedValue::Content(embedded_content(package_value, files[0])?)
+        EmbeddedValue::Content(embedded_content(embedded, files[0])?)
     };
     Result::Ok(Option::Some(EmbeddedVariable { node, object, value }))
 }
@@ -193,6 +204,7 @@ fn embedded_variables(
 ) -> Vec[EmbeddedVariable] {
     let variables: Vec[EmbeddedVariable] = Vec::new();
     let arena = checked.syntax.arena;
+    let embedded = EmbeddedFiles { package_value, contents: HashMap::new() };
     for file in checked.syntax.files {
         let Some(source) = checker::prepared_source_text(prepared, file) else {
             continue
@@ -225,7 +237,7 @@ fn embedded_variables(
                     continue
                 }
                 match resolve_embed(
-                    package_value,
+                    embedded,
                     checked,
                     index,
                     source,
