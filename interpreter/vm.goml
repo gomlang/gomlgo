@@ -141,7 +141,7 @@ struct FrameCallResult {
 }
 
 struct MapEntry {
-    hash: u64,
+    hash: Option[u64],
     key: Value,
     value: Value,
     generation: isize,
@@ -3694,70 +3694,74 @@ fn normalized_float_hash(bits: u64, width: isize) -> u64 {
     }
 }
 
-fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
-    match value {
-        Value::Local(LocalValue::Unit) => Result::Ok(3.to_u64()),
-        Value::Local(LocalValue::Bool(value)) => Result::Ok(
-            if value {
-                5.to_u64()
-            } else {
-                7.to_u64()
-            },
-        ),
-        Value::Local(LocalValue::Integer { bits, width: _, signed: _ }) => {
-            Result::Ok(hash_mix(11.to_u64(), bits))
+fn hash_value(state: VmState, value: Value) -> Result[Option[u64], string] {
+    let hash = match value {
+        Value::Local(LocalValue::Unit) => 3.to_u64(),
+        Value::Local(LocalValue::Bool(value)) => if value {
+            5.to_u64()
+        } else {
+            7.to_u64()
         },
-        Value::Local(LocalValue::Float { bits, width }) => Result::Ok(
-            hash_mix(width.to_u64(), normalized_float_hash(bits, width)),
-        ),
-        Value::Local(LocalValue::Complex { real, imaginary, width }) => Result::Ok(
+        Value::Local(LocalValue::Integer { bits, .. }) => hash_mix(11.to_u64(), bits),
+        Value::Local(LocalValue::Float { bits, width }) => {
+            if float_bits_nan(bits, width) {
+                return Result::Ok(Option::None)
+            }
+            hash_mix(width.to_u64(), normalized_float_hash(bits, width))
+        },
+        Value::Local(LocalValue::Complex { real, imaginary, width }) => {
+            if float_bits_nan(real, width / 2) || float_bits_nan(imaginary, width / 2) {
+                return Result::Ok(Option::None)
+            }
             hash_mix(
                 hash_mix(width.to_u64(), normalized_float_hash(real, width / 2)),
                 normalized_float_hash(imaginary, width / 2),
-            ),
-        ),
+            )
+        },
         Value::Local(LocalValue::String(value)) => {
             let mut result = 0x14650fb0739d0383.to_u64();
             for byte in value.to_vec() {
                 result = hash_mix(result, byte.to_u64());
             }
-            Result::Ok(result)
+            result
         },
-        Value::Local(LocalValue::Pointer(value)) => Result::Ok(
-            match value {
-                Some(place) => hash_place(place),
-                None => 13.to_u64(),
-            },
-        ),
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
+        Value::Local(LocalValue::Pointer(value)) => match value {
+            Some(place) => hash_place(place),
+            None => 13.to_u64(),
+        },
+        Value::Local(LocalValue::Aggregate { elements, .. }) => {
             let mut result = hash_mix(17.to_u64(), elements.len().to_u64());
+            let mut contains_nan = false;
             for element in elements {
-                result = hash_mix(result, hash_value(state, element)?);
+                match hash_value(state, element)? {
+                    Some(hash) => {
+                        result = hash_mix(result, hash);
+                    },
+                    None => {
+                        contains_nan = true;
+                    },
+                }
             }
-            Result::Ok(result)
+            if contains_nan {
+                return Result::Ok(Option::None)
+            }
+            result
         },
-        Value::Local(LocalValue::Channel(value)) => {
-            Result::Ok(hash_mix(19.to_u64(), value.to_u64()))
+        Value::Local(LocalValue::Channel(value)) => hash_mix(19.to_u64(), value.to_u64()),
+        Value::Interface { dynamic_type: None, .. } => 23.to_u64(),
+        Value::Interface { dynamic_type: Some(dynamic_type), value: Some(value), .. } => {
+            if !go_types::comparable(state.program.world, dynamic_type) {
+                return Result::Err("hash of unhashable type")
+            }
+            return hash_value(state, value.get())
         },
-        Value::Interface { static_type: _, dynamic_type: None, value: _ } => {
-            Result::Ok(23.to_u64())
-        },
-        Value::Interface { static_type: _, dynamic_type: Some(dynamic_type), value: Some(value) } => if go_types::comparable(
-            state.program.world,
-            dynamic_type,
-        ) {
-            Result::Ok(hash_mix(dynamic_type.value.to_u64(), hash_value(state, value.get())?))
-        } else {
-            Result::Err("hash of unhashable type")
-        },
-        Value::Interface { static_type: _, dynamic_type: Some(_), value: None } => {
-            Result::Err("interface value is missing")
-        },
-        Value::Local(LocalValue::Slice(_)) | Value::Local(LocalValue::BoolBacking(_)) | Value::Local(LocalValue::ByteBacking(_)) | Value::Local(LocalValue::SliceBacking(_)) | Value::Local(LocalValue::Map(_)) | Value::Local(LocalValue::Function(_),) => Result::Err(
-            "hash of unhashable type",
+        Value::Interface { dynamic_type: Some(_), value: None, .. } => return Result::Err(
+            "interface value is missing",
         ),
-        Value::Host { type_id: _, value: _ } => Result::Err("hash of native value is not supported"),
-    }
+        Value::Host { .. } => return Result::Err("hash of native value is not supported"),
+        _ => return Result::Err("hash of unhashable type"),
+    };
+    Result::Ok(Option::Some(hash))
 }
 
 fn map_bucket(map: MapValue, hash: u64) -> isize {
@@ -3777,20 +3781,25 @@ fn grow_map_buckets(map: MapValue) -> () {
         map.buckets.push(-1)
     }
     for index in 0..map.entries.len() {
-        let slot = map_bucket(map, map.entries[index].hash);
-        map.entries[index].next = map.buckets[slot];
-        map.buckets[slot] = index;
+        if let Some(hash) = map.entries[index].hash {
+            let slot = map_bucket(map, hash);
+            map.entries[index].next = map.buckets[slot];
+            map.buckets[slot] = index;
+        }
     }
 }
 
-fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Result[
+fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: Option[u64]) -> Result[
     (isize, isize),
     string,
 ] {
     if map.buckets.is_empty() {
         return Result::Ok((-1, -1))
     }
-    let mut index = map.buckets[map_bucket(map, hash)];
+    let Some(bits) = hash else {
+        return Result::Ok((-1, -1))
+    };
+    let mut index = map.buckets[map_bucket(map, bits)];
     let mut previous = -1;
     let mut visited = 0;
     while index >= 0 {
@@ -3838,7 +3847,10 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
     if map.free.is_empty() && map.entries.len() == map.buckets.len() {
         grow_map_buckets(map)
     }
-    let bucket = map_bucket(map, hash);
+    let bucket = match hash {
+        Some(bits) => map_bucket(map, bits),
+        None => -1,
+    };
     let generation = map.generation + 1;
     state.maps[id].generation = generation;
     let entry = MapEntry {
@@ -3846,7 +3858,11 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         key: copy_value(key),
         value: copy_value(value),
         generation,
-        next: map.buckets[bucket],
+        next: if bucket >= 0 {
+            map.buckets[bucket]
+        } else {
+            -1
+        },
     };
     let slot = match map.free.pop() {
         Some(index) => {
@@ -3859,7 +3875,9 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
             index
         },
     };
-    map.buckets[bucket] = slot;
+    if bucket >= 0 {
+        map.buckets[bucket] = slot;
+    }
     Result::Ok(())
 }
 
@@ -3874,11 +3892,11 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
         let next = map.entries[index].next;
         if previous >= 0 {
             map.entries[previous].next = next;
-        } else {
-            map.buckets[map_bucket(map, hash)] = next;
+        } else if let Some(bits) = hash {
+            map.buckets[map_bucket(map, bits)] = next;
         }
         map.entries[index] = MapEntry {
-            hash: 0.to_u64(),
+            hash: Option::None,
             key: Value::Local(LocalValue::Unit),
             value: Value::Local(LocalValue::Unit),
             generation: 0,

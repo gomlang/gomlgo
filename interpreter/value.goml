@@ -797,7 +797,8 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
         (
             Value::Interface { dynamic_type: Some(left_type), static_type: _, value: Some(left) },
             Value::Interface { dynamic_type: Some(right_type), static_type: _, value: Some(right) },
-        ) => if left_type.value != right_type.value {
+        ) => if left_type.value != right_type.value
+            && !go_types::identical(world, left_type, right_type) {
             Result::Ok(false)
         } else if !go_types::comparable(world, left_type) {
             Result::Err("comparing uncomparable type")

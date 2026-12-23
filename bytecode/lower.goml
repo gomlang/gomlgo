@@ -2255,6 +2255,18 @@ fn lower_call_arguments(
         }
     }
     let callable = match target {
+        CallTarget::Builtin(BuiltinKind::Delete) => {
+            if raw_arguments.len() != 2 {
+                return Result::Err("delete has an invalid call shape")
+            }
+            let map_type = builder.register_types[raw_arguments[0].value];
+            match go_types::get_type(builder.world, go_types::underlying(builder.world, map_type)) {
+                Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Map { key, value: _ } }) => {
+                    (Vec::from_array([map_type, key]), false)
+                },
+                _ => return Result::Err("delete requires a map"),
+            }
+        },
         CallTarget::Builtin(_) => (Vec::new(), false),
         _ => callable_parameters(builder, function_node)?,
     };
@@ -2506,12 +2518,13 @@ fn lower_composite_literal(
                     _ => return Result::Err("aggregate literal type is not supported"),
                 };
                 let lowered = lower_single_expression(builder, element)?;
-                values.push(
-                    AggregateElement {
-                        index: position,
-                        value: coerce_register(builder, element, lowered, target_type)?,
-                    },
-                )
+                let value = coerce_register(builder, element, lowered, target_type)?;
+                if let go_types::TypeKind::Struct { fields } = type_kind {
+                    if fields[position].variable.name == "_" {
+                        continue
+                    }
+                }
+                values.push(AggregateElement { index: position, value })
             },
         }
     }
