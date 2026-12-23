@@ -4,6 +4,8 @@ use gomlgo::types as go_types;
 use std::fs;
 use std::path;
 use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
 
 #[test]
 fn matches_channel_capacity_bounds_and_runtime_faults() -> () {
@@ -201,4 +203,18 @@ fn removes_duplicate_and_unselected_channel_waits_without_reordering() -> () {
     }
     close_native_callbacks(scheduler.state);
     close_native_completions(scheduler.native_completions)
+}
+
+#[test]
+fn preserves_seeded_choices_after_default_and_single_ready_cases() -> () {
+    let program = load_bytecode("select_sequence");
+    let config = default_config();
+    config.select_seed = 1.to_u64();
+    let first = run(program, config);
+    testing::assert_eq(first.exit_code, 0);
+    testing::assert_eq(first.stderr.to_string_utf8().unwrap_or(""), "266\n");
+    config.select_seed = 2.to_u64();
+    let second = run(program, config);
+    testing::assert_eq(second.exit_code, 0);
+    testing::assert_eq(second.stderr.to_string_utf8().unwrap_or(""), "166\n")
 }
