@@ -1237,6 +1237,99 @@ fn type_parameter_slice_indices_valid(state: CheckState, value: go_types::TypeId
     true
 }
 
+fn check_parameter_slice(
+    state: CheckState,
+    node: syntax::NodeId,
+    expression: syntax::NodeId,
+    base: Operand,
+    max: Option[syntax::NodeId],
+    slice3: bool,
+) -> Operand {
+    let terms = go_types::type_set_specific_types(state.world, base.type_id);
+    let mut valid = !terms.is_empty();
+    let mut requires_addressable = false;
+    let mut has_string = false;
+    let mut first_type: Option[go_types::TypeId] = Option::None;
+    let mut mismatch: Option[(go_types::TypeId, go_types::TypeId)] = Option::None;
+    for term in terms {
+        let classification = sliceable_type(state, term, false);
+        if classification == 0 {
+            valid = false;
+        } else if classification == 1 {
+            requires_addressable = true;
+        }
+        if is_string_type(state, term) {
+            has_string = true;
+        }
+        match first_type {
+            Some(first) => {
+                let same = go_types::identical(
+                    state.world,
+                    go_types::underlying(state.world, first),
+                    go_types::underlying(state.world, term),
+                );
+                let string_bytes = (is_string_type(state, first) && is_byte_slice_type(state, term))
+                    || (is_string_type(state, term) && is_byte_slice_type(state, first));
+                if !same && !string_bytes && mismatch.is_none() {
+                    mismatch = Option::Some((first, term));
+                    valid = false;
+                }
+            },
+            None => {
+                first_type = Option::Some(term);
+            },
+        }
+    }
+    match mismatch {
+        Some((left, right)) => {
+            diagnostic(
+                state,
+                expression,
+                "cannot slice " + operand_string(state, expression, base) + ": "
+                    + diagnostic_type_string(state, left)
+                    + " and "
+                    + diagnostic_type_string(state, right)
+                    + " have different underlying types",
+                false,
+            );
+            return invalid_operand(state)
+        },
+        None => {},
+    }
+    if !valid {
+        diagnostic(
+            state,
+            expression,
+            "cannot slice " + operand_string(state, expression, base),
+            false,
+        );
+        invalid_operand(state)
+    } else if slice3 && has_string {
+        diagnostic(state, max.unwrap_or(node), "invalid operation: 3-index slice of string", false);
+        invalid_operand(state)
+    } else if requires_addressable && !base.addressable {
+        diagnostic(
+            state,
+            expression,
+            "cannot slice unaddressable value " + operand_string(state, expression, base),
+            false,
+        );
+        invalid_operand(state)
+    } else {
+        let result = match first_type {
+            Some(first) => match underlying_kind(state, first) {
+                Some(go_types::TypeKind::Array { length: _, element }) => go_types::add_type(
+                    state.world,
+                    go_types::TypeKind::Slice { element },
+                ),
+                _ => base.type_id,
+            },
+            None => base.type_id,
+        };
+        Operand { type_id: result, value: Option::None, addressable: false, assignable: false }
+    }
+}
+
 fn check_slice_expression(
     state: CheckState,
     scope: go_types::ScopeId,
@@ -1375,103 +1468,9 @@ fn check_slice_expression(
                 assignable: false,
             }
         },
-        _ if go_types::is_type_parameter(state.world, base.type_id) => {
-            let terms = go_types::type_set_specific_types(state.world, base.type_id);
-            let mut valid = !terms.is_empty();
-            let mut requires_addressable = false;
-            let mut has_string = false;
-            let mut first_type: Option[go_types::TypeId] = Option::None;
-            let mut mismatch: Option[(go_types::TypeId, go_types::TypeId)] = Option::None;
-            for term in terms {
-                let classification = sliceable_type(state, term, false);
-                if classification == 0 {
-                    valid = false;
-                } else if classification == 1 {
-                    requires_addressable = true;
-                }
-                if is_string_type(state, term) {
-                    has_string = true;
-                }
-                match first_type {
-                    Some(first) => {
-                        let same = go_types::identical(
-                            state.world,
-                            go_types::underlying(state.world, first),
-                            go_types::underlying(state.world, term),
-                        );
-                        let string_bytes = (is_string_type(state, first)
-                            && is_byte_slice_type(state, term))
-                            || (is_string_type(state, term) && is_byte_slice_type(state, first));
-                        if !same && !string_bytes && mismatch.is_none() {
-                            mismatch = Option::Some((first, term));
-                            valid = false;
-                        }
-                    },
-                    None => {
-                        first_type = Option::Some(term);
-                    },
-                }
-            }
-            match mismatch {
-                Some((left, right)) => {
-                    diagnostic(
-                        state,
-                        expression,
-                        "cannot slice " + operand_string(state, expression, base) + ": "
-                            + diagnostic_type_string(state, left)
-                            + " and "
-                            + diagnostic_type_string(state, right)
-                            + " have different underlying types",
-                        false,
-                    );
-                    return invalid_operand(state)
-                },
-                None => {},
-            }
-            if !valid {
-                diagnostic(
-                    state,
-                    expression,
-                    "cannot slice " + operand_string(state, expression, base),
-                    false,
-                );
-                invalid_operand(state)
-            } else if slice3 && has_string {
-                diagnostic(
-                    state,
-                    max.unwrap_or(node),
-                    "invalid operation: 3-index slice of string",
-                    false,
-                );
-                invalid_operand(state)
-            } else if requires_addressable && !base.addressable {
-                diagnostic(
-                    state,
-                    expression,
-                    "cannot slice unaddressable value " + operand_string(state, expression, base),
-                    false,
-                );
-                invalid_operand(state)
-            } else {
-                let result = match first_type {
-                    Some(first) => match underlying_kind(state, first) {
-                        Some(go_types::TypeKind::Array { length: _, element }) => go_types::add_type(
-                            state.world,
-                            go_types::TypeKind::Slice { element },
-                        ),
-                        _ => base.type_id,
-                    },
-                    None => base.type_id,
-                };
-                Operand {
-                    type_id: result,
-                    value: Option::None,
-                    addressable: false,
-                    assignable: false,
-                }
-            }
-        },
-        _ => {
+        _ => if go_types::is_type_parameter(state.world, base.type_id) {
+            check_parameter_slice(state, node, expression, base, max, slice3)
+        } else {
             if !recursive {
                 diagnostic(
                     state,
