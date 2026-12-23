@@ -2983,7 +2983,7 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
     match value {
         Value::Local(LocalValue::Slice(value)) => Result::Ok(value.length),
         Value::Local(LocalValue::String(value)) => Result::Ok(value.byte_len()),
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => Result::Ok(
+        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }) => Result::Ok(
             elements.len(),
         ),
         Value::Local(LocalValue::Map(None)) => Result::Ok(0),
@@ -3010,7 +3010,7 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
 fn value_capacity(state: VmState, value: Value) -> Result[isize, string] {
     match value {
         Value::Local(LocalValue::Slice(value)) => Result::Ok(value.capacity),
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => Result::Ok(
+        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }) => Result::Ok(
             elements.len(),
         ),
         Value::Host { type_id, value } => {
@@ -4033,7 +4033,7 @@ fn aggregate_element(state: VmState, value: Value, indices: Vec[isize], offset: 
         return Result::Ok(copy_value(value))
     }
     match value {
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
+        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }) => {
             let index = indices[offset];
             if index < 0 || index >= elements.len() {
                 Result::Err("field index out of range")
@@ -4079,7 +4079,7 @@ fn borrow_aggregate_element(state: VmState, value: Value, indices: Vec[isize], o
         return Result::Ok(value)
     }
     match value {
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
+        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }) => {
             let index = indices[offset];
             if index < 0 || index >= elements.len() {
                 Result::Err("field index out of range")
@@ -4132,7 +4132,7 @@ fn indexed_integer_value(state: VmState, value: Value, index: isize) -> Result[
     string,
 ] {
     match value {
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
+        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }) => {
             if index < 0 || index >= elements.len() {
                 Result::Err(f"index out of range [{index}] with length {elements.len()}")
             } else {
@@ -4259,7 +4259,7 @@ fn sliced_value(
                 ),
             )
         },
-        Value::Local(LocalValue::Aggregate { type_id, elements, host }) => {
+        Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }) => {
             let low = bounded_index(low, 0)?;
             let high = bounded_index(high, elements.len())?;
             let maximum = bounded_index(maximum, elements.len())?;
@@ -4268,7 +4268,7 @@ fn sliced_value(
             }
             let place = heap_place(
                 state.memory,
-                Value::Local(LocalValue::Aggregate { type_id, elements, host }),
+                Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }),
             );
             Result::Ok(
                 Value::Local(
@@ -4344,7 +4344,7 @@ fn aggregate_value(
         } | go_types::TypeData { id: _, kind: go_types::TypeKind::Tuple { variables: _ } } => {
             let result = runtime_zero_value(state, type_id)?;
             match result {
-                Value::Local(LocalValue::Aggregate { type_id, elements, host: _ }) => {
+                Value::Local(LocalValue::Aggregate { type_id, elements, host: _, .. }) => {
                     let updated: Vec[Value] = Vec::with_capacity(elements.len());
                     for element in elements {
                         updated.push(element)
@@ -5176,7 +5176,7 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
             }
             Result::Ok(host)
         },
-        Value::Local(LocalValue::Aggregate { type_id: aggregate_type, elements, host: _ }) => {
+        Value::Local(LocalValue::Aggregate { type_id: aggregate_type, elements, host: _, .. }) => {
             let host = new_native_aggregate(type_key);
             if !native_host_value_valid(host) {
                 return Result::Err("native aggregate type is not registered: " + type_key)

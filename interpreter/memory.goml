@@ -227,13 +227,15 @@ fn assigned_value(current: Value, incoming: Value) -> Value {
         ) => current,
         (
             Value::Local(LocalValue::Aggregate { elements: targets, host: true, .. }),
-            Value::Local(LocalValue::Aggregate { type_id, elements: sources, host: true }),
+            Value::Local(LocalValue::Aggregate { type_id, elements: sources, host: true, .. }),
         ) if targets.len() == sources.len() => {
             let elements = Vec::with_capacity(sources.len());
             for i in 0..sources.len() {
                 elements.push(assigned_value(targets[i], sources[i]))
             }
-            Value::Local(LocalValue::Aggregate { type_id, elements, host: true })
+            Value::Local(
+                LocalValue::Aggregate { type_id, elements, host: true, writable: Option::None },
+            )
         },
         _ => copy_value(incoming),
     }
@@ -370,10 +372,10 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
             )
         },
         (Value::Local(LocalValue::SliceBacking(elements)), Projection::Index(index)) | (
-            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
+            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }),
             Projection::Field(index),
         ) | (
-            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
+            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _, .. }),
             Projection::Index(index),
         ) => if index < 0 || index >= elements.len() {
             Result::Err("aggregate index out of range")
@@ -476,29 +478,46 @@ fn store_projection(
             Result::Ok(current)
         },
         (
-            Value::Local(LocalValue::Aggregate { type_id, elements, host: _ }),
+            Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }),
             Projection::Field(index),
         ) | (
-            Value::Local(LocalValue::Aggregate { type_id, elements, host: _ }),
+            Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }),
             Projection::Index(index),
         ) => {
             if index < 0 || index >= elements.len() {
                 return Result::Err("aggregate index out of range")
             }
+            let replacement = if offset + 1 == projections.len() {
+                assigned_value(elements[index], value)
+            } else {
+                store_projection(memory, elements[index], projections, offset + 1, value)?
+            };
+            let reusable = offset == 0 && elements.len() >= 16 && !host
+                && !contains_host(replacement);
+            if reusable {
+                if let Some(active) = writable {
+                    if active.get() {
+                        elements[index] = replacement;
+                        return Result::Ok(current)
+                    }
+                }
+            }
             let updated: Vec[Value] = Vec::with_capacity(elements.len());
             for element in elements {
                 updated.push(element)
             }
-            if offset + 1 == projections.len() {
-                updated[index] = assigned_value(elements[index], value);
-            } else {
-                updated[index] = store_projection(
-                    memory,
-                    elements[index],
-                    projections,
-                    offset + 1,
-                    value,
-                )?;
+            updated[index] = replacement;
+            if reusable {
+                return Result::Ok(
+                    Value::Local(
+                        LocalValue::Aggregate {
+                            type_id,
+                            elements: updated,
+                            host: false,
+                            writable: Option::Some(Ref::new(true)),
+                        },
+                    ),
+                )
             }
             Result::Ok(local_aggregate(type_id, updated))
         },

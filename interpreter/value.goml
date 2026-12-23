@@ -567,6 +567,7 @@ pub enum LocalValue {
         type_id: go_types::TypeId,
         elements: Vec[Value],
         host: bool,
+        writable: Option[Ref[bool]],
     },
     Map(MapHandle),
     Channel(isize),
@@ -601,14 +602,18 @@ fn copy_slice(value: SliceValue) -> SliceValue {
     value
 }
 
+fn contains_host(value: Value) -> bool {
+    match value {
+        Value::Host { .. } => true,
+        Value::Local(LocalValue::Aggregate { host, .. }) => host,
+        _ => false,
+    }
+}
+
 fn aggregate_has_host(elements: Vec[Value]) -> bool {
     for element in elements {
-        match element {
-            Value::Host { .. } => return true,
-            Value::Local(LocalValue::Aggregate { type_id: _, elements: _, host }) => if host {
-                return true
-            },
-            _ => {},
+        if contains_host(element) {
+            return true
         }
     }
     false
@@ -616,18 +621,23 @@ fn aggregate_has_host(elements: Vec[Value]) -> bool {
 
 fn local_aggregate(type_id: go_types::TypeId, elements: Vec[Value]) -> Value {
     let host = aggregate_has_host(elements);
-    Value::Local(LocalValue::Aggregate { type_id, elements, host })
+    Value::Local(LocalValue::Aggregate { type_id, elements, host, writable: Option::None })
 }
 
 pub fn copy_value(value: Value) -> Value {
     match value {
-        Value::Local(LocalValue::Aggregate { type_id, elements, host }) => if host {
+        Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }) => if host {
             let copied: Vec[Value] = Vec::with_capacity(elements.len());
             for element in elements {
                 copied.push(copy_value(element))
             }
-            Value::Local(LocalValue::Aggregate { type_id, elements: copied, host })
+            Value::Local(
+                LocalValue::Aggregate { type_id, elements: copied, host, writable: Option::None },
+            )
         } else {
+            if let Some(active) = writable {
+                active.set(false)
+            }
             value
         },
         Value::Host { type_id, value } => {
@@ -854,8 +864,8 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
             Value::Local(LocalValue::Function(Option::None)),
         ) => Result::Ok(false),
         (
-            Value::Local(LocalValue::Aggregate { type_id: _, elements: left, host: _ }),
-            Value::Local(LocalValue::Aggregate { type_id: _, elements: right, host: _ }),
+            Value::Local(LocalValue::Aggregate { type_id: _, elements: left, host: _, .. }),
+            Value::Local(LocalValue::Aggregate { type_id: _, elements: right, host: _, .. }),
         ) => {
             if left.len() != right.len() {
                 return Result::Ok(false)

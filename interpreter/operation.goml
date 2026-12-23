@@ -993,8 +993,8 @@ pub fn convert_value(
             kind: go_types::TypeKind::Array { .. } | go_types::TypeKind::Struct { .. },
             ..,
         } => return match value {
-            Value::Local(LocalValue::Aggregate { elements, host, .. }) => Result::Ok(
-                Value::Local(LocalValue::Aggregate { type_id: target, elements, host }),
+            Value::Local(LocalValue::Aggregate { elements, host, writable, .. }) => Result::Ok(
+                Value::Local(LocalValue::Aggregate { type_id: target, elements, host, writable }),
             ),
             _ => Result::Err("value cannot be converted to aggregate"),
         },
