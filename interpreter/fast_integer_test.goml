@@ -73,3 +73,36 @@ fn preserves_integer_call_steps_and_limit_locations() -> () {
         }
     }
 }
+
+#[test]
+fn snapshots_integer_captures_for_addresses_defers_and_interfaces() -> () {
+    assert_matches_go("integer_capture");
+    let memory = new_memory();
+    let layout = ScalarLayout { width: 8, signed: true };
+    let cell = allocate_cell(memory, integer_value(1.to_u64(), 8, true));
+    let place = root_place(cell);
+    set_captured_integer(memory, cell.value, 259.to_u64(), layout);
+    let old = testing::expect_ok(load_place(memory, place), "capture snapshot failed");
+    let heap = heap_place(memory, old);
+    set_captured_integer(memory, cell.value, 261.to_u64(), layout);
+    let (saved, _, _) = testing::expect_ok(integer_bits(old), "snapshot is not an integer");
+    let (stored, _, _) = testing::expect_ok(
+        integer_bits(testing::expect_ok(load_place(memory, heap), "heap snapshot failed")),
+        "stored snapshot is not an integer",
+    );
+    let (current, _, _) = testing::expect_ok(
+        integer_bits(cell_value(memory, cell.value)),
+        "updated capture is not an integer",
+    );
+    testing::assert_eq(saved, 3.to_u64());
+    testing::assert_eq(stored, 3.to_u64());
+    testing::assert_eq(current, 5.to_u64());
+    let _ = testing::expect_ok(
+        store_place(memory, place, integer_value(9.to_u64(), 8, true)),
+        "capture overwrite failed",
+    );
+    testing::assert_eq(
+        testing::expect_some(captured_integer(memory, cell.value, layout), "lost capture"),
+        9.to_u64(),
+    )
+}
