@@ -833,6 +833,8 @@ fn preserves_runtime_float_conversion_bits() -> () {
 
 #[test]
 fn matches_go126_for_runtime_float_conversions() -> () {
+    assert_matches_go("minmax");
+    assert_matches_go("floatint");
     assert_matches_go("float_conversion")
 }
 
