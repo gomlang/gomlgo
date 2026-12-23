@@ -371,13 +371,39 @@ fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
     expression
 }
 
+fn receive_channel_type(parser: Parser, arrow: isize, operand: ast::Node) -> ast::Node {
+    match operand.fields {
+        ast::Fields::ChanType { begin: _, arrow: previous, dir, value } => {
+            let element = if dir == 1 {
+                receive_channel_type(parser, previous, value)
+            } else {
+                if dir == 2 {
+                    report(parser, previous, "expected 'chan'")
+                }
+                value
+            };
+            ast::typed_node(
+                ast::Kind::ChanType,
+                arrow,
+                operand.span.end,
+                ast::Fields::ChanType { begin: arrow, arrow, dir: 2, value: element },
+            )
+        },
+        _ => {
+            report(parser, arrow, "expected channel type");
+            operand
+        },
+    }
+}
+
 fn parse_unary_expression(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Arrow) && token::equal(nth(parser, 1).kind, token::Kind::Chan) {
-        parse_type(parser)
-    } else if unary_first(peek(parser)) {
+    if unary_first(peek(parser)) {
         let operator = advance(parser);
         let operand = parse_unary_expression(parser);
-        if token::equal(operator.kind, token::Kind::Mul) {
+        if token::equal(operator.kind, token::Kind::Arrow)
+            && ast::kind_equal(operand.kind, ast::Kind::ChanType) {
+            receive_channel_type(parser, operator.start, operand)
+        } else if token::equal(operator.kind, token::Kind::Mul) {
             ast::typed_node(
                 ast::Kind::StarExpr,
                 operator.start,
