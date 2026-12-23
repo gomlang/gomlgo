@@ -1,0 +1,15 @@
+package checker;
+
+#[test]
+fn nested_indices_report_base_errors_once() -> () {
+    check_source_diagnostics("package p\nvar a [][][][][][]int\nvar _ = a[-1][0][0][0][0][0]\n");
+    check_source_diagnostics("package p\nvar m map[int]map[int][]int\nvar _ = m[true][0][0]\n");
+    check_source_diagnostics("package p\nfunc f(){ _ = ([]int{missing})[0] }\n")
+}
+
+#[test]
+fn nested_indices_retain_the_base_type_and_addressability() -> () {
+    check_source_diagnostics(
+        "package p\nfunc id[T any](x T) T { return x }\nfunc f(m map[int][]int, a *[2][3]int){ id(m)[0][1] = 2; a[1][2]++ }\n",
+    )
+}
