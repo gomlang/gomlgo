@@ -15,6 +15,15 @@ fn slice_string_element(value: Value) -> Result[string, string] {
     }
 }
 
+fn save_element_place(frame: Frame, id: isize, place: ElementPlace) -> () {
+    match frame.element_places[id] {
+        Some(entry) => entry.set(place),
+        None => {
+            frame.element_places[id] = Option::Some(Ref::new(place));
+        },
+    }
+}
+
 fn element_storage(memory: Memory, place: Place) -> Option[LocalValue] {
     let value = direct_backing(memory, place)?;
     match value {
@@ -78,13 +87,24 @@ fn load_element_register(
             8,
             false,
         ),
-        LocalValue::NumericBacking(storage) if !storage.floating => set_integer_register(
-            frame,
-            target,
-            numeric_bits(storage, index),
-            storage.width,
-            storage.signed,
-        ),
+        LocalValue::NumericBacking(storage) => {
+            let bits = numeric_bits(storage, index);
+            if !storage.floating {
+                return set_integer_register(frame, target, bits, storage.width, storage.signed)
+            }
+            if !frame.scalar.is_empty() && target.value >= 0 && target.value < frame.registers.len() {
+                let code = frame.scalar[frame.registers.len() + target.value];
+                if (code | SCALAR_READY) == (SCALAR_FLOAT | SCALAR_READY | storage.width.to_u64()) {
+                    store_scalar_register_bits(frame, target.value, bits);
+                    return Result::Ok(())
+                }
+            }
+            set_register(
+                frame,
+                target,
+                Value::Local(LocalValue::Float { bits, width: storage.width }),
+            )
+        },
         LocalValue::BoolBacking(elements) => {
             if set_scalar_bool_register(
                 frame,
@@ -116,9 +136,20 @@ fn store_element_register(frame: Frame, place: ElementPlace, source: bytecode::R
             let (bits, _, _) = integer_register(frame, source)?;
             elements.set(place.index, bits.to_u8())
         },
-        LocalValue::NumericBacking(storage) if !storage.floating => {
-            let (bits, _, _) = integer_register(frame, source)?;
-            set_numeric_bits(storage, place.index, bits)
+        LocalValue::NumericBacking(storage) => {
+            if !storage.floating {
+                let (bits, _, _) = integer_register(frame, source)?;
+                set_numeric_bits(storage, place.index, bits)
+            } else {
+                if !frame.scalar.is_empty() {
+                    let code = SCALAR_FLOAT | SCALAR_READY | storage.width.to_u64();
+                    if let Some(bits) = scalar_source_bits(frame, source, code) {
+                        set_numeric_bits(storage, place.index, bits);
+                        return Result::Ok(())
+                    }
+                }
+                set_numeric_element(storage, place.index, register(frame, source)?)?
+            }
         },
         _ => return set_element_value(place.storage, place.index, register(frame, source)?),
     }

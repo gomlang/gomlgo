@@ -110,7 +110,7 @@ struct Frame {
     registers: Vec[Option[Value]],
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
-    element_places: Vec[Option[ElementPlace]],
+    element_places: Vec[Option[Ref[ElementPlace]]],
     place_roots: Vec[CellId],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
@@ -126,7 +126,7 @@ struct FrameSlots {
     registers: Vec[Option[Value]],
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
-    element_places: Vec[Option[ElementPlace]],
+    element_places: Vec[Option[Ref[ElementPlace]]],
     place_roots: Vec[CellId],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
@@ -791,8 +791,8 @@ fn sequential_single_operation(
             && target.value < function.register_types.len()
             && base.value >= 0
             && base.value < function.register_types.len()
-            && (sequential_boolean_register(world, function, target)
-                || sequential_integer_register(world, function, target))
+            && scalar_layout(world, function.register_types[target.value]).kind
+                != ScalarKind::Unsupported
             && sequential_integer_register(world, function, index) {
             return SequentialOperation {
                 kind: 29,
@@ -2698,9 +2698,10 @@ fn place(frame: Frame, id: bytecode::PlaceId) -> Result[RuntimePlace, string] {
         match frame.places[id.value] {
             Some(value) => Result::Ok(value),
             None => match frame.element_places[id.value] {
-                Some(value) => Result::Ok(
-                    RuntimePlace::Local(index_place(value.backing, value.index)),
-                ),
+                Some(entry) => {
+                    let value = entry.get();
+                    Result::Ok(RuntimePlace::Local(index_place(value.backing, value.index)))
+                },
                 None => Result::Err(f"place {id.value} is undefined"),
             },
         }
@@ -2769,7 +2770,7 @@ fn set_element_place(
     } else {
         frame.place_roots[id.value] = cell_id(-1);
         frame.places[id.value] = Option::None;
-        frame.element_places[id.value] = Option::Some(ElementPlace { backing, storage, index });
+        save_element_place(frame, id.value, ElementPlace { backing, storage, index });
         Result::Ok(())
     }
 }
@@ -4725,7 +4726,10 @@ fn load_frame_place_register(
     match root_frame_place(frame, source)? {
         Some(root) => load_cell_register(state.memory, frame, root, target),
         None => match frame.element_places[source.value] {
-            Some(value) => load_element_register(state, frame, target, value.storage, value.index),
+            Some(entry) => {
+                let value = entry.get();
+                load_element_register(state, frame, target, value.storage, value.index)
+            },
             None => set_register(frame, target, load_runtime_place(state, place(frame, source)?)?),
         },
     }
@@ -4794,7 +4798,10 @@ fn store_frame_place(state: VmState, frame: Frame, id: bytecode::PlaceId, value:
     match root_frame_place(frame, id)? {
         Some(root) => store_cell(state.memory, root, value),
         None => match frame.element_places[id.value] {
-            Some(target) => set_element_value(target.storage, target.index, value),
+            Some(entry) => {
+                let target = entry.get();
+                set_element_value(target.storage, target.index, value)
+            },
             None => store_runtime_place(state, place(frame, id)?, value),
         },
     }
@@ -6372,7 +6379,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             },
             None => if target.value >= 0 && target.value < frame.element_places.len() {
                 match frame.element_places[target.value] {
-                    Some(place) => store_element_register(frame, place, value),
+                    Some(place) => store_element_register(frame, place.get(), value),
                     None => store_frame_place(state, frame, target, register(frame, value)?),
                 }
             } else {
@@ -7760,7 +7767,9 @@ fn execute_sequential_index_place(
                                 ) {
                                     frame.place_roots[target] = cell_id(-1);
                                     frame.places[target] = Option::None;
-                                    frame.element_places[target] = Option::Some(
+                                    save_element_place(
+                                        frame,
+                                        target,
                                         ElementPlace {
                                             backing,
                                             storage,
@@ -7802,7 +7811,8 @@ fn execute_sequential_load(
     if !count_step(state) {
         return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
     }
-    if let Some(place) = frame.element_places[source] {
+    if let Some(entry) = frame.element_places[source] {
+        let place = entry.get();
         return match load_element_register(
             state,
             frame,
@@ -7846,7 +7856,7 @@ fn execute_sequential_store(
         }
     }
     if let Some(place) = frame.element_places[target] {
-        return match store_element_register(frame, place, bytecode::register_id(source)) {
+        return match store_element_register(frame, place.get(), bytecode::register_id(source)) {
             Ok(_) => "",
             Err(message) => sequential_error_at(
                 state,
