@@ -1,0 +1,20 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use std::testing;
+
+#[test]
+fn reports_undefined_registers_with_the_function_name() -> () {
+    let frame = failed_frame_call("").frame;
+    frame.name = "example";
+    frame.registers.push(Option::None);
+    match register(frame, bytecode::register_id(0)) {
+        Err(message) => testing::assert_eq(message, "register 0 is undefined in example"),
+        Ok(_) => testing::fail("undefined register returned a value"),
+    }
+}
+
+#[test]
+fn preserves_saved_arguments_and_deferred_panic_types() -> () {
+    assert_matches_go("prepared_calls")
+}
