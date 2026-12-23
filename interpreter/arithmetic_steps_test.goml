@@ -120,3 +120,16 @@ fn scalar_transfers_require_ready_matching_slots_and_copy_both_complex_lanes() -
     testing::assert(transfer_scalar_register(frame, 0, 1));
     testing::assert_eq(frame.scalar[1], sign)
 }
+
+#[test]
+fn range_arithmetic_keeps_the_bound_snapshot_and_counts_the_failing_iteration() -> () {
+    let program = load_bytecode("arithmetic_range");
+    let complete = run(program, default_config());
+    let error = testing::expect_some(complete.error, "missing range divide panic");
+    testing::assert_eq(error.message, "panic: runtime error: integer divide by zero");
+    testing::assert_eq(
+        complete.stderr.to_string_utf8().unwrap_or(""),
+        "35 0\n0 6 1.25\n9\n" + error.message,
+    );
+    compare_arithmetic_steps(program, ARITHMETIC_LOOP)
+}
