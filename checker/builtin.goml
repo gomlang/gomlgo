@@ -1498,30 +1498,12 @@ fn operand_string(state: CheckState, node: syntax::NodeId, operand: Operand) -> 
             expression + " (" + detail + ")"
         },
         None => {
-            let map_index = match syntax::get_kind(state.syntax.arena, node) {
-                Some(syntax::SyntaxKind::IndexExpr { expression, lbrack: _, index: _, rbrack: _ }) => match recorded_type_fact(
-                    state,
-                    expression,
-                ) {
-                    Some(fact) => match go_types::get_type(
-                        state.world,
-                        go_types::underlying(state.world, fact.type_id),
-                    ) {
-                        Some(go_types::TypeData {
-                            id: _,
-                            kind: go_types::TypeKind::Map { key: _, value: _ },
-                        }) => true,
-                        _ => match indexed_type(state, fact.type_id) {
-                            Some((_, _, _, Some(_))) => true,
-                            _ => false,
-                        },
-                    },
-                    None => false,
-                },
-                _ => false,
-            };
-            let mode = if map_index {
+            let mode = if go_types::is_untyped(state.world, operand.type_id) {
+                "value"
+            } else if expression_is_map_index(state, node) {
                 "map index expression"
+            } else if expression_has_comma_ok(state, node) {
+                "comma, ok expression"
             } else if operand.addressable {
                 "variable"
             } else {

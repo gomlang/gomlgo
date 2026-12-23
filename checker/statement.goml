@@ -574,6 +574,33 @@ fn update_comma_ok_operand_fact(state: CheckState, node: syntax::NodeId, tuple: 
     }
 }
 
+fn comma_ok_target(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    targets: Vec[go_types::TypeId],
+    descriptions: Vec[string],
+    index: isize,
+) -> Option[go_types::TypeId] {
+    if index < targets.len() {
+        let target = targets[index];
+        if target.value == state.world.invalid.value && index < descriptions.len()
+            && descriptions[index] == "_" {
+            return Option::None
+        }
+        return Option::Some(target)
+    }
+    if !targets.is_empty() || descriptions.len() != 2 {
+        return Option::None
+    }
+    let object = go_types::lookup_local(state.world, scope, descriptions[index])?;
+    let value = go_types::get_object(state.world, object)?;
+    if value.kind == go_types::ObjectKind::Var {
+        Option::Some(value.type_id)
+    } else {
+        Option::None
+    }
+}
+
 fn assignment_operands(
     state: CheckState,
     scope: go_types::ScopeId,
@@ -632,36 +659,26 @@ fn assignment_operands(
                     addressable: false,
                     assignable: false,
                 };
-                let bool_type = if targets.len() > 1
-                    && targets[1].value != state.world.invalid.value
-                    && argument_assignable(state, bool_operand, targets[1]) {
-                    targets[1]
-                } else {
-                    basic_type_id(state, "bool")
+                let first = comma_ok_target(state, scope, targets, target_descriptions, 0);
+                let second = comma_ok_target(state, scope, targets, target_descriptions, 1);
+                let first_valid = match first {
+                    Some(target) => target.value != state.world.invalid.value
+                        && argument_assignable(state, operand, target),
+                    None => true,
                 };
-                let mut valid_comma_context = true;
-                if targets.is_empty() && target_descriptions.len() == expected {
-                    for description in target_descriptions {
-                        match go_types::lookup(state.world, scope, description) {
-                            Some(object) => match go_types::get_object(state.world, object) {
-                                Some(object) => if object.type_id.value == state.world.invalid.value {
-                                    valid_comma_context = false;
-                                },
-                                None => {},
-                            },
-                            None => {},
-                        }
-                    }
-                } else {
-                    for index in 0..targets.len() {
-                        if targets[index].value == state.world.invalid.value
-                            && (index >= target_descriptions.len()
-                                || target_descriptions[index] != "_") {
-                            valid_comma_context = false;
-                        }
-                    }
-                }
-                if valid_comma_context {
+                let bool_type = match second {
+                    Some(target) => if target.value == state.world.invalid.value
+                        || !argument_assignable(state, bool_operand, target) {
+                        untyped_bool
+                    } else if go_types::is_interface(state.world, target) {
+                        basic_type_id(state, "bool")
+                    } else {
+                        target
+                    },
+                    None => basic_type_id(state, "bool"),
+                };
+                if first_valid && operand.type_id.value != state.world.invalid.value
+                    && bool_type.value != untyped_bool.value {
                     let tuple = go_types::add_type(
                         state.world,
                         go_types::TypeKind::Tuple {
