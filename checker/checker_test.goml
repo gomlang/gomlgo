@@ -2781,3 +2781,34 @@ fn preserves_method_order_and_first_declarations_across_interface_overlaps() -> 
         testing::assert_eq(result.info.selections[index].index[0], expected[index])
     }
 }
+
+#[test]
+fn keeps_label_bindings_and_uses_inside_their_function() -> () {
+    check_source_diagnostics("package p\nfunc f() { _ = func() { L: goto L }; goto L }\n");
+    check_source_diagnostics("package p\nfunc f() { L: _ = func() { L: }; goto L }\n");
+    check_source_diagnostics("package p\nfunc f() { L: for { _ = func(){continue L}; break L } }\n");
+    let result = check_source("package p\nfunc f() { L: _ = func() { L: goto L }; goto L }\n");
+    testing::assert(result.diagnostics.is_empty());
+    let labels: Vec[isize] = Vec::new();
+    for fact in result.info.uses {
+        if let Some(id) = fact.object {
+            if result.world.objects[id.value].kind == go_types::ObjectKind::Label {
+                labels.push(id.value)
+            }
+        }
+    }
+    testing::assert_eq(labels.len(), 2);
+    testing::assert(labels[0] != labels[1])
+}
+
+#[test]
+fn checks_goto_targets_after_statements_and_uses_group_declaration_lines() -> () {
+    check_source_diagnostics("package p\nfunc f() { goto L; x:=1; x:=2; L: _ = x }\n");
+    check_source_diagnostics(
+        "package p\nfunc f() { goto L\nvar (\nx int\ny int\n)\nL: _,_ = x,y }\n",
+    );
+    check_source_diagnostics("package p\nfunc f() { goto L; { L: _ = 3 }; L: _ = 3 }\n");
+    check_source_diagnostics(
+        "package p\nfunc f() { { goto Outside }; var x int; Outside: _ = x; goto Inside; { Inside: } }\n",
+    )
+}
