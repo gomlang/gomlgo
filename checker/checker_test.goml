@@ -2475,6 +2475,10 @@ fn records_recovered_receiver_type_parameter_uses() -> () {
 #[test]
 fn contextualizes_dynamic_shifts_inside_conversions() -> () {
     let source = "package p\nfunc shifts[T ~int, U ~int | ~string](n uint) {\n_ = any(1 << n)\n_ = T(1.0 << n)\n_ = int((1 + 0i) << n)\n_ = string(1.0 << n)\n_ = string((1 << n) + 1)\n_ = bool(1 << n)\n_ = float32(1 << n + 1.2i)\n_ = T(1 << n + 1.2)\n_ = U(1 << n)\n_ = string((1) << n)\n_ = float32((1 << n) << n)\n}\n";
+    check_source_diagnostics(source)
+}
+
+fn check_source_diagnostics(source: string) -> () {
     let result = check_source(source);
     let oracle = expect_oracle(
         typecheck_diff::run_check(
@@ -2523,4 +2527,25 @@ fn requests_specific_nonexported_values_without_evaluating_unrelated_declaration
         "string",
     );
     testing::assert_eq(package_object(result, "other").type_id.value, result.world.invalid.value)
+}
+
+#[test]
+fn only_suggests_assertions_for_types_that_implement_the_source_interface() -> () {
+    check_source_diagnostics(
+        "package p\ntype I interface{ M() }\ntype A int\nfunc (A) M() {}\ntype B int\nfunc (*B) M() {}\nfunc f[T any](x I, y any, t T, use func(A), m map[A]bool, ch chan A) A {\n    var _ A = x\n    var _ B = x\n    var _ *B = x\n    var _ *I = x\n    var _ int = x\n    var _ I = y\n    var _ I = t\n    _ = A(y)\n    _ = []A{x}\n    _ = append([]A{}, x)\n    _ = m[x]\n    delete(m, x)\n    ch <- x\n    use(x)\n    return x\n}\n",
+    )
+}
+
+#[test]
+fn checks_default_constant_types_and_overflow_in_assignment_contexts() -> () {
+    check_source_diagnostics(
+        "package p\ntype A int\ntype I interface { M() }\nfunc f[T ~uint8](use func(uint8), ch chan uint8, m map[uint8]int) any {\n    var _ int = int8(1)\n    var _ int = A(1)\n    var _ int = \"abc\"\n    var _ bool = 1\n    var _ uint8 = int(256)\n    var _ any = 1 << 80\n    var _ I = 1\n    var _ T = int(1)\n    var _ T = 1\n    var _ T = 256\n    use(1.2)\n    use(1.2i)\n    ch <- 256\n    delete(m, 256)\n    _ = []uint8{int(256)}\n    return 1 << 80\n}\n",
+    )
+}
+
+#[test]
+fn rejects_mismatched_typed_constant_initializers() -> () {
+    check_source_diagnostics(
+        "package p\ntype A int\nconst Value int8 = 5\nconst C int = Value\nconst D int = int8(1)\nvar B int = Value\nvar X int = int8(1)\nvar Y any = 1 << 70\nvar Z int = A(8)\n",
+    )
 }
