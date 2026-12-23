@@ -271,3 +271,23 @@ fn brace_cursor_matches_lexical_boundaries_and_diagnostics() -> () {
         }
     }
 }
+
+#[test]
+fn token_reservation_adapts_to_long_identifiers_and_density_changes() -> () {
+    let statement = "var long_generated_name_123 = another_generated_name_456\n";
+    let source = statement.repeat(4096);
+    let result = scan(source);
+    testing::assert(result.diagnostics.is_empty());
+    testing::assert_eq(result.tokens.len(), 4096 * 5 + 1);
+    testing::assert(result.tokens.capacity() <= source.byte_len() / 4 + INITIAL_TOKEN_LIMIT);
+    let prefix = "generated_name_123456789;".repeat(1024);
+    let dense = scan(prefix + ";".repeat(16384));
+    testing::assert(dense.diagnostics.is_empty());
+    testing::assert_eq(dense.tokens.len(), 2048 + 16384 + 1);
+    for index in 0..16384 {
+        let value = dense.tokens[index + 2048];
+        testing::assert(token::equal(value.kind, token::Kind::Semicolon));
+        testing::assert_eq(value.start, prefix.byte_len() + index);
+        testing::assert(!value.synthetic)
+    }
+}
