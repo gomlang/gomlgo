@@ -192,6 +192,10 @@ func NilValue(value any) bool {
 
 var nativeMapSeed = maphash.MakeSeed()
 
+func HashString(value string) uint64 {
+	return maphash.String(nativeMapSeed, value)
+}
+
 func DynamicValue(value any) any {
 	ref, ok := reflectedValue(value)
 	if !ok {

@@ -2916,7 +2916,7 @@ fn result_type(state: VmState, frame: Frame, registers: Vec[bytecode::RegisterId
 fn value_length(state: VmState, value: Value) -> Result[isize, string] {
     match value {
         Value::Local(LocalValue::Slice(value)) => Result::Ok(value.length),
-        Value::Local(LocalValue::String(value)) => Result::Ok(value.len()),
+        Value::Local(LocalValue::String(value)) => Result::Ok(value.byte_len()),
         Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => Result::Ok(
             elements.len(),
         ),
@@ -2994,7 +2994,7 @@ fn loaded_slice_values(state: VmState, value: SliceValue) -> Result[Vec[Value], 
     slice_values(state.memory, value, value.length)
 }
 
-fn string_to_slice(state: VmState, value: bytes::Bytes, type_id: go_types::TypeId) -> Result[
+fn string_to_slice(state: VmState, value: string, type_id: go_types::TypeId) -> Result[
     Value,
     string,
 ] {
@@ -3011,17 +3011,17 @@ fn string_to_slice(state: VmState, value: bytes::Bytes, type_id: go_types::TypeI
             slice_with_backing(
                 state.memory,
                 element,
-                LocalValue::ByteBacking(value.copy().as_mut_slice()),
-                value.len(),
-                value.len(),
+                LocalValue::ByteBacking(value.to_bytes().as_mut_slice()),
+                value.byte_len(),
+                value.byte_len(),
             ),
         )
     } else if element_kind != Option::Some(go_types::BasicKind::Int32) {
         return Result::Err("string conversion target is not a byte or rune slice")
     }
-    let elements: Vec[Value] = Vec::with_capacity(value.len());
+    let elements: Vec[Value] = Vec::with_capacity(value.byte_len());
     let mut offset = 0;
-    while offset < value.len() {
+    while offset < value.byte_len() {
         let (codepoint, width) = decoded_rune(value, offset)?;
         elements.push(integer_value(codepoint.to_u64(), 32, true));
         offset += width;
@@ -3066,7 +3066,7 @@ fn slice_to_string(state: VmState, value: SliceValue) -> Result[Value, string] {
     }
     if let Some(elements) = byte_backing(state.memory, value) {
         let data = elements.as_slice().sub(value.offset, value.offset + value.length);
-        return Result::Ok(Value::Local(LocalValue::String(bytes::Bytes::from_slice_copy(data))))
+        return Result::Ok(Value::Local(LocalValue::String(string_from_bytes(data))))
     }
     let result = bytes::Bytes::with_capacity(value.length);
     for element in loaded_slice_values(state, value)? {
@@ -3075,14 +3075,15 @@ fn slice_to_string(state: VmState, value: SliceValue) -> Result[Value, string] {
                 == Option::Some(go_types::BasicKind::Uint8) {
                 result.push(bits.to_u8())
             } else {
-                for byte in bytes::Bytes::from_string(integer_to_string(bits, width, signed)).to_vec() {
-                    result.push(byte)
+                let encoded = integer_to_string(bits, width, signed);
+                for index in 0..encoded.byte_len() {
+                    result.push(encoded.byte_get(index))
                 }
             },
             _ => return Result::Err("string conversion slice contains a non-integer value"),
         }
     }
-    Result::Ok(Value::Local(LocalValue::String(result)))
+    Result::Ok(Value::Local(LocalValue::String(string_from_bytes(result.as_slice()))))
 }
 
 fn convert_runtime_value(
@@ -3141,11 +3142,7 @@ fn convert_runtime_value(
             target,
         )
             == Option::Some(go_types::BasicKind::String) => Result::Ok(
-            Value::Local(
-                LocalValue::String(
-                    bytes::Bytes::from_string(integer_to_string(bits, width, signed)),
-                ),
-            ),
+            Value::Local(LocalValue::String(integer_to_string(bits, width, signed))),
         ),
         _ => convert_value(state.program.world, value, source, target),
     }
@@ -3175,7 +3172,7 @@ fn appended_slice(
     } else {
         match arguments[1] {
             Value::Local(LocalValue::Slice(value)) => value.length,
-            Value::Local(LocalValue::String(value)) => value.len(),
+            Value::Local(LocalValue::String(value)) => value.byte_len(),
             _ => return Result::Err("variadic append source is not a slice or string"),
         }
     };
@@ -3244,16 +3241,31 @@ fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, am
 
 fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Result[isize, string] {
     if let Some(elements) = byte_backing(state.memory, destination) {
-        if let Some(data) = byte_source(state.memory, source) {
-            let count = if data.len() < destination.length {
-                data.len()
-            } else {
-                destination.length
-            };
-            if !elements.copy_from(destination.offset, data.sub(0, count)) {
-                return Result::Err("slice bounds out of range")
-            }
-            return Result::Ok(count)
+        match source {
+            Value::Local(LocalValue::String(text)) => {
+                let target = elements.sub_checked(
+                    destination.offset,
+                    destination.offset + destination.length,
+                ).ok_or("slice bounds out of range")?;
+                return Result::Ok(copy_string_bytes(target, text))
+            },
+            Value::Local(LocalValue::Slice(slice)) => {
+                if let Some(bytes) = byte_backing(state.memory, slice) {
+                    let count = if slice.length < destination.length {
+                        slice.length
+                    } else {
+                        destination.length
+                    };
+                    let data = bytes.as_slice().sub_checked(slice.offset, slice.offset + count).ok_or(
+                        "slice bounds out of range",
+                    )?;
+                    if !elements.copy_from(destination.offset, data) {
+                        return Result::Err("slice bounds out of range")
+                    }
+                    return Result::Ok(count)
+                }
+            },
+            _ => {},
         }
     }
     let values = match source {
@@ -3269,14 +3281,14 @@ fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Resul
             slice_values(state.memory, value, count)?
         },
         Value::Local(LocalValue::String(value)) => {
-            let count = if value.len() < destination.length {
-                value.len()
+            let count = if value.byte_len() < destination.length {
+                value.byte_len()
             } else {
                 destination.length
             };
             let result: Vec[Value] = Vec::with_capacity(count);
             for index in 0..count {
-                result.push(integer_value(value.get(index).to_u64(), 8, false))
+                result.push(integer_value(value.byte_get(index).to_u64(), 8, false))
             }
             result
         },
@@ -3386,13 +3398,7 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
                 normalized_float_hash(imaginary, width / 2),
             )
         },
-        Value::Local(LocalValue::String(value)) => {
-            let mut result = 0x14650fb0739d0383.to_u64();
-            for byte in value.to_vec() {
-                result = hash_mix(result, byte.to_u64());
-            }
-            result
-        },
+        Value::Local(LocalValue::String(value)) => hash_string(value),
         Value::Local(LocalValue::Pointer(value)) => match value {
             Some(place) => hash_place(place),
             None => 13.to_u64(),
@@ -4060,57 +4066,8 @@ fn indexed_value(state: VmState, value: Value, index: Value, result_type: go_typ
     string,
 ] {
     match value {
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
-            let index = integer_index(index)?;
-            if index < 0 || index >= elements.len() {
-                Result::Err(f"index out of range [{index}] with length {elements.len()}")
-            } else {
-                Result::Ok((copy_value(elements[index]), true))
-            }
-        },
-        Value::Local(LocalValue::Slice(slice)) => {
-            let index = integer_index(index)?;
-            if index < 0 || index >= slice.length {
-                return Result::Err(f"index out of range [{index}] with length {slice.length}")
-            }
-            let backing = slice.backing.ok_or("index of nil slice")?;
-            match bool_backing(state.memory, backing) {
-                Some(elements) => Result::Ok(
-                    (
-                        if elements.get(slice.offset + index) {
-                            state.true_value
-                        } else {
-                            state.false_value
-                        },
-                        true,
-                    ),
-                ),
-                None => Result::Ok(
-                    (load_place(state.memory, index_place(backing, slice.offset + index))?, true),
-                ),
-            }
-        },
-        Value::Local(LocalValue::String(value)) => {
-            let index = integer_index(index)?;
-            if index < 0 || index >= value.len() {
-                Result::Err(f"index out of range [{index}] with length {value.len()}")
-            } else {
-                Result::Ok(
-                    (
-                        Value::Local(
-                            LocalValue::Integer {
-                                bits: value.get(index).to_u64(),
-                                width: 8,
-                                signed: false,
-                            },
-                        ),
-                        true,
-                    ),
-                )
-            }
-        },
         Value::Local(LocalValue::Map(id)) => map_lookup(state, id, index, result_type),
-        _ => Result::Err("index on unsupported value"),
+        _ => indexed_integer_value(state, value, integer_index(index)?),
     }
 }
 
@@ -4147,14 +4104,14 @@ fn indexed_integer_value(state: VmState, value: Value, index: isize) -> Result[
                 ),
             }
         },
-        Value::Local(LocalValue::String(value)) => if index < 0 || index >= value.len() {
-            Result::Err(f"index out of range [{index}] with length {value.len()}")
+        Value::Local(LocalValue::String(value)) => if index < 0 || index >= value.byte_len() {
+            Result::Err(f"index out of range [{index}] with length {value.byte_len()}")
         } else {
             Result::Ok(
                 (
                     Value::Local(
                         LocalValue::Integer {
-                            bits: value.get(index).to_u64(),
+                            bits: value.byte_get(index).to_u64(),
                             width: 8,
                             signed: false,
                         },
@@ -4167,65 +4124,17 @@ fn indexed_integer_value(state: VmState, value: Value, index: isize) -> Result[
     }
 }
 
-fn continuation_byte(value: byte) -> bool {
-    value >= 0x80.to_u8() && value <= 0xbf.to_u8()
-}
-
-fn decoded_rune(value: bytes::Bytes, offset: isize) -> Result[(isize, isize), string] {
-    if offset < 0 || offset >= value.len() {
+fn decoded_rune(value: string, offset: isize) -> Result[(isize, isize), string] {
+    if offset < 0 || offset >= value.byte_len() {
         return Result::Err("string range offset is out of bounds")
     }
-    let first = value.get(offset);
+    let first = value.byte_get(offset);
     if first < 0x80.to_u8() {
         return Result::Ok((first.to_isize(), 1))
-    } else if first < 0xc2.to_u8() {
-        return Result::Ok((0xfffd, 1))
-    } else if first <= 0xdf.to_u8() {
-        if offset + 1 < value.len() && continuation_byte(value.get(offset + 1)) {
-            return Result::Ok(
-                (((first.to_isize() & 0x1f) << 6) | (value.get(offset + 1).to_isize() & 0x3f), 2),
-            )
-        } else {
-            return Result::Ok((0xfffd, 1))
-        }
-    } else if first <= 0xef.to_u8() {
-        if offset + 2 >= value.len() || !continuation_byte(value.get(offset + 1))
-            || !continuation_byte(value.get(offset + 2)) {
-            return Result::Ok((0xfffd, 1))
-        }
-        let second = value.get(offset + 1);
-        if first == 0xe0.to_u8() && second < 0xa0.to_u8()
-            || first == 0xed.to_u8() && second >= 0xa0.to_u8() {
-            return Result::Ok((0xfffd, 1))
-        }
-        Result::Ok(
-            (
-                ((first.to_isize() & 0x0f) << 12) | ((second.to_isize() & 0x3f) << 6)
-                    | (value.get(offset + 2).to_isize() & 0x3f),
-                3,
-            ),
-        )
-    } else if first <= 0xf4.to_u8() {
-        if offset + 3 >= value.len() || !continuation_byte(value.get(offset + 1))
-            || !continuation_byte(value.get(offset + 2))
-            || !continuation_byte(value.get(offset + 3)) {
-            return Result::Ok((0xfffd, 1))
-        }
-        let second = value.get(offset + 1);
-        if first == 0xf0.to_u8() && second < 0x90.to_u8()
-            || first == 0xf4.to_u8() && second >= 0x90.to_u8() {
-            return Result::Ok((0xfffd, 1))
-        }
-        Result::Ok(
-            (
-                ((first.to_isize() & 0x07) << 18) | ((second.to_isize() & 0x3f) << 12)
-                    | ((value.get(offset + 2).to_isize() & 0x3f) << 6)
-                    | (value.get(offset + 3).to_isize() & 0x3f),
-                4,
-            ),
-        )
-    } else {
-        Result::Ok((0xfffd, 1))
+    }
+    match value.decode_at(offset) {
+        Some((character, width)) => Result::Ok((character.to_u32().to_isize(), width)),
+        None => Result::Ok((0xfffd, 1)),
     }
 }
 
@@ -4331,15 +4240,11 @@ fn sliced_value(
                 return Result::Err("three-index slice of string")
             }
             let low = bounded_index(low, 0)?;
-            let high = bounded_index(high, value.len())?;
-            if low < 0 || high < low || high > value.len() {
+            let high = bounded_index(high, value.byte_len())?;
+            if low < 0 || high < low || high > value.byte_len() {
                 return Result::Err("slice bounds out of range")
             }
-            let result = bytes::Bytes::with_capacity(high - low);
-            for index in low..high {
-                result.push(value.get(index))
-            }
-            Result::Ok(Value::Local(LocalValue::String(result)))
+            Result::Ok(Value::Local(LocalValue::String(slice_string(value, low, high))))
         },
         _ => Result::Err("slice on unsupported value"),
     }
@@ -5092,7 +4997,7 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
             Result::Ok(new_native_complex(type_key, real, imaginary))
         },
         Value::Local(LocalValue::String(value)) => {
-            Result::Ok(new_native_string(string_from_bytes(value.as_slice())))
+            Result::Ok(new_native_string(value))
         },
         Value::Local(LocalValue::Slice(slice)) => {
             let key = native_slice_type_key(type_key)?;
@@ -5384,9 +5289,7 @@ fn native_result(
                     ),
                 ),
                 go_types::BasicKind::String => Result::Ok(
-                    Value::Local(
-                        LocalValue::String(bytes::Bytes::from_string(native_value_string(value))),
-                    ),
+                    Value::Local(LocalValue::String(native_value_string(value))),
                 ),
                 _ => Result::Err("unsupported native result type " + type_key),
             },

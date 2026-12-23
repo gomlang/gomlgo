@@ -160,20 +160,6 @@ fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {
     }
 }
 
-fn byte_source(memory: Memory, value: Value) -> Option[Slice[byte]] {
-    match value {
-        Value::Local(LocalValue::String(text)) => Option::Some(text.as_slice()),
-        Value::Local(LocalValue::Slice(slice)) => match byte_backing(memory, slice) {
-            Some(elements) => elements.as_slice().sub_checked(
-                slice.offset,
-                slice.offset + slice.length,
-            ),
-            None => Option::None,
-        },
-        _ => Option::None,
-    }
-}
-
 fn array_view(place: Place) -> Option[ArrayView] {
     if let Some(projections) = place.projections {
         if !projections.is_empty() {

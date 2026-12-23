@@ -271,9 +271,7 @@ pub fn constant_value(
     }
     match constant {
         constant::ConstValue::Bool(value) => Result::Ok(Value::Local(LocalValue::Bool(value))),
-        constant::ConstValue::String(value) => Result::Ok(
-            Value::Local(LocalValue::String(bytes::Bytes::from_string(value))),
-        ),
+        constant::ConstValue::String(value) => Result::Ok(Value::Local(LocalValue::String(value))),
         constant::ConstValue::Int(value) => match integer_layout(kind) {
             Some((width, signed)) => Result::Ok(
                 integer_value(integer_magnitude(value), width, signed),
@@ -310,7 +308,7 @@ pub fn zero_value(world: go_types::World, type_id: go_types::TypeId) -> Result[V
                     ),
                 ),
                 go_types::BasicKind::String | go_types::BasicKind::UntypedString => Result::Ok(
-                    Value::Local(LocalValue::String(bytes::Bytes::new())),
+                    Value::Local(LocalValue::String("")),
                 ),
                 go_types::BasicKind::UnsafePointer | go_types::BasicKind::UntypedNil => {
                     Result::Ok(Value::Local(LocalValue::Pointer(Option::None)))
@@ -842,27 +840,8 @@ fn complex_binary(
     }
 }
 
-fn bytes_compare(left: bytes::Bytes, right: bytes::Bytes) -> isize {
-    let count = if left.len() < right.len() {
-        left.len()
-    } else {
-        right.len()
-    };
-    for index in 0..count {
-        if left.get(index) < right.get(index) {
-            return -1
-        } else if left.get(index) > right.get(index) {
-            return 1
-        }
-    }
-    if left.len() < right.len() {
-        -1
-    } else if left.len() > right.len() {
-        1
-    } else {
-        0
-    }
-}
+#[go_ffi("strings", "Compare")]
+extern fn compare_strings(left: string, right: string) -> isize;
 
 fn binary_value_cached(
     op: bytecode::BinaryOp,
@@ -917,16 +896,9 @@ fn binary_value_cached(
         ),
         (Value::Local(LocalValue::String(left)), Value::Local(LocalValue::String(right))) => {
             if op == bytecode::BinaryOp::Add {
-                let value = bytes::Bytes::with_capacity(left.len() + right.len());
-                for byte in left.to_vec() {
-                    value.push(byte)
-                }
-                for byte in right.to_vec() {
-                    value.push(byte)
-                }
-                Result::Ok(Value::Local(LocalValue::String(value)))
+                Result::Ok(Value::Local(LocalValue::String(left + right)))
             } else {
-                comparison_result(op, bytes_compare(left, right), false_value, true_value)
+                comparison_result(op, compare_strings(left, right), false_value, true_value)
             }
         },
         (Value::Local(LocalValue::Bool(left)), Value::Local(LocalValue::Bool(right))) => {
@@ -1182,7 +1154,7 @@ pub fn output_bytes(value: Value) -> Result[bytes::Bytes, string] {
             };
             Result::Ok(bytes::Bytes::from_string("(" + real + sign + imaginary + "i)"))
         },
-        Value::Local(LocalValue::String(value)) => Result::Ok(value),
+        Value::Local(LocalValue::String(value)) => Result::Ok(bytes::Bytes::from_string(value)),
         Value::Local(LocalValue::Pointer(None)) => Result::Ok(bytes::Bytes::from_string("<nil>")),
         Value::Local(LocalValue::Slice(value)) => Result::Ok(
             bytes::Bytes::from_string(f"[slice len={value.length} cap={value.capacity}]"),

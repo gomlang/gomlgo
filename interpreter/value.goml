@@ -2,7 +2,6 @@ package interpreter;
 
 use gomlgo::bytecode;
 use gomlgo::types as go_types;
-use std::bytes;
 
 pub trait HostValueMarker {}
 
@@ -357,6 +356,15 @@ extern fn new_native_complex(type_key: string, real: u64, imaginary: u64) -> Hos
 #[go_ffi("gomlgo/rawstring", "FromBytes")]
 extern fn string_from_bytes(value: Slice[byte]) -> string;
 
+#[go_ffi("gomlgo/rawstring", "Slice")]
+extern fn slice_string(value: string, start: isize, end: isize) -> string;
+
+#[go_ffi("gomlgo/rawstring", "Copy")]
+extern fn copy_string_bytes(destination: MutSlice[byte], source: string) -> isize;
+
+#[go_ffi("gomlgo/nativebridge", "HashString")]
+extern fn hash_string(value: string) -> u64;
+
 #[go_ffi("gomlgo/nativebridge", "NewRuntimeErrorValue")]
 extern fn new_native_runtime_error(message: string) -> HostValueRef;
 
@@ -516,7 +524,7 @@ pub enum LocalValue {
         imaginary: u64,
         width: isize,
     },
-    String(bytes::Bytes),
+    String(string),
     Pointer(Option[Place]),
     Slice(SliceValue),
     BoolBacking(MutSlice[bool]),
@@ -740,15 +748,7 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
             )
         },
         (Value::Local(LocalValue::String(left)), Value::Local(LocalValue::String(right))) => {
-            if left.len() != right.len() {
-                return Result::Ok(false)
-            }
-            for index in 0..left.len() {
-                if left.get(index) != right.get(index) {
-                    return Result::Ok(false)
-                }
-            }
-            Result::Ok(true)
+            Result::Ok(left == right)
         },
         (Value::Local(LocalValue::Pointer(left)), Value::Local(LocalValue::Pointer(right))) => {
             Result::Ok(
