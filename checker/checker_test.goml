@@ -2744,3 +2744,24 @@ fn isolates_import_bindings_when_rechecking_a_prepared_package() -> () {
     testing::assert_eq(original.diagnostics.len(), 1);
     testing::assert_eq(original.diagnostics[0].message, "could not import example/q")
 }
+
+#[test]
+fn isolates_synthesized_receivers_when_rechecking_a_prepared_package() -> () {
+    let source = "package p\ntype Pair[K, V any] struct{}\nfunc (Pair[*int, []byte]) Invalid() {}\n";
+    let prepared = prepare_package(
+        default_config(),
+        PackageInput { path: "example/p", files: Vec::from_array([source_file("p.go", source)]) },
+    );
+    let count = prepared.syntax.arena.nodes.len();
+    let first = check_prepared_package_in_world(prepared, go_types::new_world());
+    let second = check_prepared_package_in_world(prepared, go_types::new_world());
+    testing::assert_eq(prepared.syntax.arena.nodes.len(), count);
+    testing::assert_eq(first.syntax.arena.nodes.len(), count + 2);
+    testing::assert_eq(second.syntax.arena.nodes.len(), count + 2);
+    testing::assert_eq(first.diagnostics.len(), 2);
+    testing::assert_eq(second.diagnostics.len(), 2);
+    testing::assert_eq(first.info.uses.len(), second.info.uses.len());
+    for index in 0..first.info.uses.len() {
+        testing::assert_eq(first.info.uses[index].node.value, second.info.uses[index].node.value)
+    }
+}
