@@ -608,6 +608,7 @@ fn matches_go126_for_m1_single_file_corpus() -> () {
     assert_matches_go("control_flow");
     assert_matches_go("aggregate_slice");
     assert_matches_go("slice_backing");
+    assert_matches_go("bool_slice");
     assert_matches_go("string_byte_conversion");
     assert_matches_go("basic_values");
     assert_matches_go("range_values");
