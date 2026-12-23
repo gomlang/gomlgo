@@ -634,3 +634,20 @@ fn preserves_calls_and_simple_statement_shapes() -> () {
     testing::assert_eq(ast::get_nodes(statements[5], "rhs").len(), 1);
     testing::assert(ast::kind_equal(statements[6].kind, ast::Kind::RangeStmt))
 }
+
+#[test]
+fn enforces_variadic_call_end_and_argument_separators() -> () {
+    for call in[
+        "g(xs...)",
+        "g(x, xs...,)",
+        "g(xs..., y)",
+        "g(xs..., y...)",
+        "g(x, xs..., y, z)",
+        "g(h(xs..., y))",
+        "g(xs...,\n y,)",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + call + " }\n")
+    }
+    assert_parser_diagnostics("package p\nfunc f() { g(x y) }\n");
+    assert_parser_diagnostics("package p\nfunc f() { g(x\n) }\n")
+}
