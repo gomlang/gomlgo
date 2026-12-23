@@ -183,10 +183,10 @@ fn artifact_module_root(generated: string) -> Result[string, string] {
     Result::Err("generated source is not below a gomlgo module root")
 }
 
-fn artifact_source() -> Result[string, string] {
+fn artifact_source() -> Result[(string, bool), string] {
     match env::var_structured(IMAGE_SOURCE_ENV) {
         Ok(value) => if fs::is_file(value) {
-            Result::Ok(value)
+            Result::Ok((value, false))
         } else {
             Result::Err(IMAGE_SOURCE_ENV + " is not a file: " + value)
         },
@@ -207,7 +207,7 @@ fn artifact_source() -> Result[string, string] {
             );
             let candidate = path::clean(candidate);
             if fs::is_file(candidate) {
-                Result::Ok(candidate)
+                Result::Ok((candidate, true))
             } else {
                 Result::Err(
                     "native execution requires " + IMAGE_SOURCE_ENV + " or a gomlgo build artifact",
@@ -247,21 +247,14 @@ fn native_image(
     files: Vec[string],
     toolchain: execution::GoToolchain,
 ) -> Result[string, string] {
-    let generated = artifact_source()?;
+    let (generated, toolchain_artifact) = artifact_source()?;
     let module_root = artifact_module_root(generated)?;
-    let image_sources = Vec::from_array(
-        [
-            native::GeneratedFile {
-                relative_path: "main.go",
-                content: native::read_image_source(generated)?,
-            },
-            native::GeneratedFile {
-                relative_path: "rawstring/rawstring.go",
-                content: native::read_image_source(
-                    path::join(module_root, "rawstring/rawstring.go"),
-                )?,
-            },
-        ],
+    let image_sources = native::read_execution_sources(generated, toolchain_artifact)?;
+    image_sources.push(
+        native::GeneratedFile {
+            relative_path: "rawstring/rawstring.go",
+            content: native::read_image_source(path::join(module_root, "rawstring/rawstring.go"))?,
+        },
     );
     let plan = native::build_plan(
         native::BuildRequest {

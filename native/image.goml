@@ -1,5 +1,6 @@
 package native;
 
+use std::bytes;
 use std::fs;
 use std::io;
 use std::path;
@@ -16,8 +17,7 @@ extern fn unlock_image_build(file: isize) -> ();
 #[go_ffi("gomlgo/nativebridge", "ImageSourceText")]
 extern fn image_source_text(data: Slice[byte]) -> (string, bool);
 
-pub fn read_image_source(file: string) -> Result[string, string] {
-    let data = fs::read_bytes_structured(file).map_err(|error| error.to_string())?;
+fn decode_image_source(file: string, data: bytes::Bytes) -> Result[string, string] {
     let (source, valid) = image_source_text(data.as_slice());
     if valid {
         Result::Ok(source)
@@ -32,6 +32,54 @@ pub fn read_image_source(file: string) -> Result[string, string] {
             ).to_string(),
         )
     }
+}
+
+pub fn read_image_source(file: string) -> Result[string, string] {
+    let data = fs::read_bytes_structured(file).map_err(|error| error.to_string())?;
+    decode_image_source(file, data)
+}
+
+pub fn read_execution_sources(file: string, toolchain_artifact: bool) -> Result[
+    Vec[GeneratedFile],
+    string,
+] {
+    let data = fs::read_bytes_structured(file).map_err(|error| error.to_string())?;
+    let entry = bytes::Bytes::from_string("package main\n");
+    let runtime = "package goml\n";
+    if !toolchain_artifact || entry.len() != runtime.byte_len()
+        || !bytes::starts_with(data.as_slice(), entry.as_slice()) {
+        return Result::Ok(
+            Vec::from_array(
+                [
+                    GeneratedFile {
+                        relative_path: "main.go",
+                        content: decode_image_source(file, data)?,
+                    },
+                ],
+            ),
+        )
+    }
+    for index in 0..entry.len() {
+        data.set(index, runtime.byte_get(index))
+    }
+    Result::Ok(
+        Vec::from_array(
+            [
+                GeneratedFile {
+                    relative_path: "internal/goml/goml_generated.go",
+                    content: decode_image_source(file, data)?,
+                },
+                GeneratedFile {
+                    relative_path: "internal/goml/entry.go",
+                    content: "package goml\n\nfunc Run() { main() }\n",
+                },
+                GeneratedFile {
+                    relative_path: "main.go",
+                    content: "package main\n\nimport \"gomlgo/internal/goml\"\n\nfunc main() { goml.Run() }\n",
+                },
+            ],
+        ),
+    )
 }
 
 fn build_directory_valid(plan: BuildPlan) -> bool {
