@@ -667,24 +667,27 @@ fn attempt_receive(scheduler: Scheduler, current: isize, channel_id: isize) -> R
     check_channel_id(scheduler.state, channel_id)?;
     let channel = scheduler.state.channels[channel_id];
     if channel_has_value(channel) {
+        let value = channel_buffer_receive(channel)?;
+        if !channel.closed.get() {
+            if let Some(waiting) = find_waiting_operation(scheduler, current, channel_id, false)? {
+                channel_buffer_send(channel, complete_waiting_send(scheduler, waiting)?)?
+            }
+        }
+        return Result::Ok(ReceiveAttempt::Received { value, ok: true })
+    }
+    if channel.closed.get() {
         return Result::Ok(
-            ReceiveAttempt::Received { value: channel_buffer_receive(channel)?, ok: true },
+            ReceiveAttempt::Received {
+                value: runtime_zero_value(scheduler.state, channel.element_type)?,
+                ok: false,
+            },
         )
     }
     match find_waiting_operation(scheduler, current, channel_id, false)? {
         Some(waiting) => Result::Ok(
             ReceiveAttempt::Received { value: complete_waiting_send(scheduler, waiting)?, ok: true },
         ),
-        None => if channel.closed.get() {
-            Result::Ok(
-                ReceiveAttempt::Received {
-                    value: runtime_zero_value(scheduler.state, channel.element_type)?,
-                    ok: false,
-                },
-            )
-        } else {
-            Result::Ok(ReceiveAttempt::Blocked)
-        },
+        None => Result::Ok(ReceiveAttempt::Blocked),
     }
 }
 
@@ -1648,7 +1651,6 @@ fn execute_scheduled_select(
                 register(scheduled.frame, value)?,
             )? {
                 SendAttempt::Sent => {
-                    wake_channel(scheduler, channel_id)?;
                     select_case_enter(
                         scheduler,
                         scheduler.goroutines[goroutine_index],
@@ -1681,7 +1683,6 @@ fn execute_scheduled_select(
                             Value::Local(LocalValue::Bool(received_ok)),
                         )?
                     }
-                    wake_channel(scheduler, channel_id)?;
                     select_case_enter(
                         scheduler,
                         scheduler.goroutines[goroutine_index],
@@ -1916,7 +1917,6 @@ fn execute_scheduled_instruction(
             )? {
                 SendAttempt::Sent => {
                     advance_scheduled(scheduled);
-                    wake_channel(scheduler, channel_id)?;
                     Result::Ok(Option::None)
                 },
                 SendAttempt::Blocked => {
@@ -1967,7 +1967,6 @@ fn execute_scheduled_instruction(
                         )?
                     }
                     advance_scheduled(scheduled);
-                    wake_channel(scheduler, channel_id)?;
                     Result::Ok(Option::None)
                 },
                 ReceiveAttempt::Blocked => {
