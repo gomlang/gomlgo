@@ -6798,12 +6798,14 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     )?,
                     _ => {
                         let mut captures = state.empty_captures;
+                        let mut receiver: Option[Ref[Value]] = Option::None;
                         let direct = match target {
                             bytecode::CallTarget::Static(function) => Option::Some(function),
                             bytecode::CallTarget::Dynamic(id) => match register(frame, id)? {
-                                Value::Local(LocalValue::Function(Some(value))) if value.receiver.is_none() => match value.target {
+                                Value::Local(LocalValue::Function(Some(value))) => match value.target {
                                     FunctionTarget::Bytecode(function) => {
                                         captures = value.captures;
+                                        receiver = value.receiver;
                                         Option::Some(function)
                                     },
                                     _ => Option::None,
@@ -6815,21 +6817,27 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         let location = frame_location(frame, instruction.location);
                         let outcome = match direct {
                             Some(function) => {
-                                if let Some(result) = execute_fast_call(
-                                    state,
-                                    frame,
-                                    function,
-                                    arguments,
-                                    captures,
-                                    results,
-                                ) {
-                                    result?;
-                                    return Result::Ok(0)
+                                if receiver.is_none() {
+                                    if let Some(result) = execute_fast_call(
+                                        state,
+                                        frame,
+                                        function,
+                                        arguments,
+                                        captures,
+                                        results,
+                                    ) {
+                                        result?;
+                                        return Result::Ok(0)
+                                    }
+                                }
+                                let values = block_argument_values(frame, arguments)?;
+                                if let Some(receiver) = receiver {
+                                    values.insert(0, receiver.get())
                                 }
                                 execute_function(
                                     state,
                                     function,
-                                    block_argument_values(frame, arguments)?,
+                                    values,
                                     captures,
                                     Option::Some(location),
                                     Option::None,
