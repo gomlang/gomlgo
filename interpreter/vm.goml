@@ -2211,7 +2211,10 @@ fn register(frame: Frame, id: bytecode::RegisterId) -> Result[Value, string] {
                 )
             }
         }
-        frame.registers[id.value].ok_or(f"register {id.value} is undefined in {frame.name}")
+        match frame.registers[id.value] {
+            Some(value) => Result::Ok(value),
+            None => Result::Err(f"register {id.value} is undefined in {frame.name}"),
+        }
     }
 }
 
