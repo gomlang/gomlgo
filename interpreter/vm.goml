@@ -5329,17 +5329,22 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
     Option::None
 }
 
-fn native_error_assertion(world: go_types::World, value: Value, target: go_types::TypeId) -> bool {
+fn matching_native_error(world: go_types::World, value: Value, target: go_types::TypeId) -> Option[
+    go_types::TypeId,
+] {
     let Value::Host { value: host, .. } = value else {
-        return false;
+        return Option::None;
     };
     if !native_implements_error(host) {
-        return false
+        return Option::None
     }
-    let Some(object) = go_types::lookup_local(world, world.universe, "error") else {
-        return false;
-    };
-    go_types::implements(world, world.objects[object.value].type_id, target)
+    let object = go_types::lookup_local(world, world.universe, "error")?;
+    let error_type = world.objects[object.value].type_id;
+    if go_types::implements(world, error_type, target) {
+        Option::Some(error_type)
+    } else {
+        Option::None
+    }
 }
 
 fn asserted_concrete_value(state: VmState, value: Value, target: go_types::TypeId) -> Result[
@@ -6420,7 +6425,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 } => if go_types::identical(state.program.world, dynamic_type, type_id)
                     || (go_types::is_interface(state.program.world, type_id)
                         && (go_types::implements(state.program.world, dynamic_type, type_id)
-                            || native_error_assertion(state.program.world, value.get(), type_id))) {
+                            || matching_native_error(state.program.world, value.get(), type_id).is_some())) {
                     Option::Some(
                         if go_types::is_interface(state.program.world, type_id) {
                             Value::Interface {

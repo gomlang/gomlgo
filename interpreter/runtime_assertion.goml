@@ -62,9 +62,15 @@ fn type_assertion_failure(world: go_types::World, source: Value, target: go_type
         return prefix + origin + " is nil, not " + wanted
     };
     let mut actual = runtime_type_name(world, concrete);
+    let mut method_owner = concrete;
     if go_types::is_interface(world, concrete) {
         if let Some(dynamic_value) = value {
             if let Value::Host { value, .. } = dynamic_value.get() {
+                if target_interface {
+                    method_owner = matching_native_error(world, dynamic_value.get(), concrete).unwrap_or(
+                        concrete,
+                    );
+                }
                 let name = native_assertion_type(value);
                 if name != "" {
                     actual = name;
@@ -73,7 +79,7 @@ fn type_assertion_failure(world: go_types::World, source: Value, target: go_type
         }
     }
     if target_interface {
-        if let Some(method) = missing_assertion_method(world, concrete, target) {
+        if let Some(method) = missing_assertion_method(world, method_owner, target) {
             return prefix + actual + " is not " + wanted + ": missing method " + method
         }
     }
