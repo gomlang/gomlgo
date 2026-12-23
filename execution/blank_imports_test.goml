@@ -1,0 +1,72 @@
+package execution;
+
+use gomlgo::checker;
+use std::env;
+use std::fs;
+use std::path;
+use std::testing;
+
+#[test]
+fn blank_imports_require_all_files_to_use_the_blank_name() -> () {
+    let blank = test_source(
+        "blank.go",
+        "package p\nimport (_ \"fmt\"; _ \"strings\"; _ \"io/fs\"; _ \"unicode/utf8\")\n",
+    );
+    let named = test_source(
+        "named.go",
+        "package p\nimport (. \"fmt\"; s \"strings\"; \"io/fs\"; _ `unicode/utf8`)\n",
+    );
+    for files in Vec::from_array([Vec::from_array([blank, named]), Vec::from_array([named, blank])]) {
+        let prepared = checker::prepare_package(
+            checker::default_config(),
+            checker::PackageInput { path: "p", files },
+        );
+        testing::assert(prepared.diagnostics.is_empty());
+        let imports = testing::expect_some(blank_imports(prepared.syntax), "missing imports");
+        testing::assert(imports["fmt"] == Option::Some(false));
+        testing::assert(imports["strings"] == Option::Some(false));
+        testing::assert(imports["io/fs"] == Option::Some(false));
+        testing::assert(imports["unicode/utf8"] == Option::Some(true));
+    }
+}
+
+#[test]
+fn native_api_keeps_blank_imports_in_the_initialization_graph() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/blank-imports",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    let source = path::join(directory, "main.go");
+    testing::assert_ok(
+        fs::write_file_structured(
+            source,
+            "package main\nimport (_ \"embed\"; _ \"fmt\")\n//go:embed data\nvar value string\nfunc main(){println(value)}\n",
+        ),
+    );
+    testing::assert_ok(fs::write_file_structured(path::join(directory, "data"), "hello"));
+    let config = default_config();
+    config.prune_native_imports = true;
+    let result = testing::expect_ok(load_files(config, Vec::from_array([source])), "load failed");
+    let program = testing::expect_some(result.program, "missing program");
+    let entry = program.packages[program.packages.len() - 1];
+    testing::assert_eq(entry.embedded.len(), 1);
+    testing::assert_eq(entry.dependencies.len(), 2);
+    for name in Vec::from_array(["fmt", "embed"]) {
+        let pkg = testing::expect_some(
+            execution_package_named(program.packages, name),
+            "missing dependency",
+        );
+        testing::assert(!program.world.packages[pkg.package_id.value].complete);
+        let position = testing::expect_some(
+            program.package_indices[pkg.package_id.value],
+            "missing index",
+        );
+        testing::assert_eq(program.initialization_order[position].value, pkg.package_id.value);
+        testing::assert(
+            entry.dependencies[0].value == pkg.package_id.value
+                || entry.dependencies[1].value == pkg.package_id.value,
+        )
+    }
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
