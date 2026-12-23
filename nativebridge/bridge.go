@@ -236,37 +236,36 @@ func ImplementsError(value any) bool {
 	return ok
 }
 
+func captureNativeKeyPanic(message *string) {
+	if failure := recover(); failure != nil {
+		*message = fmt.Sprint(failure)
+	}
+}
+
 func EqualValues(left, right any) (equal bool, message string) {
 	a, validA := reflectedValue(left)
 	b, validB := reflectedValue(right)
 	if !validA || !validB || !a.CanInterface() || !b.CanInterface() {
 		return false, "invalid native comparison"
 	}
-	defer func() {
-		if recover() != nil {
-			equal = false
-			message = "comparing uncomparable type"
-		}
-	}()
+	defer captureNativeKeyPanic(&message)
 	return a.Interface() == b.Interface(), ""
 }
 
-func HashValue(value any) (uint64, string) {
+func HashValue(value any) (hash uint64, message string) {
 	ref, ok := reflectedValue(value)
 	if !ok || !ref.CanInterface() {
 		return 0, "invalid native map key"
 	}
-	if !ref.Comparable() {
-		return 0, "hash of unhashable type"
-	}
+	defer captureNativeKeyPanic(&message)
 	key := ref.Interface()
-	if key != key {
-		return 0, ""
-	}
 	if current := indirectInterface(ref); current.Kind() == reflect.Chan {
 		key = current.Pointer()
 	}
-	hash := maphash.Comparable(nativeMapSeed, key)
+	hash = maphash.Comparable(nativeMapSeed, key)
+	if key != key {
+		return 0, ""
+	}
 	if hash == 0 {
 		hash = 1
 	}
