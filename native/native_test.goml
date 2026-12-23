@@ -76,7 +76,7 @@ fn image_sources() -> Vec[GeneratedFile] {
 }
 
 fn bridge_source() -> string {
-    "package nativebridge\n\ntype CallID uint32\ntype Binding struct{}\ntype Registry struct{}\n\nfunc Bind(id CallID, function any) Binding { return Binding{} }\nfunc ExitBinding(id CallID) Binding { return Binding{} }\nfunc RegisterNativeGlobal(id int, value any) error { return nil }\nfunc InstallDefault(bindings ...Binding) (*Registry, error) { return &Registry{}, nil }\n"
+    "package nativebridge\n\ntype CallID uint32\ntype Binding struct{}\ntype Registry struct{}\n\nfunc Bind(id CallID, function any) Binding { return Binding{} }\nfunc ExitBinding(id CallID) Binding { return Binding{} }\nfunc RegisterNativeGlobalAddress(id int, address any) error { return nil }\nfunc InstallDefault(bindings ...Binding) (*Registry, error) { return &Registry{}, nil }\n"
 }
 
 fn bridge_sources() -> Vec[GeneratedFile] {
@@ -142,6 +142,18 @@ fn imports_a_package_once_for_function_and_exit_bindings() -> () {
     testing::assert(source.contains("_gomlgo_nativepkg0 \"os\""));
     testing::assert(!source.contains("_ \"os\""));
     testing::assert(source.contains("_gomlgo_nativepkg0.Getenv"))
+}
+
+#[test]
+fn registers_addresses_for_global_only_imports() -> () {
+    let manifest = new_manifest(Vec::from_array(["io"]), Vec::new());
+    manifest.globals.push(NativeGlobalSpec { object_id: 13, import_path: "io", name: "EOF" });
+    let source = testing::expect_ok(
+        generate_registry_source(manifest),
+        "registry generation failed",
+    );
+    testing::assert(source.contains("_gomlgo_nativepkg0 \"io\""));
+    testing::assert(source.contains("RegisterNativeGlobalAddress(13, &_gomlgo_nativepkg0.EOF)"))
 }
 
 #[test]

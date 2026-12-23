@@ -578,6 +578,39 @@ func TestNativeGlobalsAreRegisteredByObjectID(t *testing.T) {
 	}
 }
 
+func TestNativeGlobalAddressesLoadTypedSnapshots(t *testing.T) {
+	ResetCatalog()
+	t.Cleanup(ResetCatalog)
+	var current error
+	if err := RegisterNativeGlobalAddress(9, &current); err != nil {
+		t.Fatal(err)
+	}
+	initial := NativeGlobalValue(9).(reflect.Value)
+	if !initial.IsValid() || initial.Type() != reflect.TypeFor[error]() || !initial.IsNil() {
+		t.Fatalf("initial value = %#v", initial)
+	}
+	current = errors.New("updated")
+	updated := NativeGlobalValue(9).(reflect.Value)
+	if !initial.IsNil() || updated.Type() != reflect.TypeFor[error]() || updated.Interface() != current {
+		t.Fatalf("updated value = %#v, initial value = %#v", updated, initial)
+	}
+	updated.SetZero()
+	if current == nil || NativeGlobalValue(9).(reflect.Value).Interface() != current {
+		t.Fatal("loading a global exposed writable storage")
+	}
+	if err := RegisterNativeGlobalAddress(9, new(string)); err == nil {
+		t.Fatal("conflicting declared type was accepted")
+	}
+	for _, invalid := range []any{nil, 1, (*error)(nil)} {
+		if err := RegisterNativeGlobalAddress(10, invalid); err == nil {
+			t.Fatalf("invalid address accepted: %#v", invalid)
+		}
+	}
+	if err := RegisterNativeGlobalAddress(-1, &current); err == nil {
+		t.Fatal("negative ID was accepted")
+	}
+}
+
 func TestChannelInvocationWakesCompletionQueue(t *testing.T) {
 	queue := NewInvocationQueue(1)
 	invocation := NewChannelInvocation()

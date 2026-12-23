@@ -1,10 +1,15 @@
 package nativebridge
 
 import (
+	"context"
 	"io"
+	"io/fs"
+	"os"
 	"reflect"
+	"strconv"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestCatalogCoversPipelineFunctions(t *testing.T) {
@@ -49,6 +54,11 @@ func TestCatalogCoversPipelineFunctions(t *testing.T) {
 		{"math", "Sqrt", "", false},
 		{"math", "Float64bits", "", false},
 		{"os", "Close", "File", true},
+		{"os", "Name", "File", true},
+		{"os", "Read", "File", true},
+		{"os", "Stat", "File", true},
+		{"os", "Write", "File", true},
+		{"os", "WriteString", "File", true},
 		{"os", "Environ", "", false},
 		{"os", "Executable", "", false},
 		{"os", "ExitCode", "ProcessState", true},
@@ -146,6 +156,39 @@ func TestCatalogCoversPipelineFunctions(t *testing.T) {
 	}
 }
 
+func TestCatalogGlobalsRetainDeclaredTypesAndIdentity(t *testing.T) {
+	ResetCatalog()
+	t.Cleanup(ResetCatalog)
+	for id, global := range []struct {
+		path    string
+		name    string
+		address any
+	}{
+		{"context", "Canceled", &context.Canceled},
+		{"context", "DeadlineExceeded", &context.DeadlineExceeded},
+		{"io", "EOF", &io.EOF},
+		{"io", "Discard", &io.Discard},
+		{"io", "ErrClosedPipe", &io.ErrClosedPipe},
+		{"io/fs", "ErrNotExist", &fs.ErrNotExist},
+		{"io/fs", "SkipDir", &fs.SkipDir},
+		{"os", "ErrNotExist", &os.ErrNotExist},
+		{"os", "Stdin", &os.Stdin},
+		{"os", "Stdout", &os.Stdout},
+		{"os", "Stderr", &os.Stderr},
+		{"strconv", "ErrSyntax", &strconv.ErrSyntax},
+		{"time", "UTC", &time.UTC},
+	} {
+		if !CatalogRegisterGlobal(id, global.path, global.name) {
+			t.Fatalf("catalog rejected %s.%s", global.path, global.name)
+		}
+		got := NativeGlobalValue(id).(reflect.Value)
+		want := reflect.ValueOf(global.address).Elem()
+		if !got.IsValid() || got.Type() != want.Type() || got.Interface() != want.Interface() {
+			t.Fatalf("catalog binding for %s.%s = %#v, want %#v", global.path, global.name, got, want)
+		}
+	}
+}
+
 func TestProgramExecutableOverride(t *testing.T) {
 	SetProgramExecutable("/toolchain/bin/gomlc")
 	t.Cleanup(func() { SetProgramExecutable("") })
@@ -205,6 +248,7 @@ func TestCatalogCoversPipelineTypesAndGlobals(t *testing.T) {
 		{"sync", "RWMutex"},
 		{"sync", "WaitGroup"},
 		{"syscall", "SysProcAttr"},
+		{"time", "Location"},
 		{"time", "Time"},
 	}
 	ResetCatalog()
