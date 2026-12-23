@@ -593,6 +593,23 @@ func NewStringValue(value string) any {
 	return reflect.ValueOf(value)
 }
 
+func makeStorage[T any](length int) (values []T) {
+	defer func() {
+		if recover() != nil {
+			values = nil
+		}
+	}()
+	return make([]T, length)
+}
+
+func MakeByteStorage(length int) []byte {
+	return makeStorage[byte](length)
+}
+
+func MakeBoolStorage(length int) []bool {
+	return makeStorage[bool](length)
+}
+
 func NewByteSliceValue(storage []byte, length int) any {
 	if length < 0 || length > len(storage) {
 		return reflect.Value{}

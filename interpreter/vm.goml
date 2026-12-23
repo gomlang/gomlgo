@@ -81,7 +81,7 @@ enum RuntimePlace {
     Fault(string),
     BoolElement {
         backing: Place,
-        elements: Vec[bool],
+        elements: MutSlice[bool],
         index: isize,
     },
     Native {
@@ -92,7 +92,7 @@ enum RuntimePlace {
 
 struct BoolElementPlace {
     backing: Place,
-    elements: Vec[bool],
+    elements: MutSlice[bool],
     index: isize,
 }
 
@@ -2700,7 +2700,7 @@ fn set_bool_place(
     frame: Frame,
     id: bytecode::PlaceId,
     backing: Place,
-    elements: Vec[bool],
+    elements: MutSlice[bool],
     index: isize,
 ) -> Result[(), string] {
     if id.value < 0 || id.value >= frame.places.len() {
@@ -3250,6 +3250,9 @@ fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Resul
     }
     let values = match source {
         Value::Local(LocalValue::Slice(value)) => {
+            if let Some(count) = copy_bool_slice(state.memory, destination, value) {
+                return Result::Ok(count)
+            }
             let count = if value.length < destination.length {
                 value.length
             } else {
@@ -3638,9 +3641,7 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             Result::Ok(())
         },
         Value::Local(LocalValue::BoolBacking(elements)) => {
-            for index in value.offset..value.offset + value.length {
-                elements[index] = false;
-            }
+            elements.sub(value.offset, value.offset + value.length).fill(false);
             Result::Ok(())
         },
         _ => {
@@ -4068,7 +4069,7 @@ fn indexed_value(state: VmState, value: Value, index: Value, result_type: go_typ
             match bool_backing(state.memory, backing) {
                 Some(elements) => Result::Ok(
                     (
-                        if elements[slice.offset + index] {
+                        if elements.get(slice.offset + index) {
                             state.true_value
                         } else {
                             state.false_value
@@ -4125,7 +4126,7 @@ fn indexed_integer_value(state: VmState, value: Value, index: isize) -> Result[
             match bool_backing(state.memory, backing) {
                 Some(elements) => Result::Ok(
                     (
-                        if elements[slice.offset + index] {
+                        if elements.get(slice.offset + index) {
                             state.true_value
                         } else {
                             state.false_value
@@ -4357,7 +4358,7 @@ fn aggregate_value(
                         elements[value.index] = copy_value(item);
                     },
                     LocalValue::BoolBacking(elements) => {
-                        elements[value.index] = boolean_value(item)?;
+                        elements.set(value.index, boolean_value(item)?);
                     },
                     LocalValue::ByteBacking(elements) => {
                         let (bits, _, _) = integer_bits(item)?;
@@ -4448,18 +4449,18 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, capacity: isize
     }
     let backing = match basic_kind(state.program.world, element) {
         Some(go_types::BasicKind::Bool) => {
-            let elements: Vec[bool] = Vec::with_capacity(capacity);
-            for _ in 0..capacity {
-                elements.push(false)
+            let elements = make_bool_storage(capacity);
+            if elements.len() != capacity {
+                return Result::Err("makeslice: len out of range")
             }
             LocalValue::BoolBacking(elements)
         },
         Some(go_types::BasicKind::Uint8) => {
-            let elements = bytes::Bytes::with_capacity(capacity);
-            for _ in 0..capacity {
-                elements.push(0.to_u8())
+            let elements = make_byte_storage(capacity);
+            if elements.len() != capacity {
+                return Result::Err("makeslice: len out of range")
             }
-            LocalValue::ByteBacking(elements.as_mut_slice())
+            LocalValue::ByteBacking(elements)
         },
         _ => {
             let elements: Vec[Value] = Vec::with_capacity(capacity);
@@ -4657,7 +4658,7 @@ fn load_runtime_place(state: VmState, value: RuntimePlace) -> Result[Value, stri
         RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(value) => load_place(state.memory, value),
         RuntimePlace::BoolElement { backing: _, elements, index } => {
-            Result::Ok(Value::Local(LocalValue::Bool(elements[index])))
+            Result::Ok(Value::Local(LocalValue::Bool(elements.get(index))))
         },
         RuntimePlace::Native { value, type_id } => native_result(
             state,
@@ -4680,7 +4681,7 @@ fn load_frame_place_register(
             Some(value) => set_register(
                 frame,
                 target,
-                if value.elements[value.index] {
+                if value.elements.get(value.index) {
                     state.true_value
                 } else {
                     state.false_value
@@ -4696,7 +4697,7 @@ fn store_runtime_place(state: VmState, target: RuntimePlace, value: Value) -> Re
         RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(target) => store_place(state.memory, target, value),
         RuntimePlace::BoolElement { backing: _, elements, index } => {
-            elements[index] = boolean_value(value)?;
+            elements.set(index, boolean_value(value)?);
             Result::Ok(())
         },
         RuntimePlace::Native { value: target, type_id } => {
@@ -4759,7 +4760,7 @@ fn store_frame_place(state: VmState, frame: Frame, id: bytecode::PlaceId, value:
         Some(root) => store_cell(state.memory, root, value),
         None => match frame.bool_places[id.value] {
             Some(target) => {
-                target.elements[target.index] = boolean_value(value)?;
+                target.elements.set(target.index, boolean_value(value)?);
                 Result::Ok(())
             },
             None => store_runtime_place(state, place(frame, id)?, value),
@@ -6155,7 +6156,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             None => if target.value >= 0 && target.value < frame.bool_places.len() {
                 match frame.bool_places[target.value] {
                     Some(place) => {
-                        place.elements[place.index] = boolean_register(frame, value)?;
+                        place.elements.set(place.index, boolean_register(frame, value)?);
                         Result::Ok(())
                     },
                     None => store_frame_place(state, frame, target, register(frame, value)?),
@@ -7565,7 +7566,7 @@ fn execute_sequential_load(
             if set_scalar_bool_register(
                 frame,
                 target,
-                place.elements[place.index],
+                place.elements.get(place.index),
                 state.false_value,
                 state.true_value,
             ) {
@@ -7621,7 +7622,7 @@ fn execute_sequential_store(
     match frame.bool_places[target] {
         Some(place) => match boolean_register(frame, bytecode::register_id(source)) {
             Ok(value) => {
-                place.elements[place.index] = value;
+                place.elements.set(place.index, value);
                 return ""
             },
             Err(message) => return sequential_error_at(state, frame, instruction.location, message),
@@ -7727,7 +7728,7 @@ fn execute_sequential_boolean_index(
                             Some(elements) => if set_scalar_bool_register(
                                 frame,
                                 target,
-                                elements[slice.offset + index],
+                                elements.get(slice.offset + index),
                                 state.false_value,
                                 state.true_value,
                             ) {

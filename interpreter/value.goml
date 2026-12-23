@@ -357,6 +357,12 @@ extern fn new_native_panic_nil() -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "NewStringValue")]
 extern fn new_native_string(value: string) -> HostValueRef;
 
+#[go_ffi("gomlgo/nativebridge", "MakeByteStorage")]
+extern fn make_byte_storage(length: isize) -> MutSlice[byte];
+
+#[go_ffi("gomlgo/nativebridge", "MakeBoolStorage")]
+extern fn make_bool_storage(length: isize) -> MutSlice[bool];
+
 #[go_ffi("gomlgo/nativebridge", "NewByteSliceValue")]
 extern fn new_native_byte_slice(storage: MutSlice[byte], length: isize) -> HostValueRef;
 
@@ -501,7 +507,7 @@ pub enum LocalValue {
     String(bytes::Bytes),
     Pointer(Option[Place]),
     Slice(SliceValue),
-    BoolBacking(Vec[bool]),
+    BoolBacking(MutSlice[bool]),
     ByteBacking(MutSlice[byte]),
     SliceBacking(Vec[Value]),
     Aggregate {

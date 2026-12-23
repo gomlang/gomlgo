@@ -40,7 +40,7 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
                 return Result::Err("slice bounds out of range")
             }
             for index in start..start + count {
-                result.push(Value::Local(LocalValue::Bool(elements[index])))
+                result.push(Value::Local(LocalValue::Bool(elements.get(index))))
             }
         },
         _ => return Result::Err("invalid slice backing"),
@@ -74,7 +74,7 @@ fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[V
                 return Result::Err("slice bounds out of range")
             }
             for index in 0..values.len() {
-                elements[start + index] = boolean_value(values[index])?;
+                elements.set(start + index, boolean_value(values[index])?);
             }
             Result::Ok(backing)
         },
@@ -129,6 +129,22 @@ fn slice_with_backing(
             SliceValue { element_type, backing: Option::Some(place), offset: 0, length, capacity },
         ),
     )
+}
+
+fn copy_bool_slice(memory: Memory, destination: SliceValue, source: SliceValue) -> Option[isize] {
+    let target = bool_backing(memory, destination.backing?)?;
+    let data = bool_backing(memory, source.backing?)?;
+    let count = if source.length < destination.length {
+        source.length
+    } else {
+        destination.length
+    };
+    let values = data.as_slice().sub_checked(source.offset, source.offset + count)?;
+    if target.copy_from(destination.offset, values) {
+        Option::Some(count)
+    } else {
+        Option::None
+    }
 }
 
 fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {

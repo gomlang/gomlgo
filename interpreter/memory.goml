@@ -96,7 +96,7 @@ fn set_cell_value(memory: Memory, index: isize, value: Value) -> () {
     }
 }
 
-fn bool_backing(memory: Memory, place: Place) -> Option[Vec[bool]] {
+fn bool_backing(memory: Memory, place: Place) -> Option[MutSlice[bool]] {
     let root = match place.projections {
         Some(projections) => projections.is_empty(),
         None => true,
@@ -118,7 +118,7 @@ fn load_bool_element(memory: Memory, slice: SliceValue, index: isize) -> Result[
     let backing = slice.backing.ok_or("index of nil slice")?;
     let absolute = slice.offset + index;
     match bool_backing(memory, backing) {
-        Some(elements) => Result::Ok(elements[absolute]),
+        Some(elements) => Result::Ok(elements.get(absolute)),
         None => boolean_value(load_place(memory, index_place(backing, absolute))?),
     }
 }
@@ -134,7 +134,7 @@ fn store_bool_element(memory: Memory, slice: SliceValue, index: isize, value: bo
     let absolute = slice.offset + index;
     match bool_backing(memory, backing) {
         Some(elements) => {
-            elements[absolute] = value;
+            elements.set(absolute, value);
             Result::Ok(())
         },
         None => store_place(
@@ -306,7 +306,7 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
             } else {
                 borrow_projection(
                     memory,
-                    Value::Local(LocalValue::Bool(elements[index])),
+                    Value::Local(LocalValue::Bool(elements.get(index))),
                     projections,
                     offset + 1,
                 )
@@ -400,8 +400,8 @@ fn store_projection(
             } else if offset + 1 != projections.len() {
                 return Result::Err("place projection does not match stored value")
             }
-            elements[index] = boolean_value(value)?;
-            Result::Ok(Value::Local(LocalValue::BoolBacking(elements)))
+            elements.set(index, boolean_value(value)?);
+            Result::Ok(current)
         },
         (Value::Local(LocalValue::Slice(slice)), Projection::Index(index)) => {
             let mut projected = slice_element_place(slice, index)?;
