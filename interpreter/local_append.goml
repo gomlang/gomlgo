@@ -1,0 +1,128 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+const APPEND_SOURCE: isize = 83;
+
+const APPEND_STORE: isize = 84;
+
+fn save_appended_slice(memory: Memory, cell: CellId, value: SliceValue) -> () {
+    match stored_cell(memory, cell) {
+        Value::Local(LocalValue::AppendedSlice { current, snapshot }) => {
+            current.set(value);
+            snapshot.set(Option::None)
+        },
+        _ => set_cell_value(
+            memory,
+            cell,
+            Value::Local(
+                LocalValue::AppendedSlice {
+                    current: Ref::new(value),
+                    snapshot: Ref::new(Option::None),
+                },
+            ),
+        ),
+    }
+}
+
+fn plan_local_append(
+    uses: FunctionUses,
+    block: bytecode::BasicBlock,
+    operations: Vec[SequentialOperation],
+    index: isize,
+    arguments: Vec[bytecode::RegisterId],
+    results: Vec[bytecode::RegisterId],
+) -> () {
+    if index + 2 >= block.instructions.len() || index < 2 || uses.registers.is_empty()
+        || arguments.is_empty()
+        || results.len() != 1 {
+        return
+    }
+    let bytecode::InstructionKind::LocalPlace { target, local } = block.instructions[index + 1].kind else {
+        return
+    };
+    let bytecode::InstructionKind::Store { target: destination, value } = block.instructions[index
+        + 2].kind else {
+        return
+    };
+    let source = arguments[0].value;
+    if target.value != destination.value || results[0].value != value.value
+        || !uses_within(uses.places, target.value, block.id.value, index + 1, index + 3, false)
+        || !uses_within(uses.registers, value.value, block.id.value, index + 2, index + 3, false)
+        || !uses_within(uses.registers, source, block.id.value, index, index + 1, false) {
+        return
+    }
+    for position in 1..arguments.len() {
+        if arguments[position].value == source {
+            return
+        }
+    }
+    let mut offset = index - 1;
+    while offset > 0 {
+        match block.instructions[offset].kind {
+            bytecode::InstructionKind::Load { target, .. } if target.value == source => {
+                let load = operations[offset - 1];
+                if load.kind == 19 && load.target == source && load.source == local.value
+                    && uses_within(
+                        uses.places,
+                        load.place,
+                        block.id.value,
+                        offset,
+                        offset + 1,
+                        false,
+                    ) {
+                    operations[offset - 1].kind = APPEND_SOURCE;
+                    operations[index] = SequentialOperation {
+                        kind: APPEND_STORE,
+                        place: 0,
+                        source: local.value,
+                        target: value.value,
+                    };
+                }
+                return
+            },
+            bytecode::InstructionKind::LocalPlace { .. } | bytecode::InstructionKind::GlobalPlace {
+                ..,
+            } | bytecode::InstructionKind::Constant { .. } | bytecode::InstructionKind::Load { .. } | bytecode::InstructionKind::Unary {
+                ..,
+            } | bytecode::InstructionKind::Binary { .. } | bytecode::InstructionKind::Convert { .. } => {},
+            _ => return,
+        }
+        offset -= 1;
+    }
+}
+
+fn execute_local_append(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    local: isize,
+) -> string {
+    if !count_step(state) {
+        return sequential_limit_error(state, frame, block, index)
+    }
+    let instruction = block.instructions[index];
+    let bytecode::InstructionKind::Call { arguments, results, variadic, .. } = instruction.kind else {
+        return sequential_error_at(state, frame, instruction.location, "invalid local append")
+    };
+    let source = match stored_cell(state.memory, frame.locals[local]) {
+        Value::Local(LocalValue::AppendedSlice { current, .. }) => current.get(),
+        Value::Local(LocalValue::Slice(slice)) => slice,
+        _ => return sequential_error_at(
+            state,
+            frame,
+            instruction.location,
+            "append destination is not a slice",
+        ),
+    };
+    let destination = if fast_steps_available(state, 2) {
+        local
+    } else {
+        -1
+    };
+    match append_into(state, frame, arguments, results, variadic, source, destination) {
+        Ok(()) => count_sequential_steps(state, frame, block, index + 1, 2),
+        Err(message) => sequential_error_at(state, frame, instruction.location, message),
+    }
+}

@@ -576,6 +576,10 @@ pub enum LocalValue {
     Channel(isize),
     Function(Option[FunctionValue]),
     RangeLoop(RangeLoop),
+    AppendedSlice {
+        current: Ref[SliceValue],
+        snapshot: Ref[Option[Value]],
+    },
     CapturedInteger {
         bits: Ref[u64],
         width: isize,

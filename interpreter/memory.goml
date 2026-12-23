@@ -105,6 +105,14 @@ fn stored_cell(memory: Memory, cell: CellId) -> Value {
 
 fn cell_value(memory: Memory, cell: CellId) -> Value {
     match stored_cell(memory, cell) {
+        Value::Local(LocalValue::AppendedSlice { current, snapshot }) => match snapshot.get() {
+            Some(value) => value,
+            None => {
+                let value = Value::Local(LocalValue::Slice(current.get()));
+                snapshot.set(Option::Some(value));
+                value
+            },
+        },
         Value::Local(LocalValue::CapturedInteger { bits, width, signed, snapshot }) => match snapshot.get() {
             Some(value) => value,
             None => {

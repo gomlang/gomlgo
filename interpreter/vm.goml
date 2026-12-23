@@ -1683,6 +1683,12 @@ fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
                     bytecode::InstructionKind::Constant { .. } => {
                         constant_index += 1;
                     },
+                    bytecode::InstructionKind::Call {
+                        target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Append),
+                        arguments,
+                        results,
+                        ..,
+                    } => plan_local_append(uses, block, operations, index, arguments, results),
                     _ => {},
                 }
             }
@@ -9252,6 +9258,20 @@ fn execute_function(
                         instruction_index,
                         operation,
                     ),
+                    APPEND_SOURCE => count_sequential_steps(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
+                        2,
+                    ),
+                    APPEND_STORE => execute_local_append(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
+                        operation.source,
+                    ),
                     75 => execute_sequential_scalar_load(
                         state,
                         frame,
@@ -9534,6 +9554,8 @@ fn execute_function(
                 };
                 instruction_index += match operation.kind {
                     19 | 20 | 21 | 22 | 75 | BORROW_AGGREGATE => 2,
+                    APPEND_SOURCE => 2,
+                    APPEND_STORE => 3,
                     31 | 32 | 34 => 5,
                     33 => 6,
                     35 => 4,

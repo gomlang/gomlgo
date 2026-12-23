@@ -37,6 +37,18 @@ fn execute_append(
     let Value::Local(LocalValue::Slice(source)) = register(frame, arguments[0])? else {
         return Result::Err("append destination is not a slice")
     };
+    append_into(state, frame, arguments, results, variadic, source, -1)
+}
+
+fn append_into(
+    state: VmState,
+    frame: Frame,
+    arguments: Vec[bytecode::RegisterId],
+    results: Vec[bytecode::RegisterId],
+    variadic: bool,
+    source: SliceValue,
+    local: isize,
+) -> Result[(), string] {
     let spread = if !variadic {
         Option::None
     } else if arguments.len() == 2 {
@@ -72,5 +84,10 @@ fn execute_append(
             append_registers(state, frame, slice, source.length, arguments)?
         }
     }
-    set_register(frame, results[0], Value::Local(LocalValue::Slice(slice)))
+    if local >= 0 {
+        save_appended_slice(state.memory, frame.locals[local], slice);
+        Result::Ok(())
+    } else {
+        set_register(frame, results[0], Value::Local(LocalValue::Slice(slice)))
+    }
 }
