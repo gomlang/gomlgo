@@ -145,11 +145,41 @@ fn store_bool_element(memory: Memory, slice: SliceValue, index: isize, value: bo
     }
 }
 
+fn assigned_value(current: Value, incoming: Value) -> Value {
+    match (current, incoming) {
+        (Value::Host { value: target, .. }, Value::Host { value: source, .. }) if assign_native_aggregate(
+            target,
+            source,
+        ) => current,
+        (
+            Value::Local(LocalValue::Aggregate { elements: targets, host: true, .. }),
+            Value::Local(LocalValue::Aggregate { type_id, elements: sources, host: true }),
+        ) if targets.len() == sources.len() => {
+            let elements = Vec::with_capacity(sources.len());
+            for i in 0..sources.len() {
+                elements.push(assigned_value(targets[i], sources[i]))
+            }
+            Value::Local(LocalValue::Aggregate { type_id, elements, host: true })
+        },
+        _ => copy_value(incoming),
+    }
+}
+
+fn assign_cell(memory: Memory, index: isize, value: Value) -> () {
+    let copied = match value {
+        Value::Host { .. } | Value::Local(LocalValue::Aggregate { host: true, .. }) => {
+            assigned_value(cell_value(memory, index), value)
+        },
+        _ => copy_value(value),
+    };
+    set_cell_value(memory, index, copied)
+}
+
 fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] {
     if !cell_valid(memory, cell.value) {
         Result::Err(f"invalid cell {cell.value}")
     } else {
-        set_cell_value(memory, cell.value, copy_value(value));
+        assign_cell(memory, cell.value, value);
         Result::Ok(())
     }
 }
@@ -372,7 +402,7 @@ fn store_projection(
                 updated.push(element)
             }
             if offset + 1 == projections.len() {
-                updated[index] = copy_value(value);
+                updated[index] = assigned_value(elements[index], value);
             } else {
                 updated[index] = store_projection(
                     memory,
@@ -429,7 +459,11 @@ pub fn store_place(memory: Memory, place: Place, value: Value) -> Result[(), str
     };
     let updated = match place.projections {
         Some(projections) => store_projection(memory, current, projections, 0, value)?,
-        None => copy_value(value),
+        None if place.storage.is_none() => {
+            assign_cell(memory, place.root.value, value);
+            return Result::Ok(())
+        },
+        None => assigned_value(current, value),
     };
     update_root(memory, place, updated);
     Result::Ok(())

@@ -1414,6 +1414,19 @@ func FieldReference(value any, index int) any {
 	return reflect.Value{}
 }
 
+func AssignNativeAggregate(target any, source any) bool {
+	destination, ok := reflectedValue(target)
+	if !ok || !destination.CanSet() || (destination.Kind() != reflect.Struct && destination.Kind() != reflect.Array) {
+		return false
+	}
+	value, ok := reflectedValue(source)
+	if !ok || !value.CanInterface() || value.Type() != destination.Type() {
+		return false
+	}
+	destination.Set(value)
+	return true
+}
+
 func SetValue(target any, source any) bool {
 	destination, ok := reflectedValue(target)
 	if !ok || !destination.CanSet() {

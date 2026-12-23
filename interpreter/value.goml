@@ -413,6 +413,9 @@ extern fn indirect_native_value(value: HostValueRef) -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "FieldReference")]
 extern fn native_field_reference(value: HostValueRef, index: isize) -> HostValueRef;
 
+#[go_ffi("gomlgo/nativebridge", "AssignNativeAggregate")]
+extern fn assign_native_aggregate(target: HostValueRef, source: HostValueRef) -> bool;
+
 #[go_ffi("gomlgo/nativebridge", "SetValue")]
 extern fn set_native_value(target: HostValueRef, value: HostValueRef) -> bool;
 

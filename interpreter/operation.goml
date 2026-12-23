@@ -989,6 +989,9 @@ pub fn convert_value(
         },
         go_types::TypeData { kind: go_types::TypeKind::Pointer { .. }, .. } => return match value {
             Value::Local(LocalValue::Pointer(_)) => Result::Ok(value),
+            Value::Host { value, .. } if pointer_type(world, source).is_some() => Result::Ok(
+                Value::Host { type_id: target, value },
+            ),
             _ => Result::Err("value cannot be converted to pointer"),
         },
         go_types::TypeData { kind: go_types::TypeKind::Signature { .. }, .. } => return match value {

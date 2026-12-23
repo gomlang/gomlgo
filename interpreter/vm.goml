@@ -4567,6 +4567,51 @@ fn projected_frame_place(state: VmState, frame: Frame, base: bytecode::PlaceId, 
     }
 }
 
+fn set_native_address(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::RegisterId,
+    value: dyn HostValueMarker,
+) -> Result[(), string] {
+    let address = address_native_value(value);
+    if !native_host_value_valid(address) {
+        return Result::Err("native value is not addressable")
+    }
+    let type_id = state.program.functions[frame.function.value].register_types[target.value];
+    set_register(frame, target, Value::Host { type_id, value: address })
+}
+
+fn native_addressable_place(memory: Memory, source: Place) -> Option[Value] {
+    if let Some(projections) = source.projections {
+        for projection in projections {
+            match projection {
+                Projection::Field(_) => {},
+                _ => return Option::None,
+            }
+        }
+        match borrow_place(memory, source) {
+            Ok(value) => Option::Some(value),
+            Err(_) => Option::None,
+        }
+    } else {
+        root_value(memory, source)
+    }
+}
+
+fn set_local_address(state: VmState, frame: Frame, target: bytecode::RegisterId, source: Place) -> Result[
+    (),
+    string,
+] {
+    if !state.program.native_types.is_empty() {
+        if let Some(Value::Host { type_id, value }) = native_addressable_place(state.memory, source) {
+            if native_type_value(state, type_id).is_some() {
+                return set_native_address(state, frame, target, value)
+            }
+        }
+    }
+    set_register(frame, target, Value::Local(LocalValue::Pointer(Option::Some(source))))
+}
+
 fn load_runtime_place(state: VmState, value: RuntimePlace) -> Result[Value, string] {
     match value {
         RuntimePlace::Fault(message) => Result::Err(message),
@@ -6196,40 +6241,26 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             frame,
             source,
         )? {
-            Some(source) => set_register(
-                frame,
-                target,
-                Value::Local(LocalValue::Pointer(Option::Some(root_place(source)))),
-            ),
+            Some(source) => set_local_address(state, frame, target, root_place(source)),
             None => match place(frame, source)? {
                 RuntimePlace::Fault(message) => Result::Err(message),
-                RuntimePlace::Local(source) => set_register(
+                RuntimePlace::Local(source) => set_local_address(
+                    state,
                     frame,
                     target,
-                    Value::Local(
-                        LocalValue::Pointer(Option::Some(canonical_address(state.memory, source))),
-                    ),
+                    canonical_address(state.memory, source),
                 ),
                 RuntimePlace::BoolElement { backing, elements: _, index } => set_register(
                     frame,
                     target,
                     Value::Local(LocalValue::Pointer(Option::Some(index_place(backing, index)))),
                 ),
-                RuntimePlace::Native { value, type_id: _ } => {
-                    let address = address_native_value(value);
-                    if native_host_value_valid(address) {
-                        set_register(
-                            frame,
-                            target,
-                            Value::Host {
-                                type_id: state.program.functions[frame.function.value].register_types[target.value],
-                                value: address,
-                            },
-                        )
-                    } else {
-                        Result::Err("native value is not addressable")
-                    }
-                },
+                RuntimePlace::Native { value, type_id: _ } => set_native_address(
+                    state,
+                    frame,
+                    target,
+                    value,
+                ),
             },
         },
         bytecode::InstructionKind::Unary { target, op, operand } => {
@@ -6491,7 +6522,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 None => runtime_zero_value(state, type_id)?,
             };
             let place = heap_place(state.memory, value);
-            set_register(frame, target, Value::Local(LocalValue::Pointer(Option::Some(place))))
+            set_local_address(state, frame, target, place)
         },
         bytecode::InstructionKind::MakeSlice { target, type_id, length, capacity } => set_register(
             frame,
@@ -8583,7 +8614,7 @@ fn execute_sequential_root_store(
     if frame.scalar.is_empty() {
         return match frame.registers[value] {
             Some(value) => {
-                set_cell_value(state.memory, cell.value, copy_value(value));
+                assign_cell(state.memory, cell.value, value);
                 ""
             },
             None => sequential_error_at(
@@ -8646,7 +8677,7 @@ fn execute_sequential_root_store(
         },
         None => match register(frame, bytecode::register_id(value)) {
             Ok(value) => {
-                set_cell_value(state.memory, cell.value, copy_value(value));
+                assign_cell(state.memory, cell.value, value);
                 ""
             },
             Err(_) => sequential_error_at(
