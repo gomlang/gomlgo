@@ -438,3 +438,35 @@ fn requires_expressions_after_commas_and_recovers_parentheses() -> () {
     }
     assert_acceptance_matches("package p\nfunc f((b []byte, x int64) {}\n")
 }
+
+#[test]
+fn distinguishes_generic_declarations_from_function_types_and_literals() -> () {
+    for declaration in[
+        "func F[T any](t T) T { return t }",
+        "type F[T any] func(T) T",
+        "type F func[T any](T) T",
+        "var f func[T any](t T) T",
+        "var f = func[T any](t T) T { return t }",
+        "type I interface { M[T any]() }",
+        "type I interface { M[T, U]() }",
+        "type I interface { M[int | string] }",
+        "type I interface { M[T] | R[V] }",
+        "type S struct { (T) }",
+        "type S struct { *(pkg.T) }",
+        "type S struct { *pkg.T; E[X] }",
+        "type S struct { E[] }",
+    ] {
+        assert_acceptance_matches("package p\n" + declaration + "\n")
+    }
+}
+
+#[test]
+fn parses_long_embedded_interface_instantiations() -> () {
+    let arguments = text::StringBuilder::new();
+    for index in 0..300 {
+        arguments.write_string(f"T{index}, ")
+    }
+    let source = "package p\ntype I interface { M[" + arguments.finish() + "U] }\n";
+    let _ = assert_valid_file(source);
+    assert_streamed_diagnostics(source)
+}
