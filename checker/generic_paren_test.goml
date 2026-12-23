@@ -1,5 +1,7 @@
 package checker;
 
+use std::testing;
+
 #[test]
 fn parentheses_block_generic_function_inference_at_calls_and_assignments() -> () {
     let prefix = "package p\nfunc id[T any](x T) T { return x }\nfunc g(f func(int) int) int { return f(1) }\n";
@@ -33,4 +35,24 @@ fn conversions_require_generic_type_arguments_before_parentheses() -> () {
     check_source_diagnostics(
         "package p\ntype N[T ~int] int\nfunc f(){ n := 4; _ = ((N)[int])(n); _ = (N[int])(n) }\n",
     )
+}
+
+#[test]
+fn uninstantiated_types_record_invalid_facts_through_parentheses() -> () {
+    let source = "package p\ntype N[T ~int] int\nvar V ((N))\n";
+    check_source_diagnostics(source);
+    let result = check_source(source);
+    let mut invalid_types = 0;
+    for fact in result.info.types {
+        if fact.type_expr && fact.type_id.value == result.world.invalid.value {
+            invalid_types += 1;
+        }
+    }
+    testing::assert_eq(invalid_types, 3)
+}
+
+#[test]
+fn composite_literal_type_arguments_require_an_unparenthesized_origin() -> () {
+    check_source_diagnostics("package p\ntype N[T ~int] int\nfunc f(){_ = (N)[int]{} }\n");
+    check_source_diagnostics("package p\ntype M int\nfunc f(){_ = (M)[int](1) }\n")
 }
