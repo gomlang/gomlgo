@@ -908,16 +908,62 @@ fn embedded_content_reuses_successful_reads_for_one_package_load() -> () {
     testing::assert_ok(fs::create_dir_all(directory));
     let package_value = listed_test_package("root", Vec::new());
     package_value.directory = directory;
-    let files = EmbeddedFiles { package_value, contents: HashMap::new() };
+    package_value.embed_files.push("data");
+    let files = new_embedded_files(package_value);
     let asset = path::join(directory, "data");
     testing::assert_ok(fs::write_file_structured(asset, ""));
     testing::assert_eq(testing::expect_ok(embedded_content(files, "data"), "missing file"), "");
     testing::assert_ok(fs::write_file_structured(asset, "updated"));
     testing::assert_eq(testing::expect_ok(embedded_content(files, "data"), "missing snapshot"), "");
-    let next = EmbeddedFiles { package_value, contents: HashMap::new() };
+    let next = new_embedded_files(package_value);
     testing::assert_eq(
         testing::expect_ok(embedded_content(next, "data"), "missing update"),
         "updated",
     );
     testing::assert_ok(fs::remove_dir_all(directory))
+}
+
+#[test]
+fn embedded_files_respect_listed_patterns_and_package_order() -> () {
+    let package_value = listed_test_package("root", Vec::new());
+    for name in Vec::from_array(["x.txt", "dir/.hidden", "dir/y", "a[b].txt", "ab.txt"]) {
+        package_value.embed_files.push(name)
+    }
+    for pattern in Vec::from_array(["all:x.txt", "dir", "all:dir", "dir/y", "a[b].txt", "*.txt"]) {
+        package_value.embed_patterns.push(pattern)
+    }
+    let indexed = new_embedded_files(package_value);
+    testing::assert(matched_embed_files(indexed, Vec::from_array(["x.txt"])).is_err());
+    testing::assert(embedded_content(indexed, "unlisted").is_err());
+    let literal = testing::expect_ok(
+        matched_embed_files(indexed, Vec::from_array(["all:x.txt"])),
+        "all prefix",
+    );
+    testing::assert_eq(literal.len(), 1);
+    testing::assert_eq(literal[0], "x.txt");
+    let glob = testing::expect_ok(
+        matched_embed_files(indexed, Vec::from_array(["a[b].txt"])),
+        "bracket pattern",
+    );
+    testing::assert_eq(glob.len(), 1);
+    testing::assert_eq(glob[0], "ab.txt");
+    let mixed = testing::expect_ok(
+        matched_embed_files(
+            indexed,
+            Vec::from_array(["dir/y", "*.txt", "dir", "all:x.txt", "dir/y"]),
+        ),
+        "mixed patterns",
+    );
+    testing::assert_eq(mixed.len(), 4);
+    testing::assert_eq(mixed[0], "x.txt");
+    testing::assert_eq(mixed[1], "dir/y");
+    testing::assert_eq(mixed[2], "a[b].txt");
+    testing::assert_eq(mixed[3], "ab.txt");
+    let all = testing::expect_ok(
+        matched_embed_files(indexed, Vec::from_array(["dir/y", "all:dir"])),
+        "hidden files",
+    );
+    testing::assert_eq(all.len(), 2);
+    testing::assert_eq(all[0], "dir/.hidden");
+    testing::assert_eq(all[1], "dir/y")
 }
