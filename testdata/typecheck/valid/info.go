@@ -1,5 +1,7 @@
 package fixture
 
+import "unsafe"
+
 type Box[T any] struct {
 	Value T
 }
@@ -22,3 +24,18 @@ func compute(flag bool) int {
 var Bidirectional chan (<-chan int)
 var SendOnly chan<- <-chan byte
 var ReceiveOnly <-chan <-chan int
+
+func shadow(input any) unsafe.Pointer {
+	if unsafe, ok := input.(unsafe.Pointer); ok {
+		return unsafe
+	}
+	return nil
+}
+
+func commaOK(input map[int]int, channel <-chan int) {
+	type flag bool
+	var ok flag
+	value, ok := input[1]
+	var a, b any = (<-channel)
+	_, _, _, _ = value, ok, a, b
+}
