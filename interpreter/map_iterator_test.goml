@@ -9,3 +9,11 @@ fn keeps_map_iterators_on_interpreted_storage() -> () {
     testing::assert(!program_needs_scheduler(program));
     assert_matches_go("map_iterator")
 }
+
+#[test]
+fn copies_and_collects_maps_with_go_semantics() -> () {
+    let program = load_bytecode("map_copy");
+    testing::assert(program.native_calls.is_empty());
+    testing::assert(!program_needs_scheduler(program));
+    assert_matches_go("map_copy")
+}
