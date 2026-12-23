@@ -3426,8 +3426,36 @@ fn convert_runtime_value(
                 target,
             ),
         },
-        Value::Local(LocalValue::Slice(value)) if basic_kind(state.program.world, target)
-            == Option::Some(go_types::BasicKind::String) => slice_to_string(state, value),
+        Value::Local(LocalValue::Slice(slice)) => {
+            let world = state.program.world;
+            match go_types::type_data(world, go_types::underlying(world, target)).kind {
+                go_types::TypeKind::Basic { basic: go_types::BasicKind::String, .. } => slice_to_string(
+                    state,
+                    slice,
+                ),
+                go_types::TypeKind::Array { length, .. } => convert_slice_array(
+                    state.memory,
+                    slice,
+                    target,
+                    length,
+                    false,
+                ),
+                go_types::TypeKind::Pointer { element } => match go_types::type_data(
+                    world,
+                    go_types::underlying(world, element),
+                ).kind {
+                    go_types::TypeKind::Array { length, .. } => convert_slice_array(
+                        state.memory,
+                        slice,
+                        element,
+                        length,
+                        true,
+                    ),
+                    _ => Result::Err("slice conversion target is not an array pointer"),
+                },
+                _ => convert_value(world, value, source, target),
+            }
+        },
         Value::Local(LocalValue::Integer { bits, width, signed }) if basic_kind(
             state.program.world,
             target,
@@ -3612,6 +3640,10 @@ fn hash_place(value: Place) -> u64 {
             result = match projection {
                 Projection::Field(index) => hash_mix(hash_mix(result, 1.to_u64()), index.to_u64()),
                 Projection::Index(index) => hash_mix(hash_mix(result, 2.to_u64()), index.to_u64()),
+                Projection::Array(view) => hash_mix(
+                    hash_mix(hash_mix(result, 3.to_u64()), view.offset.to_u64()),
+                    view.length.to_u64(),
+                ),
             };
         }
     }
@@ -4386,30 +4418,32 @@ fn sliced_place(
     high: Option[Value],
     maximum: Option[Value],
 ) -> Result[Value, string] {
-    match load_place(state.memory, place)? {
-        Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => {
-            let low = bounded_index(low, 0)?;
-            let high = bounded_index(high, elements.len())?;
-            let maximum = bounded_index(maximum, elements.len())?;
-            if low < 0 || high < low || maximum < high || maximum > elements.len() {
-                return Result::Err("slice bounds out of range")
-            }
-            Result::Ok(
-                Value::Local(
-                    LocalValue::Slice(
-                        SliceValue {
-                            element_type,
-                            backing: Option::Some(copy_place(place)),
-                            offset: low,
-                            length: high - low,
-                            capacity: maximum - low,
-                        },
-                    ),
-                ),
-            )
+    let (backing, offset, length) = match array_view(place) {
+        Some(view) => (array_backing(place), view.offset, view.length),
+        None => match borrow_place(state.memory, place)? {
+            Value::Local(LocalValue::Aggregate { elements, .. }) => (place, 0, elements.len()),
+            _ => return Result::Err("array slice place does not contain an array"),
         },
-        _ => Result::Err("array slice place does not contain an array"),
+    };
+    let low = bounded_index(low, 0)?;
+    let high = bounded_index(high, length)?;
+    let maximum = bounded_index(maximum, length)?;
+    if low < 0 || high < low || maximum < high || maximum > length {
+        return Result::Err("slice bounds out of range")
     }
+    Result::Ok(
+        Value::Local(
+            LocalValue::Slice(
+                SliceValue {
+                    element_type,
+                    backing: Option::Some(backing),
+                    offset: offset + low,
+                    length: high - low,
+                    capacity: maximum - low,
+                },
+            ),
+        ),
+    )
 }
 
 fn sliced_value(
@@ -4846,7 +4880,14 @@ fn set_indexed_runtime_place(
     index: isize,
 ) -> Result[(), string] {
     let base = local_frame_place(frame, base)?;
-    match load_place(state.memory, base) {
+    if let Some(view) = array_view(base) {
+        if index < 0 || index >= view.length {
+            return Result::Err(f"index out of range [{index}] with length {view.length}")
+        }
+        let element = index_place(array_backing(base), view.offset + index);
+        return set_place(frame, target, RuntimePlace::Local(element))
+    }
+    match borrow_place(state.memory, base) {
         Ok(Value::Local(LocalValue::Slice(slice))) => {
             if index < 0 || index >= slice.length {
                 return Result::Err(f"index out of range [{index}] with length {slice.length}")
@@ -5476,6 +5517,7 @@ fn pointer_projection_key(value: Place) -> string {
             result += match projection {
                 Projection::Field(index) => f"f{index};",
                 Projection::Index(index) => f"i{index};",
+                Projection::Array(view) => f"a{view.offset}:{view.length};",
             };
         }
     }
@@ -6040,6 +6082,7 @@ fn runtime_fault(message: string) -> bool {
         || message.contains("index out of range")
         || message.contains("slice bounds out of range")
         || message.contains("nil pointer")
+        || message.starts_with("cannot convert slice with length ")
         || message.starts_with("interface conversion:")
         || message.starts_with("makechan:")
         || message.starts_with("makemap:")

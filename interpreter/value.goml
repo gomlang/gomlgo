@@ -415,7 +415,14 @@ pub fn cell_id(value: isize) -> CellId {
     CellId { value }
 }
 
+pub struct ArrayView {
+    pub offset: isize,
+    pub length: isize,
+    pub type_id: go_types::TypeId,
+}
+
 pub enum Projection {
+    Array(ArrayView),
     Field(isize),
     Index(isize),
 }
@@ -580,6 +587,8 @@ fn projection_values_equal(left: Vec[Projection], right: Vec[Projection]) -> boo
             let equal = match (left[index], right[index]) {
                 (Projection::Field(left), Projection::Field(right)) => left == right,
                 (Projection::Index(left), Projection::Index(right)) => left == right,
+                (Projection::Array(left), Projection::Array(right)) => left.offset == right.offset
+                    && left.length == right.length,
                 _ => false,
             };
             if !equal {

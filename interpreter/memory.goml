@@ -209,6 +209,15 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
         return Result::Ok(value)
     }
     match (value, projections[offset]) {
+        (_, Projection::Array(view)) => {
+            let elements = backing_values(value, view.offset, view.length)?;
+            borrow_projection(
+                memory,
+                local_aggregate(view.type_id, elements),
+                projections,
+                offset + 1,
+            )
+        },
         (Value::Local(LocalValue::SliceBacking(elements)), Projection::Index(index)) | (
             Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
             Projection::Field(index),
@@ -263,6 +272,15 @@ fn store_projection(
         return Result::Err("store projection ended without a cell")
     }
     match (current, projections[offset]) {
+        (_, Projection::Array(view)) => {
+            let Value::Local(LocalValue::Aggregate { elements, .. }) = value else {
+                return Result::Err("array assignment requires an array")
+            };
+            if offset + 1 != projections.len() || elements.len() != view.length {
+                return Result::Err("invalid array assignment")
+            }
+            updated_backing(current, view.offset, elements)
+        },
         (Value::Local(LocalValue::SliceBacking(elements)), Projection::Index(index)) => {
             if index < 0 || index >= elements.len() {
                 return Result::Err("aggregate index out of range")
@@ -319,6 +337,7 @@ fn store_projection(
                     projected = match projections[projection_index] {
                         Projection::Field(field) => field_place(projected, Vec::from_array([field])),
                         Projection::Index(index) => index_place(projected, index),
+                        Projection::Array(view) => array_place(projected, view),
                     };
                 }
                 store_place(memory, projected, value)?;

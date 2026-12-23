@@ -113,3 +113,65 @@ fn slice_from_values(memory: Memory, element_type: go_types::TypeId, values: Vec
         ),
     )
 }
+
+fn array_view(place: Place) -> Option[ArrayView] {
+    if let Some(projections) = place.projections {
+        if !projections.is_empty() {
+            if let Projection::Array(view) = projections[projections.len() - 1] {
+                return Option::Some(view)
+            }
+        }
+    }
+    Option::None
+}
+
+fn array_backing(place: Place) -> Place {
+    let Some(projections) = place.projections else {
+        return place
+    };
+    if projections.len() <= 1 {
+        return root_place(place.root)
+    }
+    let prefix: Vec[Projection] = Vec::with_capacity(projections.len() - 1);
+    for index in 0..projections.len() - 1 {
+        prefix.push(projections[index])
+    }
+    Place { root: place.root, projections: Option::Some(prefix) }
+}
+
+fn array_place(base: Place, view: ArrayView) -> Place {
+    let projections: Vec[Projection] = Vec::with_capacity(projection_count(base.projections) + 1);
+    append_projections(projections, base.projections);
+    projections.push(Projection::Array(view));
+    Place { root: base.root, projections: Option::Some(projections) }
+}
+
+fn convert_slice_array(
+    memory: Memory,
+    slice: SliceValue,
+    array_type: go_types::TypeId,
+    length: i64,
+    pointer: bool,
+) -> Result[Value, string] {
+    if length < 0.to_i64() || length > slice.length.to_i64() {
+        return Result::Err(
+            f"cannot convert slice with length {slice.length} to array or pointer to array with length {length}",
+        )
+    }
+    let count = length.to_isize();
+    if !pointer {
+        return Result::Ok(local_aggregate(array_type, slice_values(memory, slice, count)?))
+    }
+    let Some(backing) = slice.backing else {
+        return Result::Ok(Value::Local(LocalValue::Pointer(Option::None)))
+    };
+    if slice.offset == 0 {
+        if let Value::Local(LocalValue::Aggregate { elements, .. }) = borrow_place(memory, backing)? {
+            if elements.len() == count {
+                return Result::Ok(Value::Local(LocalValue::Pointer(Option::Some(backing))))
+            }
+        }
+    }
+    let view = ArrayView { offset: slice.offset, length: count, type_id: array_type };
+    Result::Ok(Value::Local(LocalValue::Pointer(Option::Some(array_place(backing, view)))))
+}
