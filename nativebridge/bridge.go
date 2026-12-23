@@ -531,13 +531,17 @@ func NewBoolValue(value bool) any {
 	return reflect.ValueOf(value)
 }
 
+func WidenFloat32(value float32) float64 { return float64(value) }
+
+func NarrowFloat64(value float64) float32 { return float32(value) }
+
 func NewFloatValue(typeKey string, bits uint64) any {
 	value, err := newValue(typeKey)
 	if err != nil {
 		return reflect.Value{}
 	}
 	if value.Kind() == reflect.Float32 {
-		value.SetFloat(float64(math.Float32frombits(uint32(bits))))
+		value.Set(reflect.ValueOf(math.Float32frombits(uint32(bits))).Convert(value.Type()))
 	} else if value.Kind() == reflect.Float64 {
 		value.SetFloat(math.Float64frombits(bits))
 	} else {
@@ -557,10 +561,12 @@ func NewComplexValue(typeKey string, realBits uint64, imaginaryBits uint64) any 
 		return reflect.Value{}
 	}
 	if value.Kind() == reflect.Complex64 {
-		value.SetComplex(complex(
-			float64(math.Float32frombits(uint32(realBits))),
-			float64(math.Float32frombits(uint32(imaginaryBits))),
-		))
+		z := complex(math.Float32frombits(uint32(realBits)), math.Float32frombits(uint32(imaginaryBits)))
+		source := reflect.ValueOf(z)
+		if source.Type() != value.Type() {
+			source = source.Convert(value.Type())
+		}
+		value.Set(source)
 	} else if value.Kind() == reflect.Complex128 {
 		value.SetComplex(complex(math.Float64frombits(realBits), math.Float64frombits(imaginaryBits)))
 	} else {
@@ -666,6 +672,10 @@ func ValueFloatBits(value any) uint64 {
 		return 0
 	}
 	if ref.Kind() == reflect.Float32 {
+		if ref.CanInterface() {
+			x := ref.Convert(reflect.TypeFor[float32]()).Interface().(float32)
+			return uint64(math.Float32bits(x))
+		}
 		return uint64(math.Float32bits(float32(ref.Float())))
 	}
 	if ref.Kind() == reflect.Float64 {
@@ -674,13 +684,22 @@ func ValueFloatBits(value any) uint64 {
 	return 0
 }
 
+func complex64Value(value reflect.Value) complex64 {
+	if value.CanInterface() {
+		if z, ok := value.Interface().(complex64); ok {
+			return z
+		}
+	}
+	return complex64(value.Complex())
+}
+
 func ValueComplexRealBits(value any) uint64 {
 	ref, ok := reflectedValue(value)
 	if !ok {
 		return 0
 	}
 	if ref.Kind() == reflect.Complex64 {
-		return uint64(math.Float32bits(float32(real(ref.Complex()))))
+		return uint64(math.Float32bits(real(complex64Value(ref))))
 	}
 	if ref.Kind() == reflect.Complex128 {
 		return math.Float64bits(real(ref.Complex()))
@@ -694,7 +713,7 @@ func ValueComplexImaginaryBits(value any) uint64 {
 		return 0
 	}
 	if ref.Kind() == reflect.Complex64 {
-		return uint64(math.Float32bits(float32(imag(ref.Complex()))))
+		return uint64(math.Float32bits(imag(complex64Value(ref))))
 	}
 	if ref.Kind() == reflect.Complex128 {
 		return math.Float64bits(imag(ref.Complex()))

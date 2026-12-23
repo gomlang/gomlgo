@@ -30,13 +30,11 @@ fn maximum_uint64() -> u64 {
     0.to_u64() - 1.to_u64()
 }
 
-fn widen_float32(value: f32) -> f64 {
-    value.to_f64()
-}
+#[go_ffi("gomlgo/nativebridge", "WidenFloat32")]
+extern fn widen_float32(value: f32) -> f64;
 
-fn narrow_float64(value: f64) -> f32 {
-    value.to_f32()
-}
+#[go_ffi("gomlgo/nativebridge", "NarrowFloat64")]
+extern fn narrow_float64(value: f64) -> f32;
 
 fn float_integer_bits(bits: u64, source_width: isize, width: isize, signed: bool) -> u64 {
     let value = if source_width == 32 {
@@ -667,6 +665,20 @@ fn builtin_float(value: Value, width: isize) -> Result[f64, string] {
     }
 }
 
+fn complex_component_bits(value: Value, width: isize) -> Result[u64, string] {
+    if let Value::Local(LocalValue::Float { bits, width: source_width }) = value {
+        if source_width == width {
+            return Result::Ok(bits)
+        }
+    }
+    let number = builtin_float(value, width)?;
+    if width == 32 {
+        Result::Ok(float32_bits(narrow_float64(number)).to_u64())
+    } else {
+        Result::Ok(float64_bits(number))
+    }
+}
+
 fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[Value, string] {
     let mut selected = builtin_float(arguments[0], width)?;
     for index in 1..arguments.len() {
@@ -1082,20 +1094,25 @@ pub fn convert_value(
                         ),
                     )
                 },
-                Value::Local(LocalValue::Float { bits, width }) => Result::Ok(
-                    float_result(
-                        if width == 32 {
-                            widen_float32(float32_from_bits(bits.to_u32()))
-                        } else {
-                            float64_from_bits(bits)
-                        },
-                        if kind == go_types::BasicKind::Float32 {
-                            32
-                        } else {
-                            64
-                        },
-                    ),
-                ),
+                Value::Local(LocalValue::Float { bits, width }) => {
+                    let target_width = if kind == go_types::BasicKind::Float32 {
+                        32
+                    } else {
+                        64
+                    };
+                    if width == target_width {
+                        Result::Ok(value)
+                    } else if width == 32 {
+                        Result::Ok(
+                            float_result(
+                                widen_float32(float32_from_bits(bits.to_u32())),
+                                target_width,
+                            ),
+                        )
+                    } else {
+                        Result::Ok(float_result(float64_from_bits(bits), target_width))
+                    }
+                },
                 _ => Result::Err("value cannot be converted to floating-point"),
             },
             go_types::BasicKind::Complex64 | go_types::BasicKind::Complex128 => {

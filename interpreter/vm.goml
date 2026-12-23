@@ -3856,36 +3856,28 @@ fn execute_builtin(
             } else {
                 64
             };
-            let real = builtin_float(arguments[0], width)?;
-            let imaginary = builtin_float(arguments[1], width)?;
-            Result::Ok(Vec::from_array([complex_result(real, imaginary, width * 2)]))
+            let real = complex_component_bits(arguments[0], width)?;
+            let imaginary = complex_component_bits(arguments[1], width)?;
+            Result::Ok(
+                Vec::from_array(
+                    [Value::Local(LocalValue::Complex { real, imaginary, width: width * 2 })],
+                ),
+            )
         } else {
             Result::Err("complex has an invalid call shape")
         },
         bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => if arguments.len() == 1
             && results.len() == 1 {
-            let (value, _) = complex_number(arguments[0])?;
-            let result_kind = basic_kind(
-                state.program.world,
-                result_type(state, frame, results, 0)?,
-            ).ok_or("complex component result is not basic")?;
+            let Value::Local(LocalValue::Complex { real, imaginary, width }) = arguments[0] else {
+                return Result::Err("value is not complex")
+            };
+            let bits = if kind == bytecode::BuiltinKind::Real {
+                real
+            } else {
+                imaginary
+            };
             Result::Ok(
-                Vec::from_array(
-                    [
-                        float_result(
-                            if kind == bytecode::BuiltinKind::Real {
-                                value.0
-                            } else {
-                                value.1
-                            },
-                            if result_kind == go_types::BasicKind::Float32 {
-                                32
-                            } else {
-                                64
-                            },
-                        ),
-                    ],
-                ),
+                Vec::from_array([Value::Local(LocalValue::Float { bits, width: width / 2 })]),
             )
         } else {
             Result::Err("real or imag has an invalid call shape")
