@@ -532,3 +532,39 @@ fn reports_unexpected_channel_tokens_and_inserted_newlines() -> () {
     assert_parser_diagnostics("package p\nvar _ = <-chan<-T\n");
     assert_parser_diagnostics("package p\nvar _ = <- <-chan T\n")
 }
+
+#[test]
+fn parses_array_fields_and_embedded_instances_without_bracket_lookahead() -> () {
+    for field in[
+        "A[0]",
+        "A[int | string]",
+        "A[[]byte, *T]",
+        "A[n + len(T{})]byte",
+        "A[<-chan int(c)]T",
+        "A[0,]byte",
+        "A[...]int",
+        "A[k,l]T",
+        "A[]",
+    ] {
+        assert_acceptance_matches("package p\nfunc f(" + field + ") {}\n");
+        assert_acceptance_matches("package p\ntype S struct { " + field + " }\n")
+    }
+}
+
+#[test]
+fn distinguishes_indices_slices_and_type_argument_lists() -> () {
+    for expression in[
+        "a[i]",
+        "a[:]",
+        "a[i:j:k]",
+        "a[i::k]",
+        "a[i:j:]",
+        "a[]",
+        "F[T,]",
+        "F[T, []byte, *U](x)",
+        "F[T, 1]",
+        "F[T, U | V]",
+    ] {
+        assert_acceptance_matches("package p\nvar _ = " + expression + "\n")
+    }
+}
