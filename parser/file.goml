@@ -5,6 +5,8 @@ use gomlgo::scanner;
 use gomlgo::token;
 use std::bytes;
 
+const PACKAGE_CLAUSE_TOKENS: isize = 3;
+
 fn parse_identifier_list(parser: Parser) -> Vec[ast::Node] {
     let values: Vec[ast::Node] = Vec::from_array([parse_ident(parser)]);
     while eat(parser, token::Kind::Comma).is_some() {
@@ -223,10 +225,17 @@ fn parse_declaration(parser: Parser) -> ast::Node {
 
 fn parse_source_file(parser: Parser) -> ast::Node {
     let initial_errors = parser.diagnostics.len();
+    let first_token_valid = scanner::cursor_diagnostics(parser.scanner_cursor).is_empty();
+    read_tokens_until(parser, PACKAGE_CLAUSE_TOKENS);
     let package_keyword = expect_and_advance(parser, token::Kind::Package);
     let name = parse_ident(parser);
     consume_semicolon(parser);
-    let valid_header = parser.diagnostics.len() == initial_errors;
+    read_tokens_until(parser, parser.cursor.get() + 1);
+    if !first_token_valid {
+        parser.diagnostics.truncate(initial_errors)
+    }
+    let valid_header = parser.diagnostics.len() == initial_errors
+        && scanner::cursor_diagnostics(parser.scanner_cursor).is_empty();
     let declarations: Vec[ast::Node] = Vec::new();
     let mut previous_import = true;
     while valid_header && !eof(parser) {

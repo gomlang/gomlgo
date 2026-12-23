@@ -108,6 +108,10 @@ fn fill_tokens(parser: Parser, index: isize) -> () {
     } else {
         (index / TOKEN_WINDOW + 1) * TOKEN_WINDOW
     };
+    read_tokens_until(parser, target)
+}
+
+fn read_tokens_until(parser: Parser, target: isize) -> () {
     while parser.tokens.len() < target && !parser.scan_finished.get() {
         let mut value = scanner::next_token(parser.scanner_cursor);
         if token::equal(value.kind, token::Kind::Comment) {
