@@ -224,6 +224,20 @@ func ChannelInvocationAppendSend(invocationValue any, channelValue any, sendValu
 	return true
 }
 
+func ChannelInvocationSendsTo(invocationValue any, channelValue any) bool {
+	invocation, ok := channelInvocationValue(invocationValue)
+	channel, valid := reflectedValue(channelValue)
+	if !ok || !valid || channel.Kind() != reflect.Chan || channel.IsNil() {
+		return false
+	}
+	for _, item := range invocation.cases {
+		if item.Dir == reflect.SelectSend && item.Chan.Pointer() == channel.Pointer() {
+			return true
+		}
+	}
+	return false
+}
+
 func ChannelInvocationAppendDefault(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
 	if !ok {
@@ -1365,6 +1379,13 @@ func CloseChannel(channel ValueRef) (result CallResult) {
 	channel.Close()
 	completed = true
 	return result
+}
+
+func InvokeChannelClose(value any) any {
+	channel, _ := reflectedValue(value)
+	call := &Invocation{result: CloseChannel(channel), done: make(chan struct{})}
+	call.start.Do(func() { close(call.done) })
+	return reflect.ValueOf(call)
 }
 
 func TryChannelSelect(cases []ChannelSelectCase) (result ChannelSelectResult) {

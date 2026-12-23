@@ -1116,6 +1116,13 @@ fn start_native_channel(
     Result::Ok(())
 }
 
+fn native_channel_panic(state: VmState, value: HostValueRef) -> Result[PanicPayload, string] {
+    let type_id = native_panic_type(state.program.world)?;
+    Result::Ok(
+        PanicPayload { value: Value::Host { type_id, value }, type_id, nil_interface: false },
+    )
+}
+
 fn complete_native_channel(
     scheduler: Scheduler,
     goroutine_index: isize,
@@ -1130,22 +1137,15 @@ fn complete_native_channel(
     let host = native_channel_invocation_result_value(pending.invocation.value);
     let open = native_channel_invocation_open_value(pending.invocation.value);
     if native_channel_invocation_panicked_value(pending.invocation.value) {
-        let type_id = native_panic_type(scheduler.state.program.world)?;
+        let payload = native_channel_panic(
+            scheduler.state,
+            native_channel_invocation_panic_value(pending.invocation.value),
+        )?;
         pending.owner.finishing.set(true);
-        pending.owner.panic.set(
-            Option::Some(
-                panic_state(
-                    PanicPayload {
-                        value: Value::Host {
-                            type_id,
-                            value: native_channel_invocation_panic_value(pending.invocation.value),
-                        },
-                        type_id,
-                        nil_interface: false,
-                    },
-                ),
-            ),
-        );
+        pending.owner.panic.set(Option::Some(panic_state(payload)));
+        return Result::Ok(())
+    } else if chosen == -1 {
+        pending.owner.waiting.set(true);
         return Result::Ok(())
     }
     match pending.target {
@@ -1162,9 +1162,7 @@ fn complete_native_channel(
             advance_scheduled(pending.owner)
         },
         ScheduledNativeChannelTarget::Select { chosen: target, cases, native_indices } => {
-            if chosen == -1 {
-                return Result::Ok(())
-            } else if chosen < 0 || chosen >= native_indices.len() {
+            if chosen < 0 || chosen >= native_indices.len() {
                 return Result::Err("native select returned an invalid case")
             }
             let case_index = native_indices[chosen];
@@ -1200,6 +1198,66 @@ fn complete_native_channel(
         },
     }
     Result::Ok(())
+}
+
+fn close_scheduled_channel(scheduler: Scheduler, value: Value) -> Result[
+    Option[PanicPayload],
+    string,
+] {
+    match value {
+        Value::Host { type_id: _, value: host } => {
+            for index in 0..scheduler.goroutines.len() {
+                if let Some(pending) = scheduler.goroutines[index].native_channel.get() {
+                    if native_channel_invocation_sends_to(pending.invocation.value, host) {
+                        cancel_scheduled_native_channel(scheduler, index, pending)?
+                    }
+                }
+            }
+            let invocation = invoke_native_channel_close(host);
+            let message = native_invocation_error(invocation);
+            if message != "" {
+                return Result::Err(message)
+            } else if native_invocation_panicked(invocation) {
+                return Result::Ok(
+                    Option::Some(
+                        native_channel_panic(scheduler.state, native_invocation_panic(invocation))?,
+                    ),
+                )
+            }
+        },
+        Value::Local(LocalValue::Channel(channel_id)) => {
+            if channel_id < 0 {
+                return Result::Ok(
+                    Option::Some(runtime_fault_payload(scheduler.state, "close of nil channel")?),
+                )
+            }
+            if let Err(message) = channel_close(checked_channel(scheduler.state, channel_id)?) {
+                return Result::Ok(Option::Some(runtime_fault_payload(scheduler.state, message)?))
+            }
+            wake_channel(scheduler, channel_id)?
+        },
+        _ => return Result::Err("channel close target is not a channel"),
+    }
+    Result::Ok(Option::None)
+}
+
+fn invoke_scheduled_prepared(
+    scheduler: Scheduler,
+    caller: Frame,
+    call: PreparedCall,
+    active: Option[PanicState],
+) -> Result[InvocationOutcome, string] {
+    if let PreparedTarget::Builtin(bytecode::BuiltinKind::Close) = call.target {
+        if call.arguments.len() != 1 {
+            return Result::Err("close has an invalid call shape")
+        }
+        match close_scheduled_channel(scheduler, call.arguments[0])? {
+            Some(payload) => Result::Ok(InvocationOutcome::Panicked(payload)),
+            None => Result::Ok(InvocationOutcome::Returned(Vec::new())),
+        }
+    } else {
+        invoke_prepared(scheduler.state, caller, call, active)
+    }
 }
 
 fn poll_scheduled_native_channels(scheduler: Scheduler) -> Result[(), string] {
@@ -1351,8 +1409,8 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
                     },
                     _ => {},
                 }
-                let outcome = match invoke_prepared(
-                    scheduler.state,
+                let outcome = match invoke_scheduled_prepared(
+                    scheduler,
                     scheduled.frame,
                     call,
                     scheduled.panic.get(),
@@ -1901,24 +1959,11 @@ fn execute_scheduled_instruction(
             if !count_scheduled_step(scheduler, scheduled, instruction.location) {
                 return Result::Err("instruction limit exceeded")
             }
-            let channel_id = scheduled_channel_id(scheduled.frame, channel)?;
-            if channel_id < 0 {
-                return panic_scheduled(
-                    scheduler,
-                    goroutine_index,
-                    runtime_fault_payload(scheduler.state, "close of nil channel")?,
-                )
-            }
-            match channel_close(checked_channel(scheduler.state, channel_id)?) {
-                Ok(()) => {},
-                Err(message) => return panic_scheduled(
-                    scheduler,
-                    goroutine_index,
-                    runtime_fault_payload(scheduler.state, message)?,
-                ),
+            let value = register(scheduled.frame, channel)?;
+            if let Some(payload) = close_scheduled_channel(scheduler, value)? {
+                return panic_scheduled(scheduler, goroutine_index, payload)
             }
             advance_scheduled(scheduled);
-            wake_channel(scheduler, channel_id)?;
             Result::Ok(Option::None)
         },
         bytecode::InstructionKind::Select { chosen, cases } => execute_scheduled_select(
@@ -1961,8 +2006,8 @@ fn execute_scheduled_step(scheduler: Scheduler, goroutine_index: isize) -> Resul
                 _ => {},
             }
             goroutine.state.set(2);
-            return match invoke_prepared(
-                scheduler.state,
+            return match invoke_scheduled_prepared(
+                scheduler,
                 pending.caller,
                 pending.call,
                 Option::None,
@@ -2112,6 +2157,10 @@ fn run_scheduler(scheduler: Scheduler) -> Result[InvocationOutcome, string] {
 
 fn instruction_needs_scheduler(kind: bytecode::InstructionKind) -> bool {
     match kind {
+        bytecode::InstructionKind::Defer {
+            target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Close),
+            ..,
+        } => true,
         bytecode::InstructionKind::MakeChannel { target: _, type_id: _, capacity: _ } | bytecode::InstructionKind::Spawn {
             target: _,
             arguments: _,
