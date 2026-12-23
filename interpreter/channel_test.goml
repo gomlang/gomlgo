@@ -93,3 +93,56 @@ fn counts_zero_sized_channel_elements_without_storing_each_send() -> () {
     testing::assert_eq(channel.values.len(), 0);
     testing::assert(channel_buffer_receive(channel).is_err())
 }
+
+fn block_channel_sender(scheduler: Scheduler, index: isize) -> () {
+    for _ in 0..100 {
+        if scheduler.goroutines[index].state.get() == 1 {
+            return
+        }
+        testing::expect_ok(execute_scheduled_step(scheduler, index), "sender failed");
+    }
+    testing::fail("sender did not block")
+}
+
+fn assert_channel_receive(scheduler: Scheduler, expected: isize) -> () {
+    match testing::expect_ok(attempt_receive(scheduler, 0, 0), "receive failed") {
+        ReceiveAttempt::Received { value, ok } => {
+            testing::assert(ok);
+            testing::assert_eq(
+                testing::expect_ok(integer_host(value), "expected integer"),
+                expected,
+            )
+        },
+        ReceiveAttempt::Blocked => testing::fail("buffered receive blocked"),
+    }
+}
+
+#[test]
+fn refills_full_channel_from_blocked_direct_and_select_senders() -> () {
+    assert_matches_go("channel_refill");
+    let program = load_bytecode("channel_refill");
+    let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
+    let scheduler = new_scheduler(state);
+    testing::expect_ok(start_scheduler(scheduler), "scheduler failed");
+    for _ in 0..100 {
+        if scheduler.goroutines.len() == 3 {
+            break
+        }
+        testing::expect_ok(execute_scheduled_step(scheduler, 0), "main failed");
+    }
+    testing::assert_eq(scheduler.goroutines.len(), 3);
+    let channel = state.channels[0];
+    block_channel_sender(scheduler, 1);
+    block_channel_sender(scheduler, 2);
+    assert_channel_receive(scheduler, 11);
+    testing::assert_eq(channel_length(channel), 1);
+    testing::assert_eq(scheduler.goroutines[1].state.get(), 0);
+    testing::assert_eq(scheduler.goroutines[2].state.get(), 1);
+    assert_channel_receive(scheduler, 22);
+    testing::assert_eq(channel_length(channel), 1);
+    testing::assert_eq(scheduler.goroutines[2].state.get(), 0);
+    assert_channel_receive(scheduler, 33);
+    testing::assert_eq(channel_length(channel), 0);
+    close_native_callbacks(state);
+    close_native_completions(scheduler.native_completions)
+}
