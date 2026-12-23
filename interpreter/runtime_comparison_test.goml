@@ -1,0 +1,21 @@
+package interpreter;
+
+use std::testing;
+
+#[test]
+fn formats_uncomparable_dynamic_values_as_go_runtime_types() -> () {
+    assert_matches_go("runtime_comparison")
+}
+
+#[test]
+fn recognizes_native_and_interpreted_comparison_faults() -> () {
+    for value in Vec::from_array(
+        ["comparing uncomparable type []uint8", "hash of unhashable type []int"],
+    ) {
+        let native = "runtime error: " + value;
+        testing::assert(runtime_fault(value));
+        testing::assert(runtime_fault(native));
+        testing::assert_eq(runtime_fault_message(value), native);
+        testing::assert_eq(runtime_fault_message(native), native)
+    }
+}
