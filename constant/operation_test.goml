@@ -343,3 +343,53 @@ fn stored_binary_floats_preserve_the_minimum_exponent() -> () {
     testing::assert(constant_from_exact("Float", "0x.8p+2147483648").is_none());
     testing::assert(parse_float_literal("0x.8p-2147483648").is_err())
 }
+
+#[test]
+fn bitwise_complements_are_truncated_to_the_requested_precision() -> () {
+    for (text, width) in[
+        ("-1", 8),
+        ("256", 8),
+        ("-258", 8),
+        ("-18446744073709551616", 64),
+        ("340282366920938463463374607431768211455", 33),
+        ("-340282366920938463463374607431768211456", 65),
+        ("18446744073709551616", 96),
+        ("-15", 127),
+        ("0", 255),
+    ] {
+        let input = integer_constant(text);
+        let expression = "(^(" + text + ")) & ((1 << " + width.to_string() + ") - 1)";
+        testing::assert_eq(
+            constant_exact_string(constant_bit_not_width(input, width)),
+            oracle_exact(expression),
+        );
+        testing::assert_eq(constant_exact_string(input), text)
+    }
+    testing::assert_eq(
+        constant_exact_string(constant_bit_not_width(integer_constant("-1"), 2147483647)),
+        "0",
+    )
+}
+
+#[test]
+fn clearing_signed_integer_bits_handles_borrows_across_zero_limbs() -> () {
+    for (left, right) in[
+        ("1234", "17"),
+        ("-18446744073709551616", "18446744073709551615"),
+        ("36893488147419103231", "-18446744073709551616"),
+        ("-18446744073709551616", "-340282366920938463463374607431768211456"),
+    ] {
+        let x = integer_constant(left);
+        let y = integer_constant(right);
+        testing::assert_eq(
+            constant_exact_string(constant_bit_and_not(x, y)),
+            oracle_exact("(" + left + ") &^ (" + right + ")"),
+        );
+        testing::assert_eq(
+            constant_exact_string(constant_bit_not_width(x, 0)),
+            oracle_exact("^(" + left + ")"),
+        );
+        testing::assert_eq(constant_exact_string(x), left);
+        testing::assert_eq(constant_exact_string(y), right)
+    }
+}
