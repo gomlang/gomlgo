@@ -106,3 +106,23 @@ fn snapshots_integer_captures_for_addresses_defers_and_interfaces() -> () {
         9.to_u64(),
     )
 }
+
+#[test]
+fn excludes_noninteger_calls_and_captures_from_integer_plans() -> () {
+    let program = load_bytecode("scalar_dispatch");
+    for entry in fast_functions(program) {
+        if let FastFunction::Integer(plan) = entry {
+            for layout in plan.inputs {
+                testing::assert(layout.kind == ScalarKind::Integer)
+            }
+            if let FastIntegerResult::Integer { layout, .. } = plan.result {
+                testing::assert(layout.kind == ScalarKind::Integer)
+            }
+        }
+    }
+    let memory = new_memory();
+    let cell = allocate_cell(memory, integer_value(1.to_u64(), 32, false));
+    let layout = ScalarLayout { width: 32, signed: false, kind: ScalarKind::Float };
+    testing::assert(captured_integer(memory, cell.value, layout).is_none());
+    assert_program_matches_go("scalar_dispatch", program)
+}
