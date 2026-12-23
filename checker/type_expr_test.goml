@@ -113,3 +113,31 @@ fn embedding_uses_resolved_aliases_and_recursive_pointer_bases() -> () {
         check_source_diagnostics("package p\nfunc f(){ " + declaration + " }\n")
     }
 }
+
+#[test]
+fn comparability_handles_invalid_recursive_arrays_and_struct_fields() -> () {
+    for declaration in Vec::from_array(
+        [
+            "type T struct{ T }",
+            "type T struct{ n T }",
+            "type T [1]T",
+            "type T struct{ p *T }",
+            "type T struct{ f map[T]int }",
+        ],
+    ) {
+        check_source_diagnostics("package p\n" + declaration + "\ntype M map[T]int\n");
+        check_source_diagnostics("package p\nfunc f(){" + declaration + ";type M map[T]int}\n")
+    }
+    check_source_diagnostics("package p\ntype T struct{T}\nfunc f(){println(T{}==T{})}\n")
+}
+
+#[test]
+fn repeated_named_fields_share_validation_without_hiding_other_errors() -> () {
+    let mut source = "package p\ntype T0 struct{ V int }\n";
+    for level in 1..24 {
+        source = source + f"type T{level} struct" + "{ A, B T" + (level - 1).to_string() + " }\n";
+    }
+    let result = check_source(source + "type M map[T23]int\ntype Cycle struct{ Cycle; T23 }\n");
+    testing::assert_eq(result.diagnostics.len(), 1);
+    testing::assert(result.diagnostics[0].message.contains("invalid recursive type"))
+}
