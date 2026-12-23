@@ -102,18 +102,20 @@ fn store_scalar_local(
     replace_scalar_local(frame, local, bits)
 }
 
-fn sequential_number_register(
+fn sequential_scalar_kind(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
     register: bytecode::RegisterId,
-) -> bool {
+) -> ScalarKind {
     if register.value < 0 || register.value >= function.register_types.len() {
-        return false
+        ScalarKind::Unsupported
+    } else {
+        scalar_layout(world, function.register_types[register.value]).kind
     }
-    match scalar_layout(world, function.register_types[register.value]).kind {
-        ScalarKind::Integer | ScalarKind::Float => true,
-        _ => false,
-    }
+}
+
+fn real_scalar_kind(kind: ScalarKind) -> bool {
+    kind == ScalarKind::Integer || kind == ScalarKind::Float
 }
 
 fn sequential_floating_register(
@@ -121,13 +123,8 @@ fn sequential_floating_register(
     function: bytecode::BytecodeFunction,
     register: bytecode::RegisterId,
 ) -> bool {
-    if register.value < 0 || register.value >= function.register_types.len() {
-        return false
-    }
-    match scalar_layout(world, function.register_types[register.value]).kind {
-        ScalarKind::Float | ScalarKind::Complex => true,
-        _ => false,
-    }
+    let kind = sequential_scalar_kind(world, function, register);
+    kind == ScalarKind::Float || kind == ScalarKind::Complex
 }
 
 fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
@@ -367,6 +364,9 @@ fn execute_sequential_scalar(
                 return ""
             },
             72 => if unary_scalar_register(frame, operation) {
+                return ""
+            },
+            74 => if convert_complex_register(frame, operation.source, operation.target) {
                 return ""
             },
             _ => if let Some(bits) = scalar_builtin_bits(

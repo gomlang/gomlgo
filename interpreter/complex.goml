@@ -64,6 +64,33 @@ fn load_scalar_value(slots: Vec[u64], code: u64, layout: ScalarLayout, bits: u64
     }
 }
 
+fn convert_complex_bits(slots: Vec[u64], source: u64, target: u64, bits: u64) -> u64 {
+    if (source ^ target) & SCALAR_WIDE == 0.to_u64() {
+        copy_imaginary_slot(slots, source, target);
+        return bits
+    }
+    let (real, imaginary) = scalar_complex_parts(slots, source, bits);
+    let source_width = complex_component_width(source);
+    let target_width = complex_component_width(target);
+    scalar_complex_bits(
+        slots,
+        target,
+        float_result_bits(float_number_bits(real, source_width), target_width),
+        float_result_bits(float_number_bits(imaginary, source_width), target_width),
+    )
+}
+
+fn convert_complex_register(frame: Frame, source: isize, target: isize) -> bool {
+    let source_code = frame.scalar[frame.registers.len() + source];
+    if source_code & SCALAR_READY == 0.to_u64() {
+        return false
+    }
+    let target_code = frame.scalar[frame.registers.len() + target];
+    let bits = convert_complex_bits(frame.scalar, source_code, target_code, frame.scalar[source]);
+    store_scalar_register_bits(frame, target, bits);
+    true
+}
+
 fn scalar_complex_binary(
     slots: Vec[u64],
     op: bytecode::BinaryOp,

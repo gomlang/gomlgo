@@ -766,10 +766,8 @@ fn sequential_single_operation(
         } => if !uses.scalar_locals.is_empty() && results.len() == 1 && !arguments.is_empty() {
             let target = results[0];
             let supported = match kind {
-                bytecode::BuiltinKind::Min | bytecode::BuiltinKind::Max => sequential_number_register(
-                    world,
-                    function,
-                    target,
+                bytecode::BuiltinKind::Min | bytecode::BuiltinKind::Max => real_scalar_kind(
+                    sequential_scalar_kind(world, function, target),
                 ),
                 bytecode::BuiltinKind::Complex | bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => sequential_floating_register(
                     world,
@@ -810,11 +808,20 @@ fn sequential_single_operation(
             }
         },
         bytecode::InstructionKind::Convert { target, source, type_id } => if !uses.scalar_locals.is_empty()
-            && sequential_number_register(world, function, source)
-            && sequential_number_register(world, function, target)
+            && target.value >= 0
+            && target.value < function.register_types.len()
             && function.register_types[target.value].value == type_id.value {
+            let source_kind = sequential_scalar_kind(world, function, source);
+            let target_kind = sequential_scalar_kind(world, function, target);
+            let kind = if real_scalar_kind(source_kind) && real_scalar_kind(target_kind) {
+                70
+            } else if source_kind == ScalarKind::Complex && target_kind == ScalarKind::Complex {
+                74
+            } else {
+                return sequential_fallback()
+            };
             return SequentialOperation {
-                kind: 70,
+                kind,
                 place: 0,
                 source: source.value,
                 target: target.value,
@@ -9381,7 +9388,7 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
-                    70 | 72 | 73 => execute_sequential_scalar(
+                    70 | 72 | 73 | 74 => execute_sequential_scalar(
                         state,
                         frame,
                         block,
