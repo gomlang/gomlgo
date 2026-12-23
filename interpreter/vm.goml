@@ -6434,7 +6434,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         set_register(frame, target, runtime_zero_value(state, type_id)?)?;
                         set_register(frame, register, Value::Local(LocalValue::Bool(false)))
                     },
-                    None => Result::Err("interface conversion: type assertion failed"),
+                    None => Result::Err(
+                        type_assertion_failure(state.program.world, source, type_id),
+                    ),
                 },
             }
         },

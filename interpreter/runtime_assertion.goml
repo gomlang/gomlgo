@@ -1,0 +1,90 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+#[go_ffi("gomlgo/nativebridge", "ValueType")]
+extern fn native_assertion_type(value: HostValueRef) -> string;
+
+fn runtime_named_package(world: go_types::World, id: go_types::TypeId) -> string {
+    if let go_types::TypeKind::Named { object, .. } = go_types::type_data(
+        world,
+        go_types::unalias(world, id),
+    ).kind {
+        if let Some(value) = go_types::get_object(world, object) {
+            if let Some(owner) = value.owner {
+                if let Some(pkg) = go_types::get_package(world, owner) {
+                    return pkg.path
+                }
+            }
+        }
+    }
+    ""
+}
+
+fn missing_assertion_method(
+    world: go_types::World,
+    concrete: go_types::TypeId,
+    target: go_types::TypeId,
+) -> Option[string] {
+    for required in go_types::interface_methods(world, target) {
+        let method = go_types::get_object(world, required)?;
+        if let Some(actual) = go_types::lookup_field_or_method(world, concrete, false, method.name) {
+            let value = go_types::get_object(world, actual.object)?;
+            if value.kind == go_types::ObjectKind::Func
+                && go_types::method_name_identical(
+                    value.name,
+                    value.owner,
+                    method.name,
+                    method.owner,
+                )
+                && go_types::identical(world, value.type_id, method.type_id) {
+                continue
+            }
+        }
+        return Option::Some(method.name)
+    }
+    Option::None
+}
+
+fn type_assertion_failure(world: go_types::World, source: Value, target: go_types::TypeId) -> string {
+    let Value::Interface { static_type, dynamic_type, value } = source else {
+        return "interface conversion: type assertion failed"
+    };
+    let prefix = "interface conversion: ";
+    let wanted = runtime_type_name(world, target);
+    let target_interface = go_types::is_interface(world, target);
+    let Some(concrete) = dynamic_type else {
+        let origin = if target_interface {
+            "interface"
+        } else {
+            runtime_type_name(world, static_type)
+        };
+        return prefix + origin + " is nil, not " + wanted
+    };
+    let mut actual = runtime_type_name(world, concrete);
+    if go_types::is_interface(world, concrete) {
+        if let Some(dynamic_value) = value {
+            if let Value::Host { value, .. } = dynamic_value.get() {
+                let name = native_assertion_type(value);
+                if name != "" {
+                    actual = name;
+                }
+            }
+        }
+    }
+    if target_interface {
+        if let Some(method) = missing_assertion_method(world, concrete, target) {
+            return prefix + actual + " is not " + wanted + ": missing method " + method
+        }
+    }
+    let mut message = prefix + runtime_type_name(world, static_type) + " is " + actual + ", not "
+        + wanted;
+    if actual == wanted {
+        message += if runtime_named_package(world, concrete) == runtime_named_package(world, target) {
+            " (types from different scopes)"
+        } else {
+            " (types from different packages)"
+        };
+    }
+    message
+}
