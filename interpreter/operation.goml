@@ -6,6 +6,7 @@ use gomlgo::types as go_types;
 use std::bytes;
 use std::num;
 use num::ToFloat;
+use num::TryToInt;
 
 #[go_ffi("math", "Float32bits")]
 extern fn float32_bits(value: f32) -> u32;
@@ -22,9 +23,6 @@ extern fn float64_from_bits(value: u64) -> f64;
 #[go_ffi("strconv", "FormatFloat")]
 extern fn format_float(value: f64, format: u8, precision: isize, bits: isize) -> string;
 
-#[go_ffi("math", "Trunc")]
-extern fn truncate_float(value: f64) -> f64;
-
 fn maximum_uint64() -> u64 {
     0.to_u64() - 1.to_u64()
 }
@@ -37,10 +35,19 @@ fn narrow_float64(value: f64) -> f32 {
     value.to_f32()
 }
 
-fn float64_integer(value: f64) -> Result[i64, string] {
-    let truncated = truncate_float(value);
-    let text = format_float(truncated, b'f', 0, 64);
-    Result::Ok(num::parse_int_structured(text).map_err(|error| error.to_string())?.to_i64())
+fn float_integer_bits(bits: u64, source_width: isize, width: isize, signed: bool) -> u64 {
+    let value = if source_width == 32 {
+        widen_float32(float32_from_bits(bits.to_u32()))
+    } else {
+        float64_from_bits(bits)
+    };
+    if width < 32 || (width == 32 && signed) {
+        value.try_to_i32().map(|integer| integer.to_u64()).unwrap_or(1.to_u64() << 31)
+    } else if width == 64 && !signed && value >= 0.0 {
+        value.try_to_u64().unwrap_or(1.to_u64() << 63)
+    } else {
+        value.try_to_i64().map(|integer| integer.to_u64()).unwrap_or(1.to_u64() << 63)
+    }
 }
 
 pub fn basic_kind(world: go_types::World, type_id: go_types::TypeId) -> Option[go_types::BasicKind] {
@@ -639,6 +646,43 @@ fn integer_float_result(bits: u64, width: isize, signed: bool, result_width: isi
     Value::Local(LocalValue::Float { bits: result, width: result_width })
 }
 
+fn builtin_float(value: Value, width: isize) -> Result[f64, string] {
+    let converted = match value {
+        Value::Local(LocalValue::Integer { bits, width: source_width, signed }) => integer_float_result(
+            bits,
+            source_width,
+            signed,
+            width,
+        ),
+        _ => value,
+    };
+    let (number, source_width) = float_number(converted)?;
+    if width == 32 && source_width != 32 {
+        Result::Ok(widen_float32(narrow_float64(number)))
+    } else {
+        Result::Ok(number)
+    }
+}
+
+fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[Value, string] {
+    let mut selected = builtin_float(arguments[0], width)?;
+    for index in 1..arguments.len() {
+        let candidate = builtin_float(arguments[index], width)?;
+        if candidate != candidate {
+            selected = candidate;
+            break
+        }
+        if selected == 0.0 && candidate == 0.0 {
+            if (float64_bits(candidate) != 0.to_u64()) == minimum {
+                selected = candidate;
+            }
+        } else if (minimum && candidate < selected) || (!minimum && candidate > selected) {
+            selected = candidate;
+        }
+    }
+    Result::Ok(float_result(selected, width))
+}
+
 fn float_binary(
     op: bytecode::BinaryOp,
     left: Value,
@@ -1015,12 +1059,13 @@ pub fn convert_value(
                 )
             },
             Value::Local(LocalValue::Float { bits, width: source_width }) => {
-                let value = if source_width == 32 {
-                    widen_float32(float32_from_bits(bits.to_u32()))
-                } else {
-                    float64_from_bits(bits)
-                };
-                Result::Ok(integer_value(float64_integer(value)?.to_u64(), width, signed))
+                Result::Ok(
+                    integer_value(
+                        float_integer_bits(bits, source_width, width, signed),
+                        width,
+                        signed,
+                    ),
+                )
             },
             _ => Result::Err("value cannot be converted to integer"),
         },

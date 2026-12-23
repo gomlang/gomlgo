@@ -4161,26 +4161,17 @@ fn execute_builtin(
             Result::Err("copy has an invalid call shape")
         },
         bytecode::BuiltinKind::Complex => if arguments.len() == 2 && results.len() == 1 {
-            let (real, _) = float_number(arguments[0])?;
-            let (imaginary, _) = float_number(arguments[1])?;
             let kind = basic_kind(state.program.world, result_type(state, frame, results, 0)?).ok_or(
                 "complex result is not basic",
             )?;
-            Result::Ok(
-                Vec::from_array(
-                    [
-                        complex_result(
-                            real,
-                            imaginary,
-                            if kind == go_types::BasicKind::Complex64 {
-                                64
-                            } else {
-                                128
-                            },
-                        ),
-                    ],
-                ),
-            )
+            let width = if kind == go_types::BasicKind::Complex64 {
+                32
+            } else {
+                64
+            };
+            let real = builtin_float(arguments[0], width)?;
+            let imaginary = builtin_float(arguments[1], width)?;
+            Result::Ok(Vec::from_array([complex_result(real, imaginary, width * 2)]))
         } else {
             Result::Err("complex has an invalid call shape")
         },
@@ -4216,25 +4207,38 @@ fn execute_builtin(
             if arguments.is_empty() || results.len() != 1 {
                 return Result::Err("min or max has an invalid call shape")
             }
+            let minimum = kind == bytecode::BuiltinKind::Min;
+            let operator = if minimum {
+                bytecode::BinaryOp::Less
+            } else {
+                bytecode::BinaryOp::Greater
+            };
+            let target = result_type(state, frame, results, 0)?;
+            let target_kind = basic_kind(state.program.world, target);
+            if target_kind == Option::Some(go_types::BasicKind::Float32)
+                || target_kind == Option::Some(go_types::BasicKind::Float64) {
+                let width = if target_kind == Option::Some(go_types::BasicKind::Float32) {
+                    32
+                } else {
+                    64
+                };
+                return Result::Ok(Vec::from_array([float_extreme(arguments, width, minimum)?]))
+            }
             let mut selected = arguments[0];
             for index in 1..arguments.len() {
-                let operator = if kind == bytecode::BuiltinKind::Min {
-                    bytecode::BinaryOp::Less
-                } else {
-                    bytecode::BinaryOp::Greater
-                };
+                let candidate = arguments[index];
                 if boolean_value(
                     binary_value_cached(
                         operator,
-                        arguments[index],
+                        candidate,
                         selected,
-                        result_type(state, frame, results, 0)?,
+                        target,
                         state.program.world,
                         state.false_value,
                         state.true_value,
                     )?,
                 )? {
-                    selected = arguments[index];
+                    selected = candidate;
                 }
             }
             Result::Ok(Vec::from_array([selected]))
