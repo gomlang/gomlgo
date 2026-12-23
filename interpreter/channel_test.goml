@@ -266,3 +266,8 @@ fn preserves_quantum_step_limits_and_fault_locations_for_scheduled_scalars() -> 
         compare_scheduled_scalar_steps(program, quantum, -1.to_i64())
     }
 }
+
+#[test]
+fn accepts_legal_channel_element_sizes_and_uninstantiated_types() -> () {
+    assert_matches_go("channel_element_valid")
+}

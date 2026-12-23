@@ -1,0 +1,29 @@
+package bytecode;
+
+use std::fs;
+use std::path;
+use std::testing;
+
+fn assert_oversized_channel(name: string, span: string) -> () {
+    let result = lowered_fixture(name);
+    testing::assert(result.program.is_none());
+    testing::assert_eq(result.diagnostics.len(), 1);
+    let diagnostic = result.diagnostics[0];
+    testing::assert_eq(diagnostic.message, "channel element type too large (>64kB)");
+    testing::assert(diagnostic.package_id.is_some());
+    testing::assert(diagnostic.file.is_some());
+    let source = testing::expect_ok(
+        fs::read_file_structured(path::join(execution_fixture(name), "main.go")),
+        "missing channel fixture",
+    );
+    testing::assert_eq(source.byte_slice(diagnostic.start, diagnostic.end), span)
+}
+
+#[test]
+fn rejects_oversized_channel_elements_in_declarations_and_instantiations() -> () {
+    assert_oversized_channel("channel_element_decl", "Large");
+    assert_oversized_channel("channel_element_generic", "create");
+    assert_oversized_channel("channel_element_nested", "queues");
+    assert_oversized_channel("channel_element_make", "make(chan [65536]byte)");
+    assert_oversized_channel("channel_element_blank", "_")
+}
