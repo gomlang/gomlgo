@@ -163,11 +163,13 @@ Differential results depend on the checked-out sources, exact Go 1.26 patch rele
 | Local type checking | Acceptance, diagnostics, and normalized type information | `just type-diff` |
 | Official Go type corpus | Normalized type information and exact diagnostics | `just type-diff-official` and `just type-diagnostics-official` |
 | Standard-library packages | Acceptance or normalized type information | `just type-diff-goroot -1 std acceptance` or `just type-diff-goroot -1 std info` |
-| Go command packages | Acceptance | `just type-diff-goroot -1 cmd acceptance` |
+| Go command packages | Acceptance or normalized type information | `just type-diff-goroot -1 cmd acceptance` or `just type-diff-goroot -1 cmd info` |
 | Target and test-package samples | Selected platforms and internal/external tests | `just type-diff-goroot-matrix` and `just type-diff-goroot-tests` |
 | Mutation samples | Parser and type-checker regressions | `just mutate-diff` and `just type-mutate-diff` |
 
-Strict parser diagnostic count and message parity for invalid files is best-effort. Complete `cmd/...` type information, the full cgo-enabled corpus, broad internal/external test-package corpora, and full GOOS/GOARCH matrices are not established compatibility guarantees. Interpreter execution has the separate limits described above.
+For cross-target comparisons, the oracle requests compiler export data for the selected GOOS and GOARCH. For example, `just type-diff-goroot -1 std info windows amd64` checks Windows declarations and their imported types. A cold Go build cache can add time to the first run. The built-in `unsafe` package is checked for acceptance by the oracle alone and is excluded from the normalized type information comparison.
+
+Strict parser diagnostic count and message parity for invalid files is best-effort. Coverage of the full cgo-enabled corpus, broad internal/external test-package corpora, and full GOOS/GOARCH matrices depends on the target and toolchain. Interpreter execution has the separate limits described above.
 
 ## Repository origin
 
