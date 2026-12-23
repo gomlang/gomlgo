@@ -1,0 +1,40 @@
+package checker;
+
+use std::testing;
+
+#[test]
+fn adjusts_referenced_positions_without_moving_diagnostic_offsets() -> () {
+    let head = "package p\ntype T int\n//line input.go:100:4\nfunc (T) M() {}\nfunc (T) ";
+    let source = head + "M() {}\n";
+    let result = check_source(source);
+    testing::assert_eq(result.diagnostics.len(), 1);
+    testing::assert_eq(result.diagnostics[0].file, "a.go");
+    testing::assert_eq(result.diagnostics[0].start, head.byte_len());
+    testing::assert_eq(
+        result.diagnostics[0].message,
+        "method T.M already declared at input.go:100:13",
+    );
+    check_source_diagnostics(source)
+}
+
+#[test]
+fn resolves_relative_and_inherited_directive_names_in_references() -> () {
+    for directive in Vec::from_array(
+        [
+            "//line generated.go:18\n\n",
+            "//line generated.go:18\n//line :55:2\n",
+            "/*line generated.go:7:9*/  /*line :30:4*/",
+            "//line :44\n",
+            "//line gen/../input.go:10:3\r\n\n",
+            "//line invalid.go:0\n",
+            " //line ignored.go:20:4\n",
+        ],
+    ) {
+        check_source_diagnostics(
+            "package p\ntype T int\n" + directive + "func (T) M() {}\nfunc (T) M() {}\n",
+        );
+        check_source_diagnostics(
+            "package p\nfunc f() { goto L\n" + directive + "var x int\nL: _ = x }\n",
+        )
+    }
+}
