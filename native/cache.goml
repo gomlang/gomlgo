@@ -6,7 +6,7 @@ use std::text;
 
 pub const NATIVE_CACHE_SCHEMA_VERSION: u32 = 3;
 
-pub const NATIVE_REGISTRY_GENERATOR_VERSION: u32 = 5;
+pub const NATIVE_REGISTRY_GENERATOR_VERSION: u32 = 6;
 
 const EXECUTION_MODULE_PATH: string = "gomlgo";
 

@@ -486,6 +486,26 @@ func catalogMethod(importPath string, receiverName string, receiverPointer bool,
 		if receiverPointer {
 			return (*os.File).Close
 		}
+	case "os\x00File\x00Name":
+		if receiverPointer {
+			return (*os.File).Name
+		}
+	case "os\x00File\x00Read":
+		if receiverPointer {
+			return (*os.File).Read
+		}
+	case "os\x00File\x00Stat":
+		if receiverPointer {
+			return (*os.File).Stat
+		}
+	case "os\x00File\x00Write":
+		if receiverPointer {
+			return (*os.File).Write
+		}
+	case "os\x00File\x00WriteString":
+		if receiverPointer {
+			return (*os.File).WriteString
+		}
 	case "os\x00ProcessState\x00ExitCode":
 		if receiverPointer {
 			return (*os.ProcessState).ExitCode
@@ -678,6 +698,8 @@ func catalogType(importPath string, name string) any {
 		return time.Month(0)
 	case "time\x00Weekday":
 		return time.Weekday(0)
+	case "time\x00Location":
+		return time.Location{}
 	case "time\x00Time":
 		return time.Time{}
 	default:
@@ -685,27 +707,74 @@ func catalogType(importPath string, name string) any {
 	}
 }
 
+var catalogGlobals = map[string]map[string]any{
+	"bytes": {
+		"ErrTooLarge": &bytes.ErrTooLarge,
+	},
+	"context": {
+		"Canceled":         &context.Canceled,
+		"DeadlineExceeded": &context.DeadlineExceeded,
+	},
+	"errors": {
+		"ErrUnsupported": &errors.ErrUnsupported,
+	},
+	"io": {
+		"Discard":          &io.Discard,
+		"EOF":              &io.EOF,
+		"ErrClosedPipe":    &io.ErrClosedPipe,
+		"ErrNoProgress":    &io.ErrNoProgress,
+		"ErrShortBuffer":   &io.ErrShortBuffer,
+		"ErrShortWrite":    &io.ErrShortWrite,
+		"ErrUnexpectedEOF": &io.ErrUnexpectedEOF,
+	},
+	"io/fs": {
+		"ErrClosed":     &fs.ErrClosed,
+		"ErrExist":      &fs.ErrExist,
+		"ErrInvalid":    &fs.ErrInvalid,
+		"ErrNotExist":   &fs.ErrNotExist,
+		"ErrPermission": &fs.ErrPermission,
+		"SkipAll":       &fs.SkipAll,
+		"SkipDir":       &fs.SkipDir,
+	},
+	"os": {
+		"Args":                &os.Args,
+		"ErrClosed":           &os.ErrClosed,
+		"ErrDeadlineExceeded": &os.ErrDeadlineExceeded,
+		"ErrExist":            &os.ErrExist,
+		"ErrInvalid":          &os.ErrInvalid,
+		"ErrNoDeadline":       &os.ErrNoDeadline,
+		"ErrNotExist":         &os.ErrNotExist,
+		"ErrPermission":       &os.ErrPermission,
+		"Interrupt":           &os.Interrupt,
+		"Kill":                &os.Kill,
+		"Stderr":              &os.Stderr,
+		"Stdin":               &os.Stdin,
+		"Stdout":              &os.Stdout,
+	},
+	"os/exec": {
+		"ErrDot":       &exec.ErrDot,
+		"ErrNotFound":  &exec.ErrNotFound,
+		"ErrWaitDelay": &exec.ErrWaitDelay,
+	},
+	"path": {
+		"ErrBadPattern": &path.ErrBadPattern,
+	},
+	"path/filepath": {
+		"ErrBadPattern": &filepath.ErrBadPattern,
+		"SkipAll":       &filepath.SkipAll,
+		"SkipDir":       &filepath.SkipDir,
+	},
+	"strconv": {
+		"ErrRange":  &strconv.ErrRange,
+		"ErrSyntax": &strconv.ErrSyntax,
+	},
+	"time": {
+		"Local": &time.Local,
+		"UTC":   &time.UTC,
+	},
+}
+
 func CatalogRegisterGlobal(id int, importPath string, name string) bool {
-	var value any
-	switch importPath + "\x00" + name {
-	case "context\x00DeadlineExceeded":
-		value = context.DeadlineExceeded
-	case "io\x00EOF":
-		value = io.EOF
-	case "io\x00ErrShortWrite":
-		value = io.ErrShortWrite
-	case "io\x00ErrUnexpectedEOF":
-		value = io.ErrUnexpectedEOF
-	case "os\x00Args":
-		value = os.Args
-	case "os\x00Stderr":
-		value = os.Stderr
-	case "os\x00Stdin":
-		value = os.Stdin
-	case "os\x00Stdout":
-		value = os.Stdout
-	default:
-		return false
-	}
-	return RegisterNativeGlobal(id, value) == nil
+	address, ok := catalogGlobals[importPath][name]
+	return ok && RegisterNativeGlobalAddress(id, address) == nil
 }

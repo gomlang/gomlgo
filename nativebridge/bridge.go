@@ -123,10 +123,21 @@ var nativeGlobals struct {
 }
 
 func RegisterNativeGlobal(id int, value any) error {
+	return registerNativeGlobal(id, reflect.ValueOf(value))
+}
+
+func RegisterNativeGlobalAddress(id int, address any) error {
+	ref := reflect.ValueOf(address)
+	if ref.Kind() != reflect.Pointer || ref.IsNil() {
+		return fmt.Errorf("native global %d has no address", id)
+	}
+	return registerNativeGlobal(id, ref.Elem())
+}
+
+func registerNativeGlobal(id int, ref reflect.Value) error {
 	if id < 0 {
 		return fmt.Errorf("native global ID is negative")
 	}
-	ref := reflect.ValueOf(value)
 	if !ref.IsValid() {
 		return fmt.Errorf("native global %d is invalid", id)
 	}

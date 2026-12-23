@@ -196,9 +196,9 @@ fn write_global_registrations(
     function_paths: Vec[string],
 ) -> () {
     for global in value.globals {
-        builder.write_string("\tif err := _gomlgo_nativebridge.RegisterNativeGlobal(");
+        builder.write_string("\tif err := _gomlgo_nativebridge.RegisterNativeGlobalAddress(");
         builder.write_string(global.object_id.to_string());
-        builder.write_string(", ");
+        builder.write_string(", &");
         builder.write_string(package_alias(function_paths, global.import_path));
         builder.write_string(".");
         builder.write_string(global.name);
