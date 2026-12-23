@@ -349,3 +349,26 @@ fn reports_embedded_byte_order_marks_in_validated_text_runs() -> () {
     assert_scan_diagnostics(source);
     testing::assert_eq(scan_bytes(source).diagnostics.len(), 4)
 }
+
+#[test]
+fn keeps_one_replacement_per_invalid_byte_between_multibyte_runs() -> () {
+    let run = "x字😀\uFFFD".repeat(256);
+    let source = bytes::Bytes::from_string("`" + run);
+    source.push(0xf0);
+    source.push(0x8f);
+    source.push(0x80);
+    source.push(0x80);
+    source.extend_from_slice(bytes::Bytes::from_string(run + "\r\n").as_slice());
+    source.push(0xe3);
+    source.push(0x81);
+    source.push(b'`');
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source);
+    let scanned = scan_bytes(source);
+    testing::assert_eq(
+        scanned.tokens[0].literal,
+        "`" + run + "\uFFFD".repeat(4) + run + "\n\uFFFD\uFFFD`",
+    );
+    testing::assert_eq(scanned.tokens[0].end, source.len());
+    testing::assert_eq(scanned.diagnostics.len(), 6)
+}
