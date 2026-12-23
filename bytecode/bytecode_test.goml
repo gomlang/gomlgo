@@ -16,6 +16,7 @@ fn execution_fixture(name: string) -> string {
 
 fn minimal_program() -> BytecodeProgram {
     let world = go_types::new_world();
+    let runtime_faults = runtime_fault_types(world);
     let package_id = go_types::add_package(world, "example.com/main", "main", world.universe, true);
     let empty_tuple = go_types::add_type(world, go_types::TypeKind::Tuple { variables: Vec::new() });
     let signature = go_types::add_type(
@@ -56,6 +57,7 @@ fn minimal_program() -> BytecodeProgram {
     }
     BytecodeProgram {
         world,
+        runtime_faults,
         packages: Vec::from_array(
             [
                 BytecodePackage {

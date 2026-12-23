@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn distinguishes_runtime_faults_nil_panics_and_user_values() -> () {
+    assert_matches_go("runtime_error_types")
+}
