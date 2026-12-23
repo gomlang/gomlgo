@@ -70,6 +70,7 @@ func TestCachedModule(t *testing.T) {
 	run := func() *exec.Cmd {
 		return exec.Command(os.Getenv("GOMLGO_TEST_CLI"), "run", "--allow-deps", app)
 	}
+	t.Setenv("GOFLAGS", "-modfile=ignored.mod")
 	t.Setenv("GOMODCACHE", filepath.Join(root, "empty"))
 	if out, err := run().CombinedOutput(); err == nil || !strings.Contains(string(out), "GOPROXY=off") {
 		t.Fatalf("empty cache: %v\n%s", err, out)
