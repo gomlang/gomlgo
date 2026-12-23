@@ -1,0 +1,95 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::native;
+use std::testing;
+
+fn native_adapter_result(state: VmState) -> string {
+    match execute_program(state) {
+        Ok(InvocationOutcome::Returned(_)) => "return",
+        Ok(InvocationOutcome::Panicked(payload)) => unhandled_panic_message(payload).unwrap_or(
+            "panic",
+        ),
+        Ok(InvocationOutcome::Exited(code)) => f"exit {code}",
+        Err(message) => message,
+    }
+}
+
+fn compare_native_adapter_limits(program: bytecode::BytecodeProgram, config: VmConfig) -> () {
+    let regular = testing::expect_ok(
+        initialize_state(program, config),
+        "state initialization failed",
+    );
+    let direct = testing::expect_ok(
+        initialize_state(program, config),
+        "state initialization failed",
+    );
+    for index in 0..regular.fast_functions.len() {
+        if let FastFunction::Native(_) = regular.fast_functions[index] {
+            regular.fast_functions[index] = FastFunction::Unavailable;
+        }
+    }
+    testing::assert_eq(native_adapter_result(direct), native_adapter_result(regular));
+    testing::assert_eq(direct.steps.get(), regular.steps.get());
+    testing::assert_eq(direct.depth.get(), regular.depth.get());
+    testing::assert_eq(
+        string_from_bytes(direct.stderr.as_slice()),
+        string_from_bytes(regular.stderr.as_slice()),
+    );
+    testing::assert_eq(
+        string_from_bytes(direct.stdout.as_slice()),
+        string_from_bytes(regular.stdout.as_slice()),
+    );
+    let expected = regular.location.get();
+    let actual = direct.location.get();
+    testing::assert_eq(actual.function.value, expected.function.value);
+    testing::assert_eq(actual.package_id.value, expected.package_id.value);
+    testing::assert_eq(actual.file.value, expected.file.value);
+    testing::assert_eq(actual.start, expected.start);
+    testing::assert_eq(actual.end, expected.end)
+}
+
+#[test]
+fn direct_native_values_preserve_steps_depth_and_locations() -> () {
+    let program = load_bytecode("native_value_steps");
+    let manifest = testing::expect_ok(bytecode::native_manifest(program), "manifest failed");
+    if let Some(message) = native::install_catalog_error(manifest) {
+        testing::fail(message);
+        return
+    }
+    testing::assert(!program_needs_scheduler(program));
+    let mut count = 0;
+    for entry in fast_functions(program) {
+        if let FastFunction::Native(_) = entry {
+            count += 1;
+        }
+    }
+    testing::assert_eq(count, 5);
+    assert_program_matches_go("native_value_steps", program);
+    let config = default_config();
+    let steps = run(program, config).steps.to_isize();
+    for limit in 0..(steps + 1) {
+        config.max_steps = limit.to_i64();
+        compare_native_adapter_limits(program, config)
+    }
+    config.max_steps = -1.to_i64();
+    for depth in 1..4 {
+        config.max_call_depth = depth;
+        compare_native_adapter_limits(program, config)
+    }
+}
+
+#[test]
+fn direct_native_values_preserve_exit_in_deferred_calls() -> () {
+    let program = load_bytecode("native_function_exit");
+    let manifest = testing::expect_ok(bytecode::native_manifest(program), "manifest failed");
+    testing::assert(native::install_catalog(manifest));
+    testing::assert(!program_needs_scheduler(program));
+    let complete = run(program, default_config());
+    testing::assert_eq(complete.exit_code, 7);
+    let config = default_config();
+    for limit in 0..(complete.steps.to_isize() + 2) {
+        config.max_steps = limit.to_i64();
+        compare_native_adapter_limits(program, config)
+    }
+}
