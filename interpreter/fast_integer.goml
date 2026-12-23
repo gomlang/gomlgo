@@ -256,17 +256,7 @@ fn execute_fast_integer_call(
         if !cell_valid(state.memory, cell) {
             return Option::None
         }
-        let Value::Local(LocalValue::Integer { bits, width, signed }) = cell_value(
-            state.memory,
-            cell,
-        ) else {
-            return Option::None
-        };
-        let layout = function.inputs[index];
-        if width != layout.width || signed != layout.signed {
-            return Option::None
-        }
-        values[index] = bits;
+        values[index] = captured_integer(state.memory, cell, function.inputs[index])?;
     }
     for index in 0..arguments.len() {
         let Ok((bits, width, signed)) = integer_register(frame, arguments[index]) else {
@@ -296,9 +286,12 @@ fn execute_fast_integer_call(
     }
     consume_fast_steps(state, function.steps);
     for store in function.stores {
-        let layout = function.inputs[store.capture];
-        let value = integer_value(values[store.source], layout.width, layout.signed);
-        set_cell_value(state.memory, captures[store.capture].value, value)
+        set_captured_integer(
+            state.memory,
+            captures[store.capture].value,
+            values[store.source],
+            function.inputs[store.capture],
+        )
     }
     Option::Some(
         match function.result {

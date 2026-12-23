@@ -82,11 +82,60 @@ fn cell_valid(memory: Memory, value: isize) -> bool {
     }
 }
 
-fn cell_value(memory: Memory, index: isize) -> Value {
+fn stored_cell(memory: Memory, index: isize) -> Value {
     if index >= 0 {
         memory.cells[index / memory_cell_block_size][index % memory_cell_block_size]
     } else {
         memory.frame_cells[frame_cell_index(index)]
+    }
+}
+
+fn cell_value(memory: Memory, index: isize) -> Value {
+    match stored_cell(memory, index) {
+        Value::Local(LocalValue::CapturedInteger { bits, width, signed, snapshot }) => match snapshot.get() {
+            Some(value) => value,
+            None => {
+                let value = integer_value(bits.get(), width, signed);
+                snapshot.set(Option::Some(value));
+                value
+            },
+        },
+        value => value,
+    }
+}
+
+fn captured_integer(memory: Memory, index: isize, layout: ScalarLayout) -> Option[u64] {
+    match stored_cell(memory, index) {
+        Value::Local(LocalValue::CapturedInteger { bits, width, signed, .. }) if width
+            == layout.width
+            && signed == layout.signed => Option::Some(bits.get()),
+        Value::Local(LocalValue::Integer { bits, width, signed }) if width == layout.width
+            && signed == layout.signed => Option::Some(bits),
+        _ => Option::None,
+    }
+}
+
+fn set_captured_integer(memory: Memory, index: isize, value: u64, layout: ScalarLayout) -> () {
+    let value = normalize_integer(value, layout.width);
+    match stored_cell(memory, index) {
+        Value::Local(LocalValue::CapturedInteger { bits, width, signed, snapshot }) if width
+            == layout.width
+            && signed == layout.signed => {
+            bits.set(value);
+            snapshot.set(Option::None)
+        },
+        _ => set_cell_value(
+            memory,
+            index,
+            Value::Local(
+                LocalValue::CapturedInteger {
+                    bits: Ref::new(value),
+                    width: layout.width,
+                    signed: layout.signed,
+                    snapshot: Ref::new(Option::None),
+                },
+            ),
+        ),
     }
 }
 

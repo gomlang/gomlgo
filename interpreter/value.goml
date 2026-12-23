@@ -556,6 +556,12 @@ pub enum LocalValue {
     Channel(isize),
     Function(Option[FunctionValue]),
     RangeLoop(RangeLoop),
+    CapturedInteger {
+        bits: Ref[u64],
+        width: isize,
+        signed: bool,
+        snapshot: Ref[Option[Value]],
+    },
 }
 
 pub enum Value {
