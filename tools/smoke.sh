@@ -37,7 +37,7 @@ done
 if "$binary" run testdata/execute/multifile/main.go testdata/execute/multifile/./main.go > "$output/multifile-duplicate.stdout" 2> "$output/multifile-duplicate.stderr"; then
     exit 1
 fi
-rg -q 'duplicate Go source file' "$output/multifile-duplicate.stdout"
+grep -Fq 'duplicate Go source file' "$output/multifile-duplicate.stdout"
 
 for tags in '' gomlgo_directory_feature; do
     label="directory-${tags:-default}"
@@ -53,7 +53,7 @@ done
 if "$binary" run testdata/execute/directory testdata/execute/directory/main.go > "$output/directory-mixed.stdout" 2> "$output/directory-mixed.stderr"; then
     exit 1
 fi
-rg -q 'one directory or explicit Go files' "$output/directory-mixed.stdout"
+grep -Fq 'one directory or explicit Go files' "$output/directory-mixed.stdout"
 
 "$binary" run ./testdata/execute/pure/native_calls > "$output/directory-native.actual" 2> "$output/directory-native.actual.stderr"
 diff -u "$output/pure-native_calls.expected" "$output/directory-native.actual"
