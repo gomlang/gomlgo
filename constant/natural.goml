@@ -185,15 +185,6 @@ pub fn natural_bit(value: Natural, index: isize) -> bool {
     }
 }
 
-fn natural_set_bit(value: Natural, index: isize) -> Natural {
-    let limbs = value.limbs;
-    while limbs.len() <= index / 32 {
-        limbs.push(0.to_u32())
-    }
-    limbs[index / 32] = limbs[index / 32] | ((1.to_u32()) << (index % 32));
-    Natural { limbs }
-}
-
 pub fn natural_shift_left(value: Natural, amount: isize) -> Natural {
     if amount <= 0 || natural_is_zero(value) {
         return natural_copy(value)
@@ -330,21 +321,81 @@ pub fn natural_div_rem(numerator: Natural, denominator: Natural) -> Result[
         let (quotient, remainder) = natural_div_rem_small(numerator, denominator.limbs[0])?;
         return Result::Ok((quotient, natural_from_uint64(remainder.to_u64())))
     }
-    let mut quotient = natural_zero();
-    let mut remainder = natural_zero();
-    let mut index = natural_bit_len(numerator);
-    while index > 0 {
-        index -= 1;
-        remainder = natural_shift_left(remainder, 1);
-        if natural_bit(numerator, index) {
-            remainder = natural_add_small(remainder, 1.to_u32());
-        }
-        if natural_compare(remainder, denominator) >= 0 {
-            remainder = natural_sub(remainder, denominator).unwrap_or(natural_zero());
-            quotient = natural_set_bit(quotient, index);
+    let divisor_length = denominator.limbs.len();
+    let shift = divisor_length * 32 - natural_bit_len(denominator);
+    let divisor = if shift == 0 {
+        denominator.limbs
+    } else {
+        natural_shift_left(denominator, shift).limbs
+    };
+    let dividend = natural_shift_left(numerator, shift).limbs;
+    if dividend.len() == numerator.limbs.len() {
+        dividend.push(0.to_u32())
+    }
+    let mut offset = dividend.len() - divisor_length;
+    let quotient: Vec[u32] = Vec::with_capacity(offset);
+    for _ in 0..offset {
+        quotient.push(0.to_u32())
+    }
+    while offset > 0 {
+        offset -= 1;
+        let digit = quotient_digit(dividend, divisor, offset);
+        quotient[offset] = subtract_divisor(dividend, divisor, offset, digit);
+    }
+    dividend.truncate(divisor_length);
+    let remainder = normalized(dividend);
+    Result::Ok(
+        (
+            normalized(quotient),
+            if shift == 0 {
+                remainder
+            } else {
+                natural_shift_right(remainder, shift)
+            },
+        ),
+    )
+}
+
+fn quotient_digit(dividend: Vec[u32], divisor: Vec[u32], offset: isize) -> u32 {
+    let high = offset + divisor.len();
+    let pair = (dividend[high].to_u64() << 32) | dividend[high - 1].to_u64();
+    let top = divisor[divisor.len() - 1].to_u64();
+    let base = 1.to_u64() << 32;
+    let mut digit = if dividend[high].to_u64() == top {
+        base - 1.to_u64()
+    } else {
+        pair / top
+    };
+    let mut remainder = pair - digit * top;
+    let next = divisor[divisor.len() - 2].to_u64();
+    while remainder < base && digit * next > ((remainder << 32) | dividend[high - 2].to_u64()) {
+        digit -= 1.to_u64();
+        remainder += top;
+    }
+    digit.to_u32()
+}
+
+fn subtract_divisor(dividend: Vec[u32], divisor: Vec[u32], offset: isize, digit: u32) -> u32 {
+    let mut borrow = 0.to_u64();
+    for index in 0..divisor.len() {
+        let product = digit.to_u64() * divisor[index].to_u64() + borrow;
+        let current = dividend[offset + index];
+        dividend[offset + index] = current - product.to_u32();
+        borrow = product >> 32;
+        if current < product.to_u32() {
+            borrow += 1.to_u64();
         }
     }
-    Result::Ok((normalized(quotient.limbs), normalized(remainder.limbs)))
+    if dividend[offset + divisor.len()].to_u64() >= borrow {
+        return digit
+    }
+    let mut carry = 0.to_u64();
+    for index in 0..divisor.len() {
+        let sum = dividend[offset + index].to_u64() + divisor[index].to_u64() + carry;
+        dividend[offset + index] = sum.to_u32();
+        carry = sum >> 32;
+    }
+    digit - 1.to_u32()
 }
 
 pub fn natural_div_rem_small(value: Natural, denominator: u32) -> Result[(Natural, u32), string] {
