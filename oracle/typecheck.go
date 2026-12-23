@@ -206,13 +206,14 @@ type typeCheckResponse struct {
 }
 
 type typeNormalizer struct {
-	fset        *token.FileSet
-	packagePath string
-	roots       map[types.Type]*factType
-	table       *typeTable
-	objects     map[types.Object]*normalizedObject
-	activeTypes map[types.Type]bool
-	activeNamed map[*types.TypeName]bool
+	fset          *token.FileSet
+	packagePath   string
+	roots         map[types.Type]*factType
+	table         *typeTable
+	objects       map[types.Object]*normalizedObject
+	activeTypes   map[types.Type]bool
+	activeNamed   map[*types.TypeName]bool
+	importResults map[*types.Tuple]*types.Tuple
 }
 
 func emptyTypeCheckResponse() typeCheckResponse {
@@ -467,7 +468,8 @@ func (normalizer *typeNormalizer) normalizeType(value types.Type) (result *norma
 		result = emptyNormalizedType("Pointer", value)
 		result.Elem = normalizer.normalizeType(typed.Elem())
 	case *types.Tuple:
-		result = emptyNormalizedType("Tuple", value)
+		typed = normalizer.sourceResults(typed)
+		result = emptyNormalizedType("Tuple", typed)
 		result.Parameters = normalizer.normalizeTuple(typed)
 	case *types.Signature:
 		result = emptyNormalizedType("Signature", value)
@@ -476,7 +478,11 @@ func (normalizer *typeNormalizer) normalizeType(value types.Type) (result *norma
 			result.Receiver = &receiver
 		}
 		result.Parameters = normalizer.normalizeTuple(typed.Params())
-		result.Results = normalizer.normalizeTuple(typed.Results())
+		results := normalizer.sourceResults(typed.Results())
+		if results != typed.Results() {
+			result.Text = sourceSignatureText(result.Text, typed.Results(), results)
+		}
+		result.Results = normalizer.normalizeTuple(results)
 		result.Variadic = typed.Variadic()
 		result.TypeParameters = normalizer.normalizeTypeParameters(typed.TypeParams())
 		result.ReceiverParameters = normalizer.normalizeTypeParameters(typed.RecvTypeParams())
@@ -905,7 +911,7 @@ func checkPackage(input []byte, table *typeTable) typeCheckResponse {
 	config := &types.Config{
 		GoVersion: request.GoVersion, IgnoreFuncBodies: request.Config.IgnoreFuncBodies,
 		FakeImportC: request.Config.FakeImportC, DisableUnusedImportCheck: request.Config.DisableUnusedImportCheck,
-		Importer: importer.Default(), Sizes: sizes,
+		Importer: importer.ForCompiler(fset, runtime.Compiler, nil), Sizes: sizes,
 	}
 	config.Error = func(err error) { appendTypeDiagnostic(&response.Diagnostics, fset, err) }
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)

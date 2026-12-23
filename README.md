@@ -140,7 +140,7 @@ Mutation differential failures are stored under `_artifact/gomlgo-diff/failures/
 
 Type-check mutation failures are stored under `_artifact/gomlgo-type-diff/failures/<hash>/` with `request.json`, `sources/`, `gomlgo.json`, `oracle.json`, and `diff.txt`.
 
-GOROOT information checks use the test-only `type-check-indexed` oracle command. Its newline-delimited JSON contains a package header, a table of complete normalized types, and ordered fact batches. The comparison checks every section and expands type references for mismatch reports. The single-response `type-check-package` command remains available.
+GOROOT information checks use the test-only `type-check-indexed` oracle command. Its newline-delimited JSON contains a package header, a table of complete normalized types, and ordered fact batches. The comparison checks every section and expands type references for mismatch reports. The single-response `type-check-package` command remains available. When imported Go compiler data assigns a synthetic `#rvN` name to a return value in a rewritten range loop, the oracle checks the corresponding GOROOT declaration to recover its unnamed or blank result.
 
 The GOROOT type differential recipes run their checker in a user systemd scope with `MemoryHigh=6G`, `MemoryMax=8G`, `MemorySwapMax=1G`, `TasksMax=512`, and `CPUQuota=300%`. They accept GOOS, GOARCH, cgo, and `none|internal|external` test-package modes, and reset the loader session every 16 target packages. `acceptance` compares accept/reject status and diagnostics needed to determine it; `info` additionally compares normalized `TypeInfo`.
 
