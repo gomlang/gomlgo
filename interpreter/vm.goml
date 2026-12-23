@@ -3309,11 +3309,11 @@ fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result
     Result::Ok(Value::Local(LocalValue::Map(id)))
 }
 
-fn checked_map(state: VmState, id: isize) -> Result[MapValue, string] {
+fn check_map_index(state: VmState, id: isize) -> Result[(), string] {
     if id < 0 || id >= state.maps.len() {
         Result::Err("invalid map")
     } else {
-        Result::Ok(state.maps[id])
+        Result::Ok(())
     }
 }
 
@@ -3493,7 +3493,8 @@ fn map_lookup(state: VmState, id: isize, key: Value, value_type: go_types::TypeI
 ] {
     let hash = hash_value(state, key)?;
     if id >= 0 {
-        let map = checked_map(state, id)?;
+        check_map_index(state, id)?;
+        let map = state.maps[id];
         let (index, _) = map_entry_index(state, map, key, hash)?;
         if index >= 0 {
             return Result::Ok((map.entries[index].value, true))
@@ -3507,14 +3508,17 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         return Result::Err("assignment to entry in nil map")
     }
     let hash = hash_value(state, key)?;
-    let mut map = checked_map(state, id)?;
+    check_map_index(state, id)?;
+    let mut map = state.maps[id];
     let (index, _) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
-        map.entries[index].key = copy_value(key);
-        map.entries[index].value = copy_value(value);
+        let mut entry = map.entries[index];
+        entry.key = copy_value(key);
+        entry.value = copy_value(value);
+        map.entries[index] = entry;
         return Result::Ok(())
     }
-    if map.size >= 4 && map.size >= map.buckets.len() {
+    if map.size >= 2 && map.size >= map.buckets.len() {
         grow_map_buckets(map)
     }
     let bucket = if hash == UNMATCHABLE_MAP_HASH || map.buckets.is_empty() {
@@ -3522,13 +3526,12 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
     } else {
         map_bucket(map, hash)
     };
-    let generation = map.generation + 1;
-    map.generation = generation;
+    map.generation += 1;
     let entry = MapEntry {
         hash,
         key: copy_value(key),
         value: copy_value(value),
-        generation,
+        generation: map.generation,
         next: if bucket >= 0 {
             map.buckets[bucket]
         } else {
@@ -3546,7 +3549,7 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         map.entries.push(entry);
         index
     };
-    map.size = map.size + 1;
+    map.size += 1;
     if bucket >= 0 {
         map.buckets[bucket] = slot;
     }
@@ -3559,7 +3562,8 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
     if id < 0 {
         return Result::Ok(())
     }
-    let mut map = checked_map(state, id)?;
+    check_map_index(state, id)?;
+    let mut map = state.maps[id];
     let (index, previous) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         let next = map.entries[index].next;
@@ -3581,7 +3585,7 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
         }
         map.deleted[word] |= 1.to_u64() << (index % 64);
         map.free_head = index;
-        map.size = map.size - 1;
+        map.size -= 1;
         state.maps[id] = map;
     }
     Result::Ok(())
@@ -3589,7 +3593,8 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
 
 fn clear_map(state: VmState, id: isize) -> Result[(), string] {
     if id >= 0 {
-        let mut map = checked_map(state, id)?;
+        check_map_index(state, id)?;
+        let mut map = state.maps[id];
         if map.size > 0 {
             map.entries.clear();
             map.deleted.clear();
@@ -3642,7 +3647,8 @@ fn new_map_iterator(state: VmState, frame: Frame, register: isize, id: isize) ->
     let (generation, limit) = if id < 0 {
         (0, 0)
     } else {
-        let map = checked_map(state, id)?;
+        check_map_index(state, id)?;
+        let map = state.maps[id];
         (
             map.generation,
             if map.size > 0 {
@@ -3673,7 +3679,8 @@ fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
     }
     let iterator = frame.map_iterators[id];
     if iterator.cursor < iterator.limit {
-        let map = checked_map(state, iterator.map)?;
+        check_map_index(state, iterator.map)?;
+        let map = state.maps[iterator.map];
         let mut index = iterator.cursor;
         while index < iterator.limit && index < map.entries.len() {
             let entry = map.entries[index];
