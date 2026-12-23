@@ -233,10 +233,12 @@ fn executes_compiler_generated_vector_shape() -> () {
 fn executes_slices_grow_for_interpreted_structs() -> () {
     let program = load_bytecode("slices_grow");
     testing::assert(program.native_calls.is_empty());
-    let result = run(program, default_config());
-    testing::assert_eq(result.exit_code, 0);
-    testing::assert_eq(result.stderr.to_string_utf8().unwrap_or(""), "1 5 7\n");
-    testing::assert(result.error.is_none())
+    assert_program_matches_go("slices_grow", program)
+}
+
+#[test]
+fn matches_runtime_growth_for_pointer_and_scalar_storage() -> () {
+    assert_matches_go("slice_growth")
 }
 
 #[test]
