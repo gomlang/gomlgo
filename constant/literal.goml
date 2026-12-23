@@ -10,6 +10,9 @@ const LITERAL_LENGTH_LIMIT: isize = 10000;
 const LITERAL_EXPONENT_LIMIT: isize = 2147483647;
 
 fn without_underscores(value: string) -> string {
+    if !value.contains("_") {
+        return value
+    }
     let builder = text::StringBuilder::with_capacity(value.byte_len());
     for character in value.chars() {
         if character == '_' {} else {
@@ -77,6 +80,9 @@ fn exponent_marker(value: string, hexadecimal: bool) -> Option[isize] {
 }
 
 fn remove_point(value: string) -> Result[(string, isize), string] {
+    if value != "" && !value.contains(".") {
+        return Result::Ok((value, 0))
+    }
     let builder = text::StringBuilder::with_capacity(value.byte_len());
     let mut fraction = 0;
     let mut seen_point = false;
@@ -105,10 +111,14 @@ fn remove_point(value: string) -> Result[(string, isize), string] {
 
 fn scaled_rational(magnitude: Natural, radix: u32, exponent: isize) -> Result[BigRat, string] {
     if exponent >= 0 {
-        rational_new(
-            integer_from_parts(1, natural_mul(magnitude, natural_pow_small(radix, exponent))),
-            natural_one(),
-        )
+        let scaled = if exponent == 0 {
+            magnitude
+        } else if radix == 2.to_u32() {
+            natural_shift_left(magnitude, exponent)
+        } else {
+            natural_mul(magnitude, natural_pow_small(radix, exponent))
+        };
+        Result::Ok(BigRat { numerator: integer_from_parts(1, scaled), denominator: natural_one() })
     } else {
         rational_new(integer_from_parts(1, magnitude), natural_pow_small(radix, -exponent))
     }
@@ -161,27 +171,38 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
     } else {
         exponent - parts.1
     };
-    let approximate = if hexadecimal {
-        binary_float_from_natural(
-            magnitude,
-            scaled_exponent,
-            false,
-            binary_float_default_precision(),
-        )
+    let radix = if hexadecimal {
+        2.to_u32()
     } else {
-        binary_float_from_decimal(magnitude, scaled_exponent, binary_float_default_precision())
+        10.to_u32()
     };
-    let approximate = approximate.ok_or("exponent is too large")?;
-    let binary_exponent = binary_float_mantissa_exponent(approximate);
-    if binary_exponent > -EXACT_EXPONENT_LIMIT && binary_exponent < EXACT_EXPONENT_LIMIT {
-        if hexadecimal {
-            Result::Ok(ConstValue::Rat(scaled_rational(magnitude, 2.to_u32(), scaled_exponent)?))
-        } else {
-            Result::Ok(ConstValue::Rat(scaled_rational(magnitude, 10.to_u32(), scaled_exponent)?))
-        }
+    let exponent_size = if scaled_exponent < 0 {
+        -scaled_exponent
     } else {
-        Result::Ok(ConstValue::LargeFloat(approximate))
+        scaled_exponent
+    };
+    let scale_bits = if hexadecimal {
+        exponent_size
+    } else {
+        4 * exponent_size
+    };
+    if natural_bit_len(magnitude) + scale_bits + 1 >= EXACT_EXPONENT_LIMIT {
+        let approximate = if hexadecimal {
+            binary_float_from_natural(
+                magnitude,
+                scaled_exponent,
+                false,
+                binary_float_default_precision(),
+            )
+        } else {
+            binary_float_from_decimal(magnitude, scaled_exponent, binary_float_default_precision())
+        }.ok_or("exponent is too large")?;
+        let binary_exponent = binary_float_mantissa_exponent(approximate);
+        if binary_exponent <= -EXACT_EXPONENT_LIMIT || binary_exponent >= EXACT_EXPONENT_LIMIT {
+            return Result::Ok(ConstValue::LargeFloat(approximate))
+        }
     }
+    Result::Ok(ConstValue::Rat(scaled_rational(magnitude, radix, scaled_exponent)?))
 }
 
 pub fn parse_imaginary_literal(value: string) -> Result[ConstValue, string] {

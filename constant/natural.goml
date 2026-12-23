@@ -548,43 +548,112 @@ fn digit_value(value: byte) -> Option[u32] {
     }
 }
 
+fn parse_digit(byte: byte, radix: u32) -> Result[u32, string] {
+    let digit = digit_value(byte).ok_or("invalid digit")?;
+    if digit >= radix {
+        Result::Err("digit is outside radix")
+    } else {
+        Result::Ok(digit)
+    }
+}
+
+fn packed_digits(value: string, radix: u32) -> Result[Natural, string] {
+    let width = bits::trailing_zeros32(radix);
+    let limbs: Vec[u32] = Vec::with_capacity((value.byte_len() * width + 31) / 32);
+    let mut buffered = 0;
+    let mut chunk = 0.to_u64();
+    let mut index = value.byte_len();
+    let mut leftmost_error = "";
+    while index > 0 {
+        index -= 1;
+        let byte = value.byte_get(index);
+        if byte == b'_' {
+            continue
+        }
+        let digit = match parse_digit(byte, radix) {
+            Ok(digit) => digit,
+            Err(message) => {
+                leftmost_error = message;
+                continue
+            },
+        };
+        chunk = chunk | (digit.to_u64() << buffered);
+        buffered += width;
+        if buffered >= 32 {
+            limbs.push(chunk.to_u32());
+            chunk >>= 32;
+            buffered -= 32;
+        }
+    }
+    if leftmost_error != "" {
+        return Result::Err(leftmost_error)
+    }
+    if buffered > 0 {
+        limbs.push(chunk.to_u32())
+    } else if limbs.is_empty() {
+        return Result::Err("missing digits")
+    }
+    Result::Ok(normalized(limbs))
+}
+
+fn accumulate_chunk(limbs: Vec[u32], multiplier: u64, chunk: u64) -> () {
+    let mut carry = chunk;
+    for index in 0..limbs.len() {
+        let product = limbs[index].to_u64() * multiplier + carry;
+        limbs[index] = product.to_u32();
+        carry = product >> 32;
+    }
+    if carry != 0.to_u64() {
+        limbs.push(carry.to_u32())
+    }
+}
+
 pub fn natural_parse_digits(value: string, radix: u32) -> Result[Natural, string] {
     if radix < 2.to_u32() || radix > 16.to_u32() {
         return Result::Err("unsupported radix")
     }
-    let limbs: Vec[u32] = Vec::new();
+    if value.byte_len() > 16 && (radix & (radix - 1.to_u32())) == 0.to_u32() {
+        return packed_digits(value, radix)
+    }
+    let limbs: Vec[u32] = Vec::with_capacity((value.byte_len() + 7) / 8);
     let mut digits = 0;
+    let mut chunk = 0.to_u64();
+    let mut scale = 1.to_u64();
+    let limit = (1.to_u64() << 32) / radix.to_u64();
     for index in 0..value.byte_len() {
         let byte = value.byte_get(index);
         if byte == b'_' {
             continue
         }
-        match digit_value(byte) {
-            Some(digit) => if digit < radix {
-                let mut carry = digit.to_u64();
-                for index in 0..limbs.len() {
-                    let product = limbs[index].to_u64() * radix.to_u64() + carry;
-                    limbs[index] = product.to_u32();
-                    carry = product >> 32;
-                }
-                if carry != 0.to_u64() {
-                    limbs.push(carry.to_u32())
-                }
-                digits += 1;
-            } else {
-                return Result::Err("digit is outside radix")
-            },
-            None => return Result::Err("invalid digit"),
+        let digit = parse_digit(byte, radix)?;
+        if scale > limit {
+            accumulate_chunk(limbs, scale, chunk);
+            scale = 1.to_u64();
+            chunk = 0.to_u64();
         }
+        chunk = chunk * radix.to_u64() + digit.to_u64();
+        scale *= radix.to_u64();
+        digits += 1;
     }
     if digits == 0 {
-        Result::Err("missing digits")
-    } else {
-        Result::Ok(Natural { limbs })
+        return Result::Err("missing digits")
     }
+    accumulate_chunk(limbs, scale, chunk);
+    Result::Ok(Natural { limbs })
 }
 
 pub fn natural_pow_small(base: u32, exponent: isize) -> Natural {
+    if exponent <= 0 {
+        return natural_one()
+    } else if base == 2.to_u32() {
+        return natural_shift_left(natural_one(), exponent)
+    } else if (base == 10.to_u32() && exponent <= 19) || (base == 5.to_u32() && exponent <= 27) {
+        let mut result = 1.to_u64();
+        for _ in 0..exponent {
+            result *= base.to_u64();
+        }
+        return natural_from_uint64(result)
+    }
     let mut result = natural_one();
     let mut factor = natural_from_uint64(base.to_u64());
     let mut power = exponent;
