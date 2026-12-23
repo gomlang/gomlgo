@@ -613,12 +613,12 @@ fn assert_program_matches_go(name: string, program: bytecode::BytecodeProgram) -
         process::ExitStatus::code(process::Output::status(native)).unwrap_or(-1),
     );
     testing::assert_eq(
-        interpreted.stdout.to_string_utf8().unwrap_or("<non-UTF-8>"),
-        process::Output::stdout(native).to_string_utf8().unwrap_or("<non-UTF-8>"),
+        string_from_bytes(interpreted.stdout.as_slice()),
+        string_from_bytes(process::Output::stdout(native).as_slice()),
     );
     testing::assert_eq(
-        interpreted.stderr.to_string_utf8().unwrap_or("<non-UTF-8>"),
-        process::Output::stderr(native).to_string_utf8().unwrap_or("<non-UTF-8>"),
+        string_from_bytes(interpreted.stderr.as_slice()),
+        string_from_bytes(process::Output::stderr(native).as_slice()),
     )
 }
 
