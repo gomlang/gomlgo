@@ -74,17 +74,7 @@ fn exponent_add(left: isize, right: isize) -> Option[isize] {
 }
 
 fn low_bits_nonzero(value: Natural, count: isize) -> bool {
-    let end = if count < natural_bit_len(value) {
-        count
-    } else {
-        natural_bit_len(value)
-    };
-    for index in 0..end {
-        if natural_bit(value, index) {
-            return true
-        }
-    }
-    false
+    count > 0 && !natural_is_zero(value) && trailing_zero_bits(value) < count
 }
 
 fn valid_binary_float(value: BinaryFloat) -> bool {

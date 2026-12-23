@@ -11,7 +11,15 @@ pub fn rational_new(numerator: BigInt, denominator: Natural) -> Result[BigRat, s
     } else if numerator.sign == 0 {
         return Result::Ok(BigRat { numerator: integer_zero(), denominator: natural_one() })
     }
+    if natural_is_one(denominator) {
+        return Result::Ok(rational_from_integer(numerator))
+    }
     let divisor = natural_gcd(numerator.magnitude, denominator);
+    if natural_is_one(divisor) {
+        return Result::Ok(
+            BigRat { numerator: integer_copy(numerator), denominator: natural_copy(denominator) },
+        )
+    }
     let reduced_numerator = natural_div_rem(numerator.magnitude, divisor)?.0;
     let reduced_denominator = natural_div_rem(denominator, divisor)?.0;
     Result::Ok(
@@ -35,6 +43,11 @@ pub fn rational_neg(value: BigRat) -> BigRat {
 }
 
 pub fn rational_add(left: BigRat, right: BigRat) -> BigRat {
+    if natural_compare(left.denominator, right.denominator) == 0 {
+        return rational_new(integer_add(left.numerator, right.numerator), left.denominator).unwrap_or(
+            rational_zero(),
+        )
+    }
     let left_scaled = integer_mul(left.numerator, integer_from_parts(1, right.denominator));
     let right_scaled = integer_mul(right.numerator, integer_from_parts(1, left.denominator));
     rational_new(
@@ -76,7 +89,7 @@ pub fn rational_compare(left: BigRat, right: BigRat) -> isize {
 }
 
 pub fn rational_is_integer(value: BigRat) -> bool {
-    natural_compare(value.denominator, natural_one()) == 0
+    natural_is_one(value.denominator)
 }
 
 pub fn rational_to_integer(value: BigRat) -> Option[BigInt] {

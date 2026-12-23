@@ -1,5 +1,6 @@
 package constant;
 
+use std::math::bits;
 use std::text;
 
 pub struct Natural {
@@ -22,16 +23,28 @@ pub fn natural_one() -> Natural {
 }
 
 pub fn natural_from_uint64(value: u64) -> Natural {
-    if value == 0.to_u64() {
-        natural_zero()
+    let high = (value >> 32).to_u32();
+    if high != 0.to_u32() {
+        Natural { limbs: Vec::from_array([value.to_u32(), high]) }
+    } else if value != 0.to_u64() {
+        Natural { limbs: Vec::from_array([value.to_u32()]) }
     } else {
-        let limbs: Vec[u32] = Vec::from_array([value.to_u32()]);
-        let high = (value >> 32).to_u32();
-        if high != 0.to_u32() {
-            limbs.push(high)
-        }
-        Natural { limbs }
+        natural_zero()
     }
+}
+
+fn natural_low64(value: Natural) -> u64 {
+    if value.limbs.is_empty() {
+        0.to_u64()
+    } else if value.limbs.len() == 1 {
+        value.limbs[0].to_u64()
+    } else {
+        (value.limbs[1].to_u64() << 32) | value.limbs[0].to_u64()
+    }
+}
+
+fn natural_is_one(value: Natural) -> bool {
+    value.limbs.len() == 1 && value.limbs[0] == 1.to_u32()
 }
 
 pub fn natural_copy(value: Natural) -> Natural {
@@ -94,30 +107,29 @@ pub fn natural_add(left: Natural, right: Natural) -> Natural {
     normalized(result)
 }
 
+fn subtract_in_place(larger: Natural, smaller: Natural) -> () {
+    let limbs = larger.limbs;
+    let mut borrow = 0.to_u64();
+    let base = 1.to_u64() << 32;
+    for index in 0..limbs.len() {
+        let subtrahend = if index < smaller.limbs.len() {
+            smaller.limbs[index].to_u64()
+        } else {
+            0.to_u64()
+        };
+        let difference = base + limbs[index].to_u64() - subtrahend - borrow;
+        limbs[index] = difference.to_u32();
+        borrow = 1.to_u64() - (difference >> 32);
+    }
+}
+
 pub fn natural_sub(left: Natural, right: Natural) -> Option[Natural] {
     if natural_compare(left, right) < 0 {
         return Option::None
     }
-    let result: Vec[u32] = Vec::with_capacity(left.limbs.len());
-    let mut borrow = 0.to_u64();
-    let base = (1.to_u64()) << 32;
-    for index in 0..left.limbs.len() {
-        let left_value = left.limbs[index].to_u64();
-        let right_value = if index < right.limbs.len() {
-            right.limbs[index].to_u64()
-        } else {
-            0.to_u64()
-        }
-            + borrow;
-        if left_value >= right_value {
-            result.push((left_value - right_value).to_u32());
-            borrow = 0.to_u64();
-        } else {
-            result.push((base + left_value - right_value).to_u32());
-            borrow = 1.to_u64();
-        }
-    }
-    Option::Some(normalized(result))
+    let result = natural_copy(left);
+    subtract_in_place(result, right);
+    Option::Some(normalized(result.limbs))
 }
 
 pub fn natural_mul(left: Natural, right: Natural) -> Natural {
@@ -168,13 +180,8 @@ pub fn natural_bit_len(value: Natural) -> isize {
     if natural_is_zero(value) {
         return 0
     }
-    let mut bits = (value.limbs.len() - 1) * 32;
-    let mut high = value.limbs[value.limbs.len() - 1];
-    while high != 0.to_u32() {
-        high >>= 1;
-        bits += 1;
-    }
-    bits
+    let last = value.limbs.len() - 1;
+    last * 32 + bits::len32(value.limbs[last])
 }
 
 pub fn natural_bit(value: Natural, index: isize) -> bool {
@@ -207,6 +214,15 @@ pub fn natural_shift_left(value: Natural, amount: isize) -> Natural {
     normalized(result)
 }
 
+fn right_shifted_limb(limbs: Vec[u32], index: isize, shift: isize) -> u32 {
+    let lower = limbs[index] >> shift;
+    if shift == 0 || index + 1 == limbs.len() {
+        lower
+    } else {
+        lower | (limbs[index + 1] << (32 - shift))
+    }
+}
+
 pub fn natural_shift_right(value: Natural, amount: isize) -> Natural {
     if amount <= 0 {
         return natural_copy(value)
@@ -217,21 +233,8 @@ pub fn natural_shift_right(value: Natural, amount: isize) -> Natural {
         return natural_zero()
     }
     let result: Vec[u32] = Vec::with_capacity(value.limbs.len() - word_shift);
-    for _ in 0..value.limbs.len() - word_shift {
-        result.push(0.to_u32())
-    }
-    let mut source_index = value.limbs.len();
-    let mut carry = 0.to_u32();
-    while source_index > word_shift {
-        source_index -= 1;
-        let target = source_index - word_shift;
-        let limb = value.limbs[source_index];
-        if bit_shift == 0 {
-            result[target] = limb;
-        } else {
-            result[target] = (limb >> bit_shift) | carry;
-            carry = limb << (32 - bit_shift);
-        }
+    for index in word_shift..value.limbs.len() {
+        result.push(right_shifted_limb(value.limbs, index, bit_shift))
     }
     normalized(result)
 }
@@ -316,6 +319,11 @@ pub fn natural_div_rem(numerator: Natural, denominator: Natural) -> Result[
         return Result::Err("division by zero")
     } else if natural_compare(numerator, denominator) < 0 {
         return Result::Ok((natural_zero(), natural_copy(numerator)))
+    }
+    if numerator.limbs.len() <= 2 {
+        let left = natural_low64(numerator);
+        let right = natural_low64(denominator);
+        return Result::Ok((natural_from_uint64(left / right), natural_from_uint64(left % right)))
     }
     if denominator.limbs.len() == 1 {
         let (quotient, remainder) = natural_div_rem_small(numerator, denominator.limbs[0])?;
@@ -417,19 +425,115 @@ pub fn natural_div_rem_small(value: Natural, denominator: u32) -> Result[(Natura
     Result::Ok((normalized(result), remainder.to_u32()))
 }
 
-pub fn natural_gcd(left: Natural, right: Natural) -> Natural {
-    let mut current_left = natural_copy(left);
-    let mut current_right = natural_copy(right);
-    while !natural_is_zero(current_right) {
-        match natural_div_rem(current_left, current_right) {
-            Ok(value) => {
-                current_left = current_right;
-                current_right = value.1;
-            },
-            Err(_) => return natural_zero(),
+fn gcd_word(left: u64, right: u64) -> Natural {
+    let mut a = left;
+    let mut b = right;
+    while b != 0.to_u64() {
+        let remainder = a % b;
+        a = b;
+        b = remainder;
+    }
+    natural_from_uint64(a)
+}
+
+fn trailing_zero_bits(value: Natural) -> isize {
+    for index in 0..value.limbs.len() {
+        if value.limbs[index] != 0.to_u32() {
+            return index * 32 + bits::trailing_zeros32(value.limbs[index])
         }
     }
-    current_left
+    0
+}
+
+fn remove_twos_in_place(value: Natural) -> () {
+    let amount = trailing_zero_bits(value);
+    let words = amount / 32;
+    let bits = amount % 32;
+    let limbs = value.limbs;
+    let size = limbs.len() - words;
+    for index in 0..size {
+        limbs[index] = right_shifted_limb(limbs, index + words, bits);
+    }
+    limbs.truncate(size);
+    let _ = normalized(limbs);
+}
+
+fn gcd_limb(value: Natural, limb: u32) -> Natural {
+    if limb == 1.to_u32() {
+        return natural_one()
+    }
+    let mut remainder = 0.to_u64();
+    let mut index = value.limbs.len();
+    while index > 0 {
+        index -= 1;
+        remainder = ((remainder << 32) | value.limbs[index].to_u64()) % limb.to_u64();
+    }
+    gcd_word(limb.to_u64(), remainder)
+}
+
+fn odd_gcd(left: Natural, right: Natural) -> Natural {
+    let mut a = left;
+    let mut b = right;
+    loop {
+        if a.limbs.len() <= 2 && b.limbs.len() <= 2 {
+            return gcd_word(natural_low64(a), natural_low64(b))
+        }
+        let order = natural_compare(a, b);
+        if order == 0 {
+            return a
+        } else if order < 0 {
+            let old = a;
+            a = b;
+            b = old;
+        }
+        if b.limbs.len() == 1 {
+            return gcd_limb(a, b.limbs[0])
+        }
+        if a.limbs.len() > b.limbs.len() + 1 {
+            let Ok((_, remainder)) = natural_div_rem(a, b) else {
+                return natural_zero()
+            };
+            if natural_is_zero(remainder) {
+                return b
+            }
+            a = remainder;
+        } else {
+            subtract_in_place(a, b)
+        }
+        remove_twos_in_place(a)
+    }
+}
+
+pub fn natural_gcd(left: Natural, right: Natural) -> Natural {
+    if left.limbs.len() <= 2 && right.limbs.len() <= 2 {
+        return gcd_word(natural_low64(left), natural_low64(right))
+    }
+    if natural_is_zero(right) {
+        return natural_copy(left)
+    } else if natural_is_zero(left) {
+        return natural_copy(right)
+    }
+    if left.limbs.len() == 1 {
+        return gcd_limb(right, left.limbs[0])
+    } else if right.limbs.len() == 1 {
+        return gcd_limb(left, right.limbs[0])
+    }
+    let left_shift = trailing_zero_bits(left);
+    let right_shift = trailing_zero_bits(right);
+    let shift = if left_shift < right_shift {
+        left_shift
+    } else {
+        right_shift
+    };
+    let odd = odd_gcd(
+        natural_shift_right(left, left_shift),
+        natural_shift_right(right, right_shift),
+    );
+    if shift == 0 {
+        odd
+    } else {
+        natural_shift_left(odd, shift)
+    }
 }
 
 fn digit_value(value: byte) -> Option[u32] {
@@ -500,10 +604,8 @@ pub fn natural_to_string(value: Natural) -> string {
     if natural_is_zero(value) {
         return "0"
     }
-    if value.limbs.len() == 1 {
-        return value.limbs[0].to_string()
-    } else if value.limbs.len() == 2 {
-        return ((value.limbs[1].to_u64() << 32) | value.limbs[0].to_u64()).to_string()
+    if value.limbs.len() <= 2 {
+        return natural_low64(value).to_string()
     }
     let parts: Vec[u32] = Vec::new();
     let current = natural_copy(value);
