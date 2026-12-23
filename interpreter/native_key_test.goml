@@ -22,3 +22,8 @@ fn native_map_keys_match_go() -> () {
 fn interface_and_concrete_equality_matches_go() -> () {
     assert_matches_go("interface_comparisons")
 }
+
+#[test]
+fn native_interface_keys_match_go() -> () {
+    assert_native_keys_match_go("native_interface_keys")
+}

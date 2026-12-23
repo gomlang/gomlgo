@@ -106,3 +106,32 @@ func TestNativeUnhashableAndNonreflexiveValues(t *testing.T) {
 		t.Fatal("invalid native operands accepted")
 	}
 }
+
+func TestNativeInterfaceValues(t *testing.T) {
+	var empty any
+	if ValidValue(DynamicValue(reflect.ValueOf(&empty).Elem())) {
+		t.Fatal("nil interface retained a dynamic value")
+	}
+	var pointer *int
+	for _, test := range []struct {
+		key  any
+		path string
+		name string
+	}{
+		{pointer, "", ""},
+		{17, "", "int"},
+		{time.Second, "time", "Duration"},
+		{time.Time{}, "time", "Time"},
+		{netip.Addr{}, "net/netip", "Addr"},
+	} {
+		boxed := reflect.ValueOf(&test.key).Elem()
+		current, ok := DynamicValue(boxed).(reflect.Value)
+		if !ok || !current.IsValid() || current.Type() != reflect.TypeOf(test.key) {
+			t.Fatalf("unboxing %T yielded %v", test.key, current)
+		}
+		if path, name := DynamicType(current); path != test.path || name != test.name {
+			t.Fatalf("unboxed %T as %q.%q", test.key, path, name)
+		}
+		assertNativeEqualHash(t, current, boxed)
+	}
+}
