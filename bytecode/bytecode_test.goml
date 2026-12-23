@@ -579,7 +579,6 @@ fn native_call_instruction_count(program: BytecodeProgram) -> isize {
 }
 
 #[test]
-#[ignore("loads four Go 1.26 standard-library packages")]
 fn links_used_standard_library_functions_to_a_deterministic_manifest() -> () {
     let result = lowered_fixture("native_calls");
     if !result.diagnostics.is_empty() {
@@ -626,7 +625,6 @@ fn links_used_standard_library_functions_to_a_deterministic_manifest() -> () {
 }
 
 #[test]
-#[ignore("loads the Go 1.26 slices package")]
 fn links_and_deduplicates_concrete_standard_library_generic_instances() -> () {
     let result = lowered_fixture("native_generics");
     if !result.diagnostics.is_empty() {
