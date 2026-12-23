@@ -2565,25 +2565,20 @@ fn diagnostics_share_method_receiver(
     if left.file != right.file {
         return false
     }
-    for node in state.syntax.arena.nodes {
-        match node.kind {
-            syntax::SyntaxKind::FuncDecl {
-                receiver: Some(receiver),
-                name: _,
-                type_node: _,
-                body: _,
-            } => if syntax::has_node(state.syntax.arena, receiver) {
-                let receiver = syntax::node_at(state.syntax.arena, receiver.value);
-                if left.start >= receiver.span.start && left.start < receiver.span.end
-                    && right.start >= receiver.span.start
-                    && right.start < receiver.span.end {
-                    return true
-                }
-            },
-            _ => {},
-        }
+    let Some(declaration) = diagnostic_declaration(state, left) else {
+        return false
+    };
+    match syntax::node_at(state.syntax.arena, declaration.value).kind {
+        syntax::SyntaxKind::FuncDecl { receiver: Some(receiver), .. } => {
+            if !syntax::has_node(state.syntax.arena, receiver) {
+                return false
+            }
+            let span = syntax::node_at(state.syntax.arena, receiver.value).span;
+            left.start >= span.start && left.start < span.end && right.start >= span.start
+                && right.start < span.end
+        },
+        _ => false,
     }
-    false
 }
 
 fn direct_alias_rhs(state: CheckState, node: syntax::NodeId) -> bool {
@@ -2926,124 +2921,109 @@ fn reorder_type_argument_cycle_diagnostics(state: CheckState, values: Vec[CheckD
     }
 }
 
-fn diagnostic_declaration_position(state: CheckState, value: CheckDiagnostic) -> isize {
-    for file in state.syntax.files {
-        if file.name == value.file {
-            match syntax::get_kind(state.syntax.arena, file.root) {
-                Some(syntax::SyntaxKind::File {
-                    package_pos: _,
-                    name: _,
-                    declarations,
-                    imports: _,
-                    go_version: _,
-                }) => for declaration in declarations {
-                    if syntax::has_node(state.syntax.arena, declaration) {
-                        let node = syntax::node_at(state.syntax.arena, declaration.value);
-                        if value.start >= node.span.start && value.start <= node.span.end {
-                            match node.kind {
-                                syntax::SyntaxKind::FuncDecl {
-                                    receiver: None,
-                                    name,
-                                    type_node: _,
-                                    body: _,
-                                } => match declared_object(state, name) {
-                                    Some(object) => {
-                                        let mut position = node.span.start;
-                                        for fact in state.info.uses {
-                                            match fact.object {
-                                                Some(used) => if used.value == object.value {
-                                                    let use_position = node_start(state, fact.node);
-                                                    for other_file in state.syntax.files {
-                                                        match syntax::get_kind(
-                                                            state.syntax.arena,
-                                                            other_file.root,
-                                                        ) {
-                                                            Some(syntax::SyntaxKind::File {
-                                                                package_pos: _,
-                                                                name: _,
-                                                                declarations: other_declarations,
-                                                                imports: _,
-                                                                go_version: _,
-                                                            }) => for other in other_declarations {
-                                                                if syntax::has_node(
-                                                                    state.syntax.arena,
-                                                                    other,
-                                                                ) {
-                                                                    let other_node = syntax::node_at(
-                                                                        state.syntax.arena,
-                                                                        other.value,
-                                                                    );
-                                                                    if use_position
-                                                                        >= other_node.span.start
-                                                                        && use_position
-                                                                            <= other_node.span.end
-                                                                        && other_node.span.start
-                                                                            < position {
-                                                                        position = other_node.span.start;
-                                                                    }
-                                                                }
-                                                            },
-                                                            _ => {},
-                                                        }
-                                                    }
-                                                },
-                                                None => {},
-                                            }
-                                        }
-                                        return position
-                                    },
-                                    None => {},
-                                },
-                                _ => {},
-                            }
-                            return node.span.start
-                        }
-                    }
-                },
-                _ => {},
+fn enclosing_node(arena: syntax::SyntaxArena, nodes: Vec[syntax::NodeId], position: isize) -> Option[
+    syntax::NodeId,
+] {
+    let mut low = 0;
+    let mut high = nodes.len();
+    let mut found = Option::None;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        let node = nodes[middle];
+        if !syntax::has_node(arena, node) {
+            break
+        }
+        let span = syntax::node_at(arena, node.value).span;
+        if span.start < 0 || span.end < span.start {
+            break
+        }
+        if span.end < position {
+            low = middle + 1;
+        } else {
+            if span.start <= position {
+                found = Option::Some(node);
+            }
+            high = middle;
+        }
+    }
+    for index in low..high {
+        let node = nodes[index];
+        if syntax::has_node(arena, node) {
+            let span = syntax::node_at(arena, node.value).span;
+            if position >= span.start && position <= span.end {
+                return Option::Some(node)
             }
         }
     }
-    value.start
+    found
+}
+
+fn file_declaration_at(arena: syntax::SyntaxArena, root: syntax::NodeId, position: isize) -> Option[
+    syntax::NodeId,
+] {
+    match syntax::get_kind(arena, root) {
+        Some(syntax::SyntaxKind::File { declarations, .. }) => enclosing_node(
+            arena,
+            declarations,
+            position,
+        ),
+        _ => Option::None,
+    }
+}
+
+fn diagnostic_declaration(state: CheckState, value: CheckDiagnostic) -> Option[syntax::NodeId] {
+    for file in state.syntax.files {
+        if file.name == value.file {
+            if let Some(node) = file_declaration_at(state.syntax.arena, file.root, value.start) {
+                return Option::Some(node)
+            }
+        }
+    }
+    Option::None
+}
+
+fn diagnostic_declaration_position(state: CheckState, value: CheckDiagnostic) -> isize {
+    let Some(declaration) = diagnostic_declaration(state, value) else {
+        return value.start
+    };
+    let node = syntax::node_at(state.syntax.arena, declaration.value);
+    let mut position = node.span.start;
+    if let syntax::SyntaxKind::FuncDecl { receiver: None, name, .. } = node.kind {
+        if let Some(object) = declared_object(state, name) {
+            for fact in state.info.uses {
+                if let Some(used) = fact.object {
+                    if used.value != object.value {
+                        continue
+                    }
+                    let use_position = node_start(state, fact.node);
+                    for file in state.syntax.files {
+                        if let Some(other) = file_declaration_at(
+                            state.syntax.arena,
+                            file.root,
+                            use_position,
+                        ) {
+                            let start = syntax::node_at(state.syntax.arena, other.value).span.start;
+                            if start < position {
+                                position = start;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    position
 }
 
 fn diagnostic_in_type_declaration(state: CheckState, value: CheckDiagnostic) -> bool {
-    for file in state.syntax.files {
-        if file.name == value.file {
-            match syntax::get_kind(state.syntax.arena, file.root) {
-                Some(syntax::SyntaxKind::File {
-                    package_pos: _,
-                    name: _,
-                    declarations,
-                    imports: _,
-                    go_version: _,
-                }) => for declaration in declarations {
-                    match syntax::get_kind(state.syntax.arena, declaration) {
-                        Some(syntax::SyntaxKind::GenDecl {
-                            token_pos: _,
-                            token,
-                            lparen: _,
-                            specs,
-                            rparen: _,
-                        }) => if token == TYPE_KEYWORD {
-                            for spec in specs {
-                                match syntax::get_node(state.syntax.arena, spec) {
-                                    Some(node) => if value.start >= node.span.start
-                                        && value.start <= node.span.end {
-                                        return true
-                                    },
-                                    None => {},
-                                }
-                            }
-                        },
-                        _ => {},
-                    }
-                },
-                _ => {},
-            }
-        }
+    let Some(declaration) = diagnostic_declaration(state, value) else {
+        return false
+    };
+    match syntax::node_at(state.syntax.arena, declaration.value).kind {
+        syntax::SyntaxKind::GenDecl { token, specs, .. } => token == TYPE_KEYWORD
+            && enclosing_node(state.syntax.arena, specs, value.start).is_some(),
+        _ => false,
     }
-    false
 }
 
 fn evaluate_type_object(state: CheckState, object: go_types::ObjectId) -> bool {
