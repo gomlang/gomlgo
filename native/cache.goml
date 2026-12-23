@@ -267,6 +267,9 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
         generated_files_hash(sources),
     )?;
     let final_directory = path::join(request.cache_root, key);
+    let build_cache = path::absolute_structured(path::join(request.cache_root, ".go-build")).map_err(
+        |error| error.to_string(),
+    )?;
     let arguments: Vec[string] = Vec::from_array(
         ["build", "-trimpath", "-buildvcs=false", "-o", "gomlgo-execution"],
     );
@@ -314,7 +317,7 @@ pub fn build_plan(request: BuildRequest, value: Manifest) -> Result[BuildPlan, s
                     ("GOAMD64", request.cache.goamd64),
                     ("GOEXPERIMENT", request.cache.goexperiment),
                     ("CGO_ENABLED", "0"),
-                    ("GOCACHE", path::join(request.cache_root, ".go-build")),
+                    ("GOCACHE", build_cache),
                 ],
             ),
         },

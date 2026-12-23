@@ -100,7 +100,7 @@ An `embed.FS` variable uses a native execution image. Its cache key includes fil
 
 Each interpreted package is checked using its module's Go language version, defaulting to Go 1.16 for modules without a `go` directive. Imported packages share the interpreter world, with exported functions, generic functions, types, methods and variables available across package boundaries. Each package initializes once, after its dependencies, with ready packages selected in import-path order as specified by Go.
 
-The execution loader uses the [selected Go toolchain](#commands) for environment and standard-library dependency metadata and native image builds. Execution rejects versions outside Go 1.26.x.
+The execution loader uses the [selected Go toolchain](#commands) for environment and standard-library dependency metadata and native image builds. Execution rejects versions outside Go 1.26.x. Set `GOMLGO_NATIVE_CACHE` to choose a native image cache directory. Relative paths resolve from the working directory.
 
 For import-free entry packages, the loader uses `go list -find` to select files without enumerating the Go runtime's dependencies. For standard-library packages, the CLI checks declarations of named and dot imports and follows dependencies referenced by those declarations. Standard packages used only through blank imports or inside native function bodies retain their place in the initialization order. An explicit source overlay keeps declaration checks for direct blank imports. If checking reports diagnostics, the CLI retries with the complete dependency graph. The execution library checks the full graph by default.
 
