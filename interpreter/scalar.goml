@@ -65,6 +65,54 @@ fn store_scalar_value(slots: Vec[u64], code: u64, value: Value) -> Result[u64, s
     }
 }
 
+fn scalar_load_operation(
+    function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
+    block: isize,
+    index: isize,
+    operation: SequentialOperation,
+) -> SequentialOperation {
+    let local = operation.source;
+    if local < 0 || local >= uses.scalar_locals.len() || uses.scalar_locals[local].width == 0
+        || function.locals[local].type_id.value != function.register_types[operation.target].value
+        || !uses_within(uses.places, operation.place, block, index + 1, index + 2, false) {
+        return operation
+    }
+    let slot = function.register_types.len() * 2 + local;
+    SequentialOperation {
+        kind: 75,
+        place: if uses.scalar_locals[local].width == 128 {
+            slot + function.locals.len()
+        } else {
+            -1
+        },
+        source: slot,
+        target: operation.target,
+    }
+}
+
+fn execute_sequential_scalar_load(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    operation: SequentialOperation,
+) -> string {
+    let message = count_sequential_steps(state, frame, block, index, 2);
+    if message != "" {
+        return message
+    }
+    if operation.place >= 0 {
+        copy_imaginary_slot(
+            frame.scalar,
+            frame.scalar[operation.place],
+            frame.scalar[frame.registers.len() + operation.target],
+        );
+    }
+    store_scalar_register_bits(frame, operation.target, frame.scalar[operation.source]);
+    ""
+}
+
 fn load_scalar_local(frame: Frame, local: isize, layout: ScalarLayout, target: bytecode::RegisterId) -> Result[
     (),
     string,

@@ -1644,16 +1644,21 @@ fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
         for block in function.blocks {
             let operations: Vec[SequentialOperation] = Vec::with_capacity(block.instructions.len());
             for index in 0..block.instructions.len() {
+                let operation = sequential_operation(
+                    program.world,
+                    function,
+                    uses,
+                    block,
+                    index,
+                    program.globals.len(),
+                    constant_index,
+                );
                 operations.push(
-                    sequential_operation(
-                        program.world,
-                        function,
-                        uses,
-                        block,
-                        index,
-                        program.globals.len(),
-                        constant_index,
-                    ),
+                    if operation.kind == 19 {
+                        scalar_load_operation(function, uses, block.id.value, index, operation)
+                    } else {
+                        operation
+                    },
                 );
                 match block.instructions[index].kind {
                     bytecode::InstructionKind::Constant { .. } => {
@@ -9394,6 +9399,13 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
+                    75 => execute_sequential_scalar_load(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
+                        operation,
+                    ),
                     19 => execute_sequential_root_load(
                         state,
                         frame,
@@ -9660,7 +9672,7 @@ fn execute_function(
                     ),
                 };
                 instruction_index += match operation.kind {
-                    19 | 20 | 21 | 22 => 2,
+                    19 | 20 | 21 | 22 | 75 => 2,
                     31 | 32 | 34 => 5,
                     33 => 6,
                     35 => 4,
