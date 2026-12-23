@@ -87,3 +87,33 @@ fn interface_method_arguments(
     }
     Result::Ok((target.function, values))
 }
+
+fn nil_value_method_message(world: go_types::World, receiver: go_types::TypeId, method: string) -> string {
+    let fallback = "invalid memory address or nil pointer dereference";
+    let go_types::TypeKind::Named { object, type_args, .. } = go_types::type_data(
+        world,
+        go_types::unalias(world, receiver),
+    ).kind else {
+        return fallback
+    };
+    let Some(value) = go_types::get_object(world, object) else {
+        return fallback
+    };
+    let Some(owner) = value.owner else {
+        return fallback
+    };
+    let Some(pkg) = go_types::get_package(world, owner) else {
+        return fallback
+    };
+    let path = if pkg.name == "main" || pkg.path == "" {
+        pkg.name
+    } else {
+        pkg.path
+    };
+    let name = if type_args.is_empty() {
+        value.name
+    } else {
+        value.name + "[...]"
+    };
+    "value method " + path + "." + name + "." + method + " called using nil *" + name + " pointer"
+}

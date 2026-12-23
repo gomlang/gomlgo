@@ -4046,6 +4046,9 @@ fn aggregate_element(state: VmState, value: Value, indices: Vec[isize], offset: 
             let loaded = load_place(state.memory, place)?;
             aggregate_element(state, loaded, indices, offset)
         },
+        Value::Local(LocalValue::Pointer(None)) => Result::Err(
+            "invalid memory address or nil pointer dereference",
+        ),
         Value::Host { type_id, value } => {
             let index = indices[offset];
             let field_type = native_field_type(state.program.world, type_id, index)?;
@@ -6164,6 +6167,7 @@ fn runtime_fault(message: string) -> bool {
         || message.contains("slice bounds out of range")
         || message.contains("nil pointer")
         || message.starts_with("cannot convert slice with length ")
+        || message.starts_with("value method ")
         || message.starts_with("interface conversion:")
         || message.starts_with("makechan:")
         || message.starts_with("makemap:")
@@ -6177,6 +6181,7 @@ fn runtime_fault_message(message: string) -> string {
         || message == CHANNEL_SIZE_ERROR
         || message == "close of nil channel"
         || message == "close of closed channel"
+        || message.starts_with("value method ")
         || message.starts_with("interface conversion:")
         || message.starts_with("hash of unhashable type: ")
         || message.starts_with("runtime error: ") {
@@ -8904,14 +8909,17 @@ fn method_expression_receiver(
             state,
             function,
             aggregate_element(state, receiver, fields, 0)?,
+            fields.is_empty(),
         ),
     }
 }
 
-fn adjusted_method_receiver(state: VmState, function: bytecode::BytecodeFunction, receiver: Value) -> Result[
-    Value,
-    string,
-] {
+fn adjusted_method_receiver(
+    state: VmState,
+    function: bytecode::BytecodeFunction,
+    receiver: Value,
+    direct: bool,
+) -> Result[Value, string] {
     if function.parameters.is_empty() {
         return Result::Err("method function has no receiver parameter")
     }
@@ -8921,6 +8929,13 @@ fn adjusted_method_receiver(state: VmState, function: bytecode::BytecodeFunction
         (None, Value::Local(LocalValue::Pointer(Some(place)))) => {
             load_place(state.memory, place)
         },
+        (None, Value::Local(LocalValue::Pointer(None))) => Result::Err(
+            if direct {
+                nil_value_method_message(state.program.world, expected, function.name)
+            } else {
+                "invalid memory address or nil pointer dereference"
+            },
+        ),
         _ => Result::Ok(receiver),
     }
 }
