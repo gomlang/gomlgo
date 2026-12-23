@@ -2430,3 +2430,26 @@ fn recursive_interface_methods_share_the_instantiated_underlying_type() -> () {
         }
     }
 }
+
+#[test]
+fn records_recovered_receiver_type_parameter_uses() -> () {
+    let source = "package p\ntype Pair[K, V any] struct{}\nfunc (Pair[*int, []byte]) Invalid() {}\n";
+    let result = check_source(source);
+    testing::assert_eq(result.diagnostics.len(), 2);
+    let mut recovered = 0;
+    for fact in result.info.uses {
+        if let Some(id) = fact.object {
+            let object = result.world.objects[id.value];
+            if object.kind == go_types::ObjectKind::TypeName && object.name == "_" {
+                testing::assert_eq(object.position, result.diagnostics[recovered].start);
+                testing::assert_eq(
+                    testing::expect_some(object.node, "missing receiver declaration").value,
+                    fact.node.value,
+                );
+                testing::assert(go_types::is_type_parameter(result.world, object.type_id));
+                recovered += 1;
+            }
+        }
+    }
+    testing::assert_eq(recovered, 2)
+}
