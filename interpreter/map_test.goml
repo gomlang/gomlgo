@@ -55,6 +55,10 @@ fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
     let (state, handle, map) = new_test_int_map();
     let storage = testing::expect_some(handle, "missing map");
     let key = integer_value(42.to_u64(), 64, true);
+    testing::assert(storage.get().buckets.is_none());
+    testing::assert(storage.get().deleted.is_none());
+    testing::assert_ok(map_set(state, handle, key, key));
+    testing::assert(storage.get().deleted.is_none());
     for index in 0..1000 {
         let value = integer_value(index.to_u64(), 64, true);
         testing::assert_ok(map_set(state, handle, key, value));
@@ -64,42 +68,48 @@ fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
         testing::assert_ok(map_delete(state, handle, key));
     }
     testing::assert_eq(storage.get().entries.len(), 1);
-    testing::assert_eq(storage.get().buckets.len(), 0);
+    testing::assert(storage.get().buckets.is_none());
     for index in 0..1000 {
         let item = integer_value(index.to_u64(), 64, true);
         testing::assert_ok(map_set(state, handle, item, key));
         testing::assert_ok(map_delete(state, handle, item));
     }
     testing::assert_eq(storage.get().entries.len(), 1);
-    testing::assert_eq(storage.get().buckets.len(), 0);
+    testing::assert(storage.get().buckets.is_none());
     testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 0);
     for index in 0..257 {
         let item = integer_value(index.to_u64(), 64, true);
         testing::assert_ok(map_set(state, handle, item, key))
     }
-    let slots = storage.get().buckets.len();
+    let buckets = testing::expect_some(storage.get().buckets, "missing buckets");
+    let slots = buckets.len();
     testing::assert(slots >= 257);
     for index in 0..257 {
         let item = integer_value((256 - index).to_u64(), 64, true);
         testing::assert_ok(map_delete(state, handle, item))
     }
-    for head in storage.get().buckets {
+    for head in buckets {
         testing::assert_eq(head, -1)
     }
-    testing::assert_eq(storage.get().deleted.len(), 5);
+    let deleted = testing::expect_some(storage.get().deleted, "missing deleted slots");
+    testing::assert_eq(deleted.len(), 5);
     for index in 0..257 {
         let item = integer_value((index + 1000).to_u64(), 64, true);
         testing::assert_ok(map_set(state, handle, item, key))
     }
     testing::assert_eq(storage.get().entries.len(), 257);
-    testing::assert_eq(storage.get().buckets.len(), slots);
-    for word in storage.get().deleted {
+    testing::assert_eq(testing::expect_some(storage.get().buckets, "missing buckets").len(), slots);
+    for word in deleted {
         testing::assert_eq(word, 0.to_u64())
     }
     testing::assert_ok(clear_map(state, handle));
     testing::assert_eq(storage.get().entries.len(), 0);
-    testing::assert_eq(storage.get().deleted.len(), 0);
-    testing::assert_eq(storage.get().buckets.len(), 0)
+    testing::assert(deleted.is_empty());
+    testing::assert(buckets.is_empty());
+    testing::assert_ok(map_set(state, handle, key, key));
+    testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 1);
+    testing::assert_ok(map_delete(state, handle, key));
+    testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 0)
 }
 
 #[test]
