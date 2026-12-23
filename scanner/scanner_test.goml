@@ -291,3 +291,37 @@ fn token_reservation_adapts_to_long_identifiers_and_density_changes() -> () {
         testing::assert(!value.synthetic)
     }
 }
+
+#[test]
+fn matches_text_delimiters_and_semicolons_after_long_ascii_runs() -> () {
+    let prefix = "abc123".repeat(1024);
+    let spaces = " \r\t".repeat(1024);
+    let source = bytes::Bytes::from_string(
+        "x" + spaces + "\n" + spaces + "y =" + spaces + "\r\n" + "\"" + prefix
+            + "\\\"more\\n雪\"\r\n"
+            + "`"
+            + prefix
+            + "\r\n\\raw\tπ`\n"
+            + "z /* "
+            + prefix
+            + "*\r/\r\n雪 **/ end\n"
+            + "// "
+            + prefix
+            + "\t\\\r\nnext",
+    );
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source)
+}
+
+#[test]
+fn reports_invalid_bytes_once_in_strings_and_block_comments() -> () {
+    let source = bytes::Bytes::from_string("x = \"prefix");
+    source.push(0);
+    source.extend_from_slice(bytes::Bytes::from_string("end\" + `raw").as_slice());
+    source.push(0xff);
+    source.extend_from_slice(bytes::Bytes::from_string("end` /* block").as_slice());
+    source.push(0x80);
+    source.extend_from_slice(bytes::Bytes::from_string("end\n*/ final").as_slice());
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source)
+}
