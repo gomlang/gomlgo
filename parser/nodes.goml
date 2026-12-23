@@ -15,9 +15,9 @@ fn parse_ident(parser: Parser) -> ast::Node {
     if at(parser, token::Kind::Ident) {
         ident_node(advance(parser))
     } else {
-        let offset = current(parser).start;
-        report(parser, offset, "expected identifier");
-        missing_ident(offset)
+        let found = current(parser);
+        report(parser, found.start, "expected 'IDENT', found " + found_token(found));
+        missing_ident(found.start)
     }
 }
 

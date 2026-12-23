@@ -250,6 +250,8 @@ fn parse_parameter(
         Some((name, None)) => name,
         None => if at(parser, token::Kind::Ident) {
             ident_node(advance(parser))
+        } else if type_parameter && at(parser, token::Kind::Tilde) {
+            return (false, parse_interface_term(parser, false))
         } else {
             return (false, parse_parameter_type(parser))
         },
@@ -319,8 +321,10 @@ fn parse_parameter_list(
             let _ = advance(parser);
             continue
         }
-        if first.is_none() && !type_first(peek(parser)) && !at(parser, token::Kind::Ellipsis) {
-            report(parser, current(parser).start, "expected ')'");
+        if first.is_none() && !type_first(peek(parser)) && !at(parser, token::Kind::Ellipsis)
+            && !(type_parameters && at(parser, token::Kind::Tilde)) {
+            let found = current(parser);
+            report(parser, found.start, "expected ')', found " + found_token(found));
             recover_until(
                 parser,
                 Vec::from_array(
@@ -362,9 +366,11 @@ fn parse_parameter_list(
                 fields.push(field_node(Option::None, type_value, Option::None))
             }
         }
-        if eat(parser, token::Kind::Comma).is_none() && !at(parser, closing_kind) && !eof(parser) {
-            report(parser, current(parser).start, "missing ',' in parameter list");
-            let _ = advance(parser);
+        if eat(parser, token::Kind::Comma).is_none() && !at(parser, closing_kind) {
+            report_missing_comma(parser, "parameter list");
+            if !eof(parser) {
+                let _ = advance(parser);
+            }
         }
         if !at(parser, closing_kind) {
             let _ = ensure_progress(parser, before, "parameter list");

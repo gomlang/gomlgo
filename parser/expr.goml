@@ -217,16 +217,7 @@ fn parse_arguments(parser: Parser) -> (Option[Vec[ast::Node]], isize) {
             break
         }
         if !at(parser, token::Kind::Comma) {
-            let found = current(parser);
-            report(
-                parser,
-                found.start,
-                if token::equal(found.kind, token::Kind::Semicolon) && found.synthetic {
-                    "missing ',' before newline in argument list"
-                } else {
-                    "missing ',' in argument list"
-                },
-            );
+            report_missing_comma(parser, "argument list");
             if eof(parser) {
                 break
             }

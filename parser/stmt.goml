@@ -215,7 +215,8 @@ fn parse_go_or_defer(parser: Parser, deferred: bool) -> ast::Node {
     } else {
         parsed_call
     };
-    if !ast::kind_equal(call.kind, ast::Kind::CallExpr) {
+    if !ast::kind_equal(call.kind, ast::Kind::CallExpr)
+        && !ast::kind_equal(call.kind, ast::Kind::BadExpr) {
         report(parser, call.span.end, "expression in " + statement + " must be function call")
     }
     ast::node(

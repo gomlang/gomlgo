@@ -312,12 +312,25 @@ fn recover_until(parser: Parser, recovery: Vec[token::Kind]) -> () {
     }
 }
 
+fn report_missing_comma(parser: Parser, context: string) -> () {
+    let found = current(parser);
+    report(
+        parser,
+        found.start,
+        if token::equal(found.kind, token::Kind::Semicolon) && found.synthetic {
+            "missing ',' before newline in " + context
+        } else {
+            "missing ',' in " + context
+        },
+    )
+}
+
 fn consume_semicolon(parser: Parser) -> () {
     if eat(parser, token::Kind::Semicolon).is_some() {} else if !at(parser, token::Kind::Rparen)
         && !at(parser, token::Kind::Rbrace) {
         let found = current(parser);
+        report(parser, found.start, "expected ';', found " + found_token(found));
         if token::equal(found.kind, token::Kind::Lbrack) {
-            report(parser, found.start, "expected ';', found '['");
             recover_until(
                 parser,
                 Vec::from_array(
@@ -329,8 +342,6 @@ fn consume_semicolon(parser: Parser) -> () {
                     ],
                 ),
             )
-        } else {
-            report(parser, found.start, "expected semicolon or newline");
         }
         if !eof(parser) && !at(parser, token::Kind::Semicolon) && !at(parser, token::Kind::Rparen)
             && !at(parser, token::Kind::Rbrace) {
