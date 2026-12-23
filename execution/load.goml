@@ -383,6 +383,23 @@ pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
     ExecutionLoadResult,
     string,
 ] {
+    load_directory_packages(config, directory, false)
+}
+
+pub fn load_directory_with_dependencies(config: ExecutionConfig, directory: string) -> Result[
+    ExecutionLoadResult,
+    string,
+] {
+    if !config.interpret_dependencies {
+        return Result::Err("directory execution requires interpreted module dependencies")
+    }
+    load_directory_packages(config, directory, true)
+}
+
+fn load_directory_packages(config: ExecutionConfig, directory: string, allow_dependencies: bool) -> Result[
+    ExecutionLoadResult,
+    string,
+] {
     let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
     if !fs::is_dir(directory) {
         return Result::Err("directory execution requires a directory")
@@ -394,16 +411,41 @@ pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
     )?;
     let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
     for package_value in listed.packages {
-        if package_value.import_path != listed.root_path && !package_value.standard
-            && (!package_value.module_main || root.module_path == ""
-                || package_value.module_path != root.module_path) {
+        if package_value.standard {
+            continue
+        }
+        for dependency in package_value.imports {
+            if dependency == "unsafe" {
+                diagnostics.push(
+                    linker_diagnostic(
+                        package_value.import_path,
+                        "directory execution does not support unsafe imports in "
+                            + package_value.import_path,
+                    ),
+                )
+            }
+        }
+        if package_value.import_path == listed.root_path {
+            continue
+        }
+        let local = package_value.module_main && root.module_path != ""
+            && package_value.module_path == root.module_path;
+        if !local && !allow_dependencies {
             diagnostics.push(
                 linker_diagnostic(
                     listed.root_path,
                     "directory execution only supports imports from the entry module and standard library: "
-                        + package_value.import_path,
+                        + package_value.import_path
+                        + " (use --allow-deps for local pure-Go module dependencies)",
                 ),
-            );
+            )
+        } else if package_value.module_path == "" {
+            diagnostics.push(
+                linker_diagnostic(
+                    listed.root_path,
+                    "directory execution requires module metadata for " + package_value.import_path,
+                ),
+            )
         }
     }
     if !diagnostics.is_empty() {

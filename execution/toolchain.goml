@@ -270,6 +270,13 @@ fn list_go_package_patterns(
                 || !optional_json_strings(value, "SFiles")?.is_empty() {
                 return Result::Err("directory execution does not support cgo or assembly sources")
             }
+            if !optional_json_strings(value, "SysoFiles")?.is_empty()
+                || !optional_json_strings(value, "EmbedPatterns")?.is_empty() {
+                return Result::Err(
+                    "directory execution does not support binary objects or embedded files in "
+                        + required_json_string(value, "ImportPath")?,
+                )
+            }
         }
         packages.push(decode_list_package(value)?)
     }

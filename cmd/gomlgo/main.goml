@@ -40,7 +40,7 @@ const BRIDGE_SOURCE_ENV: string = "GOMLGO_BRIDGE_SOURCE";
 
 const CACHE_ROOT_ENV: string = "GOMLGO_NATIVE_CACHE";
 
-const COMMAND_USAGE: string = "usage: gomlgo scan FILE | parse FILE | parse-expr EXPR | check FILE... | check-package DIRECTORY | run [--seed N] [--max-goroutines N] [--max-steps N] [--program-executable FILE] [--tags TAGS] (FILE... | DIRECTORY) [-- PROGRAM_ARGS...]";
+const COMMAND_USAGE: string = "usage: gomlgo scan FILE | parse FILE | parse-expr EXPR | check FILE... | check-package DIRECTORY | run [--seed N] [--max-goroutines N] [--max-steps N] [--program-executable FILE] (FILE... | [--allow-deps] [--tags TAGS] DIRECTORY) [-- PROGRAM_ARGS...]";
 
 #[go_ffi("gomlgo/nativebridge", "ReplaceProcess")]
 extern fn replace_process(
@@ -320,7 +320,11 @@ fn native_image(
 
 fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter::VmConfig) -> () {
     for value in result.diagnostics {
-        write_stderr(f"{value.file}:{value.start}:{value.end}: {value.message}")
+        if value.file == "" && value.start < 0 {
+            write_stderr(f"{value.package_path}: {value.message}")
+        } else {
+            write_stderr(f"{value.file}:{value.start}:{value.end}: {value.message}")
+        }
     }
     let Some(program) = result.program else {
         process::exit(1);
@@ -391,6 +395,7 @@ fn run_files(arguments: Vec[string]) -> () {
     let files: Vec[string] = Vec::new();
     let vm_config = interpreter::default_config();
     let load_config = execution::default_config();
+    let mut allow_dependencies = false;
     let mut index = 2;
     while index < arguments.len() && arguments[index] != "--" {
         if arguments[index] == "--seed" {
@@ -439,6 +444,9 @@ fn run_files(arguments: Vec[string]) -> () {
                 },
             };
             index += 2;
+        } else if arguments[index] == "--allow-deps" {
+            allow_dependencies = true;
+            index += 1;
         } else if arguments[index] == "--tags" {
             if index + 1 >= arguments.len() {
                 fail(COMMAND_USAGE)
@@ -478,8 +486,15 @@ fn run_files(arguments: Vec[string]) -> () {
         };
         load_config.goos = toolchain.host_goos;
         load_config.goarch = toolchain.host_goarch;
-        execution::load_directory(load_config, files[0])
+        if allow_dependencies {
+            execution::load_directory_with_dependencies(load_config, files[0])
+        } else {
+            execution::load_directory(load_config, files[0])
+        }
     } else {
+        if allow_dependencies {
+            fail("--allow-deps requires a package directory")
+        }
         execution::load_files(load_config, files)
     };
     match loaded {
