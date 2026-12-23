@@ -1,0 +1,24 @@
+package checker;
+
+#[test]
+fn malformed_constants_use_source_spelling_and_recover_scanned_values() -> () {
+    for literal in Vec::from_array(
+        ["'ab'", "'\\q'", "1_", "0b2", "0b1.1e-3", "0o1.2i", "0x0.2", "1.2p2", "1e", "0x0._5p0"],
+    ) {
+        check_source_diagnostics("package p\nconst _ = " + literal + "\n")
+    }
+}
+
+#[test]
+fn reports_division_by_zero_after_rounding_or_complex_underflow() -> () {
+    check_source_diagnostics(
+        "package p\nvar _ = float32(1) / 1e-70\nvar _ = complex64(1) / 1e-70i\nvar _ = 1i / 1e-600000000\nvar _ = 1 / 1e-600000000i\nvar _ = 1i / 1e600000000\n",
+    )
+}
+
+#[test]
+fn binary_constant_overflow_and_truncation_follow_the_target_type() -> () {
+    check_source_diagnostics(
+        "package p\nvar _ = float32(1) * 1e200\nvar _ = complex64(1) * 1e200i\nvar _ = int8(1) * 1.5\nvar _ = int8(1) * 300\n",
+    )
+}

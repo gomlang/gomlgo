@@ -205,3 +205,15 @@ fn malformed_mantissas_keep_the_first_diagnostic() -> () {
     }
     testing::assert(natural_parse_digits("123.4", 10.to_u32()).is_err())
 }
+
+#[test]
+fn scanned_literals_preserve_recoverable_values_without_loosening_strict_parsing() -> () {
+    testing::assert_eq(exact(parse_scanned_rune_literal("'ab'")), "97");
+    testing::assert_eq(exact(parse_scanned_rune_literal("'\\n1'")), "10");
+    testing::assert_eq(exact(recover_scanned_float("0b1.1e-3")), "3/2000");
+    testing::assert_eq(exact(recover_scanned_float("0o1.2i")), "(0 + 5/4i)");
+    testing::assert_eq(exact(recover_scanned_float("0x0.2")), "1/8");
+    testing::assert_eq(exact(recover_scanned_float("1.2p2")), "24/5");
+    testing::assert(recover_scanned_float("0b1e2147483648").is_err());
+    testing::assert(recover_scanned_float("0x1.2p").is_err())
+}

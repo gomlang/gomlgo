@@ -25,3 +25,25 @@ fn indices_and_make_lengths_distinguish_typed_and_untyped_constants() -> () {
         )
     }
 }
+
+#[test]
+fn indices_and_slices_report_actual_limits_and_only_the_first_inversion() -> () {
+    check_source_diagnostics(
+        "package p\nvar a [3]int\nvar _ = a[12:]\nvar _ = a[:12]\nvar _ = a[1:2:19]\nvar _ = a[3:2:1]\nvar _ = [3]int{12:1}\n",
+    )
+}
+
+#[test]
+fn checks_value_arity_before_indexing_slicing_or_asserting() -> () {
+    check_source_diagnostics("package p\nfunc h() [h()[0]]int { panic(0) }\n");
+    check_source_diagnostics(
+        "package p\nfunc g() {}\nfunc h() ([]int, []int) { return nil, nil }\nfunc f(){ _ = g()[0]; _ = g()[:]; _ = h()[0]; _ = h()[:]; _ = _.(int) }\n",
+    )
+}
+
+#[test]
+fn blank_identifiers_cannot_be_values_or_selected_fields() -> () {
+    check_source_diagnostics(
+        "package p\ntype S struct{ _ int }\nvar _ = _\nvar _ = S{}._\nfunc f(){ _ = _[0]; _ = _+1 }\n",
+    )
+}

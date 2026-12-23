@@ -1206,14 +1206,7 @@ fn checks_container_memory_and_side_effect_builtins() -> () {
 #[test]
 fn permits_slicing_pointer_to_array_values() -> () {
     let source = "package p\nfunc Slice(pointer *[4]int) []int { return pointer[:] }\nfunc Array() [4]int { return [4]int{} }\nfunc Invalid() []int { return Array()[:] }\n";
-    let result = check_source(source);
-    let mut unaddressable = false;
-    for diagnostic in result.diagnostics {
-        if diagnostic.message.contains("slice of unaddressable array") {
-            unaddressable = true;
-        }
-    }
-    testing::assert(unaddressable);
+    check_source_diagnostics(source);
     let valid_source = "package p\nfunc Slice(pointer *[4]int) []int { return pointer[:] }\n";
     let valid = check_source(valid_source);
     testing::assert_eq(valid.diagnostics.len(), 0);
