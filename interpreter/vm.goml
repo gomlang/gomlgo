@@ -5917,6 +5917,17 @@ fn prepare_call(
     } else {
         block_argument_values(frame, arguments)?
     };
+    let target = prepare_call_target(state, frame, target, arguments, values)?;
+    Result::Ok(PreparedCall { target, arguments: values, variadic, location })
+}
+
+fn prepare_call_target(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::CallTarget,
+    arguments: Vec[bytecode::RegisterId],
+    values: Vec[Value],
+) -> Result[PreparedTarget, string] {
     let prepared = match target {
         bytecode::CallTarget::Static(function) => PreparedTarget::Static(function),
         bytecode::CallTarget::Method { function, receiver } => {
@@ -5949,14 +5960,7 @@ fn prepare_call(
                                 if first_argument != 0 {
                                     let _ = values.remove(0);
                                 }
-                                return Result::Ok(
-                                    PreparedCall {
-                                        target: PreparedTarget::Dynamic(target),
-                                        arguments: values,
-                                        variadic,
-                                        location,
-                                    },
-                                )
+                                return Result::Ok(PreparedTarget::Dynamic(target))
                             },
                             None => {},
                         }
@@ -5982,7 +5986,7 @@ fn prepare_call(
         },
         bytecode::CallTarget::Builtin(value) => PreparedTarget::Builtin(value),
     };
-    Result::Ok(PreparedCall { target: prepared, arguments: values, variadic, location })
+    Result::Ok(prepared)
 }
 
 fn invoke_prepared(
@@ -6972,16 +6976,15 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 )?.deferred.get().ok_or("defer after range func returned")?,
                 _ => frame.deferred,
             };
+            let values = register_values(frame, arguments)?;
+            let target = prepare_call_target(state, frame, target, arguments, values)?;
             deferred.push(
-                prepare_call(
-                    state,
-                    frame,
+                PreparedCall {
                     target,
-                    arguments,
+                    arguments: values,
                     variadic,
-                    frame_location(frame, instruction.location),
-                    true,
-                )?,
+                    location: frame_location(frame, instruction.location),
+                },
             );
             Result::Ok(())
         },
