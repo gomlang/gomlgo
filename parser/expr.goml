@@ -121,98 +121,86 @@ fn parse_selector(parser: Parser, expression: ast::Node) -> ast::Node {
     }
 }
 
+fn parse_index_tail(parser: Parser, first: ast::Node, expressions: bool) -> (
+    Option[Vec[ast::Node]],
+    isize,
+) {
+    let mut indices: Option[Vec[ast::Node]] = Option::None;
+    while let Some(comma) = eat(parser, token::Kind::Comma) {
+        if at(parser, token::Kind::Rbrack) || eof(parser) {
+            return (indices, comma.start)
+        }
+        let next = if expressions {
+            parse_expression(parser)
+        } else {
+            parse_type(parser)
+        };
+        if let Some(values) = indices {
+            values.push(next)
+        } else {
+            indices = Option::Some(Vec::from_array([first, next]));
+        }
+    };
+    (indices, -1)
+}
+
 fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrack);
+    if let Some(right) = eat(parser, token::Kind::Rbrack) {
+        report(parser, right.start, "expected operand, found ']'");
+        return index_node(expression, left, bad_expr(right.start, right.start), Option::None, right)
+    }
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
-    let values: Vec[ast::Node] = Vec::new();
-    let mut low: Option[ast::Node] = Option::None;
-    let mut high: Option[ast::Node] = Option::None;
-    let mut maximum: Option[ast::Node] = Option::None;
-    let mut slice = false;
-    let mut slice_three = false;
-    if !at(parser, token::Kind::Colon) && !at(parser, token::Kind::Rbrack) {
+    let low = if at(parser, token::Kind::Colon) {
+        Option::None
+    } else {
         let first = parse_expression(parser);
-        low = Option::Some(first);
-        values.push(first)
-    } else if at(parser, token::Kind::Rbrack) {
-        let position = current(parser).start;
-        report(parser, position, "expected operand, found " + found_token(current(parser)));
-        values.push(bad_expr(position, position))
-    }
-    match eat(parser, token::Kind::Colon) {
-        Some(first_colon) => {
-            slice = true;
-            if !at(parser, token::Kind::Colon) && !at(parser, token::Kind::Rbrack) {
-                high = Option::Some(parse_expression(parser));
-            }
-            match eat(parser, token::Kind::Colon) {
-                Some(second_colon) => {
-                    slice_three = true;
-                    if high.is_none() {
-                        report(parser, first_colon.start, "middle index required in 3-index slice")
-                    }
-                    if !at(parser, token::Kind::Rbrack) {
-                        maximum = Option::Some(parse_expression(parser));
-                    } else {
-                        report(parser, second_colon.start, "final index required in 3-index slice")
-                    }
-                },
-                None => {},
-            }
-        },
-        None => {
-            while eat(parser, token::Kind::Comma).is_some() {
-                if at(parser, token::Kind::Rbrack) {
-                    break
-                } else {
-                    values.push(parse_expression(parser))
-                }
-            }
-        },
+        if !at(parser, token::Kind::Colon) {
+            let (indices, _) = parse_index_tail(parser, first, false);
+            let right = expect(parser, token::Kind::Rbrack);
+            parser.expr_level.set(saved_level);
+            return index_node(expression, left, first, indices, right)
+        }
+        Option::Some(first)
+    };
+    let first_colon = advance(parser);
+    let mut high = if at(parser, token::Kind::Colon) || at(parser, token::Kind::Rbrack)
+        || eof(parser) {
+        Option::None
+    } else {
+        Option::Some(parse_expression(parser))
+    };
+    let second_colon = eat(parser, token::Kind::Colon);
+    let mut maximum: Option[ast::Node] = Option::None;
+    if let Some(colon) = second_colon {
+        if high.is_none() {
+            report(parser, first_colon.start, "middle index required in 3-index slice");
+            high = Option::Some(bad_expr(first_colon.end, colon.start));
+        }
+        if !at(parser, token::Kind::Rbrack) && !eof(parser) {
+            maximum = Option::Some(parse_expression(parser));
+        } else {
+            report(parser, colon.start, "final index required in 3-index slice");
+            maximum = Option::Some(bad_expr(colon.end, current(parser).start));
+        }
     }
     let right = expect(parser, token::Kind::Rbrack);
     parser.expr_level.set(saved_level);
-    if slice {
-        ast::typed_node(
-            ast::Kind::SliceExpr,
-            expression.span.start,
-            right.end,
-            ast::Fields::SliceExpr {
-                x: expression,
-                lbrack: left.start,
-                low: low,
-                high: high,
-                max: maximum,
-                slice3: slice_three,
-                rbrack: right.start,
-            },
-        )
-    } else if values.len() == 1 {
-        ast::typed_node(
-            ast::Kind::IndexExpr,
-            expression.span.start,
-            right.end,
-            ast::Fields::IndexExpr {
-                x: expression,
-                lbrack: left.start,
-                index: values[0],
-                rbrack: right.start,
-            },
-        )
-    } else {
-        ast::typed_node(
-            ast::Kind::IndexListExpr,
-            expression.span.start,
-            right.end,
-            ast::Fields::IndexListExpr {
-                x: expression,
-                lbrack: left.start,
-                indices: values,
-                rbrack: right.start,
-            },
-        )
-    }
+    ast::typed_node(
+        ast::Kind::SliceExpr,
+        expression.span.start,
+        right.end,
+        ast::Fields::SliceExpr {
+            x: expression,
+            lbrack: left.start,
+            low,
+            high,
+            max: maximum,
+            slice3: second_colon.is_some(),
+            rbrack: right.start,
+        },
+    )
 }
 
 fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {

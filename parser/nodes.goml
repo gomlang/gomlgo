@@ -136,3 +136,36 @@ fn block_node(left: isize, statements: Vec[ast::Node], right: isize) -> ast::Nod
         },
     )
 }
+
+fn index_node(
+    expression: ast::Node,
+    left: token::Token,
+    first: ast::Node,
+    indices: Option[Vec[ast::Node]],
+    right: token::Token,
+) -> ast::Node {
+    match indices {
+        None => ast::typed_node(
+            ast::Kind::IndexExpr,
+            expression.span.start,
+            right.end,
+            ast::Fields::IndexExpr {
+                x: expression,
+                lbrack: left.start,
+                index: first,
+                rbrack: right.start,
+            },
+        ),
+        Some(values) => ast::typed_node(
+            ast::Kind::IndexListExpr,
+            expression.span.start,
+            right.end,
+            ast::Fields::IndexListExpr {
+                x: expression,
+                lbrack: left.start,
+                indices: values,
+                rbrack: right.start,
+            },
+        ),
+    }
+}

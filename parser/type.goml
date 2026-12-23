@@ -89,57 +89,33 @@ fn type_parameter_list_start(parser: Parser) -> bool {
 
 fn parse_type_instance(parser: Parser, expression: ast::Node, embedded: bool) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrack);
-    let arguments: Vec[ast::Node] = Vec::new();
-    while !at(parser, token::Kind::Rbrack) && !eof(parser) {
-        if embedded && arguments.is_empty() {
-            let saved_level = parser.expr_level.get();
-            parser.expr_level.set(saved_level + 1);
-            arguments.push(parse_expression(parser));
-            parser.expr_level.set(saved_level);
-        } else {
-            arguments.push(parse_type(parser));
-        }
-        if eat(parser, token::Kind::Comma).is_none() {
-            break
-        }
-        if at(parser, token::Kind::Rbrack) {
-            break
-        }
-    }
-    let right = expect(parser, token::Kind::Rbrack);
-    if arguments.is_empty() {
-        report(parser, right.start, "expected type argument list");
-        arguments.push(bad_expr(right.start, right.start))
-    }
-    if arguments.len() == 1 {
-        ast::typed_node(
-            ast::Kind::IndexExpr,
-            expression.span.start,
-            right.end,
-            ast::Fields::IndexExpr {
-                x: expression,
-                lbrack: left.start,
-                index: arguments[0],
-                rbrack: right.start,
+    if let Some(right) = eat(parser, token::Kind::Rbrack) {
+        report(
+            parser,
+            right.start,
+            if embedded {
+                "expected operand, found ']'"
+            } else {
+                "expected type argument list"
             },
-        )
+        );
+        return index_node(expression, left, bad_expr(right.start, right.start), Option::None, right)
+    }
+    let saved_level = parser.expr_level.get();
+    parser.expr_level.set(saved_level + 1);
+    let first = if embedded {
+        parse_expression(parser)
     } else {
-        ast::typed_node(
-            ast::Kind::IndexListExpr,
-            expression.span.start,
-            right.end,
-            ast::Fields::IndexListExpr {
-                x: expression,
-                lbrack: left.start,
-                indices: arguments,
-                rbrack: right.start,
-            },
-        )
-    }
+        parse_type(parser)
+    };
+    let (indices, _) = parse_index_tail(parser, first, false);
+    let right = expect(parser, token::Kind::Rbrack);
+    parser.expr_level.set(saved_level);
+    index_node(expression, left, first, indices, right)
 }
 
-fn parse_named_type(parser: Parser, allow_field_name: bool) -> ast::Node {
-    let mut result = parse_ident(parser);
+fn parse_named_type(parser: Parser, name: ast::Node) -> ast::Node {
+    let mut result = name;
     if at(parser, token::Kind::Period) {
         let _ = advance(parser);
         let selector = parse_ident(parser);
@@ -150,16 +126,7 @@ fn parse_named_type(parser: Parser, allow_field_name: bool) -> ast::Node {
             ast::Fields::SelectorExpr { x: result, sel: selector },
         );
     }
-    if at(parser, token::Kind::Lbrack) && !token::equal(nth(parser, 1).kind, token::Kind::Ellipsis) {
-        if allow_field_name && ast::kind_equal(result.kind, ast::Kind::Ident) {
-            if token::equal(nth(parser, 1).kind, token::Kind::Rbrack) {
-                return result
-            }
-            let (_, followed_by_type) = bracket_lookahead(parser);
-            if followed_by_type {
-                return result
-            }
-        }
+    if at(parser, token::Kind::Lbrack) {
         result = parse_type_instance(parser, result, false);
     }
     result
@@ -185,7 +152,18 @@ fn parse_array_type(parser: Parser) -> ast::Node {
         parser.expr_level.set(saved_level);
         Option::Some(length)
     };
+    close_array_length(parser, left, length)
+}
+
+fn close_array_length(parser: Parser, left: token::Token, length: Option[ast::Node]) -> ast::Node {
+    if let Some(comma) = eat(parser, token::Kind::Comma) {
+        report(parser, comma.start, "unexpected comma; expecting ]")
+    }
     let _ = expect(parser, token::Kind::Rbrack);
+    parse_array_element(parser, left, length)
+}
+
+fn parse_array_element(parser: Parser, left: token::Token, length: Option[ast::Node]) -> ast::Node {
     let element = parse_type(parser);
     ast::typed_node(
         ast::Kind::ArrayType,
@@ -193,6 +171,27 @@ fn parse_array_type(parser: Parser) -> ast::Node {
         element.span.end,
         ast::Fields::ArrayType { lbrack: left.start, len: length, elt: element },
     )
+}
+
+fn parse_array_field_or_instance(parser: Parser, name: ast::Node) -> (Option[ast::Node], ast::Node) {
+    let left = expect(parser, token::Kind::Lbrack);
+    if eat(parser, token::Kind::Rbrack).is_some() {
+        return (Option::Some(name), parse_array_element(parser, left, Option::None))
+    }
+    let saved_level = parser.expr_level.get();
+    parser.expr_level.set(saved_level + 1);
+    let first = parse_expression(parser);
+    let (indices, trailing_comma) = parse_index_tail(parser, first, true);
+    parser.expr_level.set(saved_level);
+    let right = expect(parser, token::Kind::Rbrack);
+    if indices.is_none() && type_first(peek(parser)) {
+        if trailing_comma >= 0 {
+            report(parser, trailing_comma, "unexpected comma; expecting ]")
+        };
+        (Option::Some(name), parse_array_element(parser, left, Option::Some(first)))
+    } else {
+        (Option::None, index_node(name, left, first, indices, right))
+    }
 }
 
 fn parse_pointer_type(parser: Parser) -> ast::Node {
@@ -217,6 +216,23 @@ fn parse_parameter_type(parser: Parser) -> ast::Node {
         )
     } else {
         parse_type(parser)
+    }
+}
+
+fn parse_parameter(parser: Parser) -> (Option[ast::Node], Option[ast::Node]) {
+    if !at(parser, token::Kind::Ident) {
+        return (Option::None, Option::Some(parse_parameter_type(parser)))
+    }
+    let name = parse_ident(parser);
+    if at(parser, token::Kind::Lbrack) {
+        let (field_name, field_type) = parse_array_field_or_instance(parser, name);
+        (field_name, Option::Some(field_type))
+    } else if at(parser, token::Kind::Period) {
+        (Option::None, Option::Some(parse_named_type(parser, name)))
+    } else if type_first(peek(parser)) || at(parser, token::Kind::Ellipsis) {
+        (Option::Some(name), Option::Some(parse_parameter_type(parser)))
+    } else {
+        (Option::Some(name), Option::None)
     }
 }
 
@@ -260,27 +276,23 @@ fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
             break
         }
         let before = cursor_position(parser);
-        let first = if at(parser, token::Kind::Ident) {
-            parse_named_type(parser, true)
-        } else {
-            parse_parameter_type(parser)
-        };
-        if ast::kind_equal(first.kind, ast::Kind::Ident) {
-            pending.push(first);
-            if type_first(peek(parser)) || at(parser, token::Kind::Ellipsis) {
-                let type_value = parse_parameter_type(parser);
-                has_ellipsis = has_ellipsis || ast::kind_equal(type_value.kind, ast::Kind::Ellipsis);
+        let (name, parameter_type) = parse_parameter(parser);
+        if let Some(value) = name {
+            pending.push(value)
+        }
+        if let Some(type_value) = parameter_type {
+            has_ellipsis = has_ellipsis || ast::kind_equal(type_value.kind, ast::Kind::Ellipsis);
+            if name.is_some() {
                 fields.push(field_node(pending, Option::Some(type_value), Option::None));
                 pending = Vec::new();
                 has_named = true;
+            } else {
+                if missing_name < 0 {
+                    missing_name = type_value.span.start;
+                }
+                flush_unnamed_parameters(fields, pending);
+                fields.push(field_node(Vec::new(), Option::Some(type_value), Option::None))
             }
-        } else {
-            if missing_name < 0 {
-                missing_name = first.span.start;
-            }
-            flush_unnamed_parameters(fields, pending);
-            has_ellipsis = has_ellipsis || ast::kind_equal(first.kind, ast::Kind::Ellipsis);
-            fields.push(field_node(Vec::new(), Option::Some(first), Option::None))
         }
         if eat(parser, token::Kind::Comma).is_none() && !at(parser, token::Kind::Rparen)
             && !eof(parser) {
@@ -467,18 +479,21 @@ fn parse_struct_field(parser: Parser) -> ast::Node {
         report(parser, current(parser).start, "cannot parenthesize embedded type");
         type_value = Option::Some(parse_type(parser));
     } else {
-        let first = parse_named_type(parser, true);
-        if at(parser, token::Kind::Comma) {
+        let first = parse_ident(parser);
+        if at(parser, token::Kind::Lbrack) {
+            let (field_name, field_type) = parse_array_field_or_instance(parser, first);
+            if let Some(name) = field_name {
+                names.push(name)
+            }
+            type_value = Option::Some(field_type);
+        } else if at(parser, token::Kind::Comma) || type_first(peek(parser)) {
             names.push(first);
             while eat(parser, token::Kind::Comma).is_some() {
                 names.push(parse_ident(parser))
             }
             type_value = Option::Some(parse_type(parser));
-        } else if type_first(peek(parser)) {
-            names.push(first);
-            type_value = Option::Some(parse_type(parser));
         } else {
-            type_value = Option::Some(first);
+            type_value = Option::Some(parse_named_type(parser, first));
         }
     }
     let tag = if literal_first(peek(parser)) && at(parser, token::Kind::String) {
@@ -685,7 +700,7 @@ fn parse_parenthesized_type(parser: Parser) -> ast::Node {
 
 fn parse_type(parser: Parser) -> ast::Node {
     if at(parser, token::Kind::Ident) {
-        parse_named_type(parser, false)
+        parse_named_type(parser, parse_ident(parser))
     } else if at(parser, token::Kind::Lbrack) {
         parse_array_type(parser)
     } else if at(parser, token::Kind::Struct) {
