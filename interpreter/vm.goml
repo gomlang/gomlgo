@@ -6078,6 +6078,7 @@ fn runtime_fault(message: string) -> bool {
 
 fn runtime_fault_message(message: string) -> string {
     if message == "assignment to entry in nil map" || message == "send on closed channel"
+        || message == CHANNEL_SIZE_ERROR
         || message == "close of nil channel"
         || message == "close of closed channel"
         || message.starts_with("interface conversion:")

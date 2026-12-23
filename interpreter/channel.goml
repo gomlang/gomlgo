@@ -3,6 +3,10 @@ package interpreter;
 use gomlgo::types as go_types;
 use std::collections;
 
+const CHANNEL_SIZE_ERROR: string = "makechan: size out of range";
+
+const CHANNEL_BUFFER_MAX_BYTES: i64 = (1 << 48) - 112;
+
 struct ChannelValue {
     element_type: go_types::TypeId,
     capacity: isize,
@@ -10,13 +14,29 @@ struct ChannelValue {
     closed: Ref[bool],
 }
 
-fn new_channel_value(element_type: go_types::TypeId, capacity: isize) -> ChannelValue {
-    ChannelValue {
-        element_type,
-        capacity,
-        values: collections::Deque::with_capacity(capacity),
-        closed: Ref::new(false),
+fn new_channel_value(world: go_types::World, element_type: go_types::TypeId, requested: Value) -> Result[
+    ChannelValue,
+    string,
+] {
+    let capacity = bounded_integer(requested, CHANNEL_SIZE_ERROR)?;
+    if capacity < 0 {
+        return Result::Err(CHANNEL_SIZE_ERROR)
     }
+    if capacity > 0 {
+        let sizes = go_types::gc_sizes("amd64").ok_or("amd64 sizes are unavailable")?;
+        let element_bytes = go_types::sizeof(world, element_type, sizes);
+        if element_bytes < 0 || element_bytes > CHANNEL_BUFFER_MAX_BYTES / capacity.to_i64() {
+            return Result::Err(CHANNEL_SIZE_ERROR)
+        }
+    }
+    Result::Ok(
+        ChannelValue {
+            element_type,
+            capacity,
+            values: collections::Deque::new(),
+            closed: Ref::new(false),
+        },
+    )
 }
 
 fn channel_length(channel: ChannelValue) -> isize {

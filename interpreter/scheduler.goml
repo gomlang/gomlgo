@@ -1857,14 +1857,6 @@ fn execute_scheduled_instruction(
             if !count_scheduled_step(scheduler, scheduled, instruction.location) {
                 return Result::Err("instruction limit exceeded")
             }
-            let capacity = integer_host(register(scheduled.frame, capacity)?)?;
-            if capacity < 0 {
-                return panic_scheduled(
-                    scheduler,
-                    goroutine_index,
-                    runtime_fault_payload(scheduler.state, "makechan: size out of range")?,
-                )
-            }
             let element_type = match go_types::get_type(
                 scheduler.state.program.world,
                 go_types::underlying(scheduler.state.program.world, type_id),
@@ -1875,8 +1867,24 @@ fn execute_scheduled_instruction(
                 }) => element,
                 _ => return Result::Err("make channel type is not channel typed"),
             };
+            let channel = match new_channel_value(
+                scheduler.state.program.world,
+                element_type,
+                register(scheduled.frame, capacity)?,
+            ) {
+                Ok(value) => value,
+                Err(message) => if message == CHANNEL_SIZE_ERROR {
+                    return panic_scheduled(
+                        scheduler,
+                        goroutine_index,
+                        runtime_fault_payload(scheduler.state, message)?,
+                    )
+                } else {
+                    return Result::Err(message)
+                },
+            };
             let id = scheduler.state.channels.len();
-            scheduler.state.channels.push(new_channel_value(element_type, capacity));
+            scheduler.state.channels.push(channel);
             set_register(scheduled.frame, target, Value::Local(LocalValue::Channel(id)))?;
             advance_scheduled(scheduled);
             Result::Ok(Option::None)
