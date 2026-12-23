@@ -1,0 +1,115 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+struct ElementPlace {
+    backing: Place,
+    storage: LocalValue,
+    index: isize,
+}
+
+fn element_storage(memory: Memory, place: Place) -> Option[LocalValue] {
+    let value = direct_backing(memory, place)?;
+    match value {
+        LocalValue::BoolBacking(_) | LocalValue::ByteBacking(_) | LocalValue::NumericBacking(_) | LocalValue::SliceBacking(_) => Option::Some(
+            value,
+        ),
+        _ => Option::None,
+    }
+}
+
+fn element_value(state: VmState, storage: LocalValue, index: isize) -> Result[Value, string] {
+    match storage {
+        LocalValue::BoolBacking(elements) => Result::Ok(
+            if elements.get(index) {
+                state.true_value
+            } else {
+                state.false_value
+            },
+        ),
+        LocalValue::ByteBacking(elements) => Result::Ok(
+            integer_value(elements.get(index).to_u64(), 8, false),
+        ),
+        LocalValue::NumericBacking(storage) => Result::Ok(numeric_element(storage, index)),
+        LocalValue::SliceBacking(elements) => Result::Ok(copy_value(elements[index])),
+        _ => Result::Err("invalid slice backing"),
+    }
+}
+
+fn set_element_value(storage: LocalValue, index: isize, value: Value) -> Result[(), string] {
+    match storage {
+        LocalValue::BoolBacking(elements) => elements.set(index, boolean_value(value)?),
+        LocalValue::ByteBacking(elements) => {
+            let (bits, _, _) = integer_bits(value)?;
+            elements.set(index, bits.to_u8())
+        },
+        LocalValue::NumericBacking(storage) => set_numeric_element(storage, index, value)?,
+        LocalValue::SliceBacking(elements) => {
+            elements[index] = copy_value(value);
+        },
+        _ => return Result::Err("invalid slice backing"),
+    }
+    Result::Ok(())
+}
+
+fn load_element_register(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::RegisterId,
+    storage: LocalValue,
+    index: isize,
+) -> Result[(), string] {
+    match storage {
+        LocalValue::ByteBacking(elements) => set_integer_register(
+            frame,
+            target,
+            elements.get(index).to_u64(),
+            8,
+            false,
+        ),
+        LocalValue::NumericBacking(storage) if !storage.floating => set_integer_register(
+            frame,
+            target,
+            numeric_bits(storage, index),
+            storage.width,
+            storage.signed,
+        ),
+        LocalValue::BoolBacking(elements) => {
+            if set_scalar_bool_register(
+                frame,
+                target.value,
+                elements.get(index),
+                state.false_value,
+                state.true_value,
+            ) {
+                Result::Ok(())
+            } else {
+                Result::Err("invalid scalar boolean register")
+            }
+        },
+        LocalValue::SliceBacking(elements) => set_register(frame, target, elements[index]),
+        _ => set_register(frame, target, element_value(state, storage, index)?),
+    }
+}
+
+fn store_element_register(frame: Frame, place: ElementPlace, source: bytecode::RegisterId) -> Result[
+    (),
+    string,
+] {
+    match place.storage {
+        LocalValue::BoolBacking(elements) => elements.set(
+            place.index,
+            boolean_register(frame, source)?,
+        ),
+        LocalValue::ByteBacking(elements) => {
+            let (bits, _, _) = integer_register(frame, source)?;
+            elements.set(place.index, bits.to_u8())
+        },
+        LocalValue::NumericBacking(storage) if !storage.floating => {
+            let (bits, _, _) = integer_register(frame, source)?;
+            set_numeric_bits(storage, place.index, bits)
+        },
+        _ => return set_element_value(place.storage, place.index, register(frame, source)?),
+    }
+    Result::Ok(())
+}

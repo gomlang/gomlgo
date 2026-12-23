@@ -81,21 +81,10 @@ struct NativePrepared {
 enum RuntimePlace {
     Local(Place),
     Fault(string),
-    BoolElement {
-        backing: Place,
-        elements: MutSlice[bool],
-        index: isize,
-    },
     Native {
         value: dyn HostValueMarker,
         type_id: go_types::TypeId,
     },
-}
-
-struct BoolElementPlace {
-    backing: Place,
-    elements: MutSlice[bool],
-    index: isize,
 }
 
 struct ScalarLayout {
@@ -111,7 +100,7 @@ struct Frame {
     registers: Vec[Option[Value]],
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
-    bool_places: Vec[Option[BoolElementPlace]],
+    element_places: Vec[Option[ElementPlace]],
     place_roots: Vec[isize],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
@@ -127,7 +116,7 @@ struct FrameSlots {
     registers: Vec[Option[Value]],
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
-    bool_places: Vec[Option[BoolElementPlace]],
+    element_places: Vec[Option[ElementPlace]],
     place_roots: Vec[isize],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
@@ -434,7 +423,7 @@ fn take_frame_slots(
                 registers: prepared_slots(slots.registers, register_count),
                 scalar: prepared_scalar_slots(slots.scalar, scalar_count),
                 places: prepared_slots(slots.places, place_count),
-                bool_places: prepared_slots(slots.bool_places, place_count),
+                element_places: prepared_slots(slots.element_places, place_count),
                 place_roots: prepared_place_roots(slots.place_roots, place_count),
                 locals: slots.locals,
                 owned_cells: slots.owned_cells,
@@ -449,7 +438,7 @@ fn take_frame_slots(
                 registers: empty_slots(register_count),
                 scalar: empty_scalar_values(scalar_count),
                 places: empty_slots(place_count),
-                bool_places: empty_slots(place_count),
+                element_places: empty_slots(place_count),
                 place_roots: prepared_place_roots(Vec::new(), place_count),
                 locals: Vec::with_capacity(local_count),
                 owned_cells: Vec::new(),
@@ -520,7 +509,7 @@ fn release_frame_slots(state: VmState, frame: Frame) -> () {
     release_owned_cells(state.memory, frame.owned_cells);
     reset_slots(frame.registers);
     reset_slots(frame.places);
-    reset_slots(frame.bool_places);
+    reset_slots(frame.element_places);
     reset_place_roots(frame.place_roots);
     frame.locals.clear();
     frame.deferred.clear();
@@ -529,7 +518,7 @@ fn release_frame_slots(state: VmState, frame: Frame) -> () {
             registers: frame.registers,
             scalar: frame.scalar,
             places: frame.places,
-            bool_places: frame.bool_places,
+            element_places: frame.element_places,
             place_roots: frame.place_roots,
             locals: frame.locals,
             owned_cells: frame.owned_cells,
@@ -717,7 +706,8 @@ fn sequential_single_operation(
             && target.value < function.register_types.len()
             && base.value >= 0
             && base.value < function.register_types.len()
-            && sequential_boolean_register(world, function, target)
+            && (sequential_boolean_register(world, function, target)
+                || sequential_integer_register(world, function, target))
             && sequential_integer_register(world, function, index) => SequentialOperation {
             kind: 29,
             place: base.value,
@@ -2636,13 +2626,9 @@ fn place(frame: Frame, id: bytecode::PlaceId) -> Result[RuntimePlace, string] {
     } else {
         match frame.places[id.value] {
             Some(value) => Result::Ok(value),
-            None => match frame.bool_places[id.value] {
+            None => match frame.element_places[id.value] {
                 Some(value) => Result::Ok(
-                    RuntimePlace::BoolElement {
-                        backing: value.backing,
-                        elements: value.elements,
-                        index: value.index,
-                    },
+                    RuntimePlace::Local(index_place(value.backing, value.index)),
                 ),
                 None => Result::Err(f"place {id.value} is undefined"),
             },
@@ -2658,7 +2644,7 @@ fn root_frame_place(frame: Frame, id: bytecode::PlaceId) -> Result[Option[CellId
     } else {
         match frame.places[id.value] {
             Some(_) => Result::Ok(Option::None),
-            None => match frame.bool_places[id.value] {
+            None => match frame.element_places[id.value] {
                 Some(_) => Result::Ok(Option::None),
                 None => Result::Err(f"place {id.value} is undefined"),
             },
@@ -2672,7 +2658,7 @@ fn set_root_place(frame: Frame, id: bytecode::PlaceId, value: CellId) -> Result[
     } else {
         frame.place_roots[id.value] = value.value;
         frame.places[id.value] = Option::None;
-        frame.bool_places[id.value] = Option::None;
+        frame.element_places[id.value] = Option::None;
         replace_scalar_place_local(frame, id, -1);
         Result::Ok(())
     }
@@ -2695,16 +2681,16 @@ fn set_place(frame: Frame, id: bytecode::PlaceId, value: RuntimePlace) -> Result
     } else {
         frame.place_roots[id.value] = -1;
         frame.places[id.value] = Option::Some(value);
-        frame.bool_places[id.value] = Option::None;
+        frame.element_places[id.value] = Option::None;
         Result::Ok(())
     }
 }
 
-fn set_bool_place(
+fn set_element_place(
     frame: Frame,
     id: bytecode::PlaceId,
     backing: Place,
-    elements: MutSlice[bool],
+    storage: LocalValue,
     index: isize,
 ) -> Result[(), string] {
     if id.value < 0 || id.value >= frame.places.len() {
@@ -2712,7 +2698,7 @@ fn set_bool_place(
     } else {
         frame.place_roots[id.value] = -1;
         frame.places[id.value] = Option::None;
-        frame.bool_places[id.value] = Option::Some(BoolElementPlace { backing, elements, index });
+        frame.element_places[id.value] = Option::Some(ElementPlace { backing, storage, index });
         Result::Ok(())
     }
 }
@@ -2721,9 +2707,6 @@ fn local_runtime_place(value: RuntimePlace) -> Result[Place, string] {
     match value {
         RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(value) => Result::Ok(value),
-        RuntimePlace::BoolElement { backing, elements: _, index } => {
-            Result::Ok(index_place(backing, index))
-        },
         RuntimePlace::Native { .. } => Result::Err("native place is not local memory"),
     }
 }
@@ -4088,16 +4071,9 @@ fn indexed_integer_value(state: VmState, value: Value, index: isize) -> Result[
                 return Result::Err(f"index out of range [{index}] with length {slice.length}")
             }
             let backing = slice.backing.ok_or("index of nil slice")?;
-            match bool_backing(state.memory, backing) {
-                Some(elements) => Result::Ok(
-                    (
-                        if elements.get(slice.offset + index) {
-                            state.true_value
-                        } else {
-                            state.false_value
-                        },
-                        true,
-                    ),
+            match element_storage(state.memory, backing) {
+                Some(storage) => Result::Ok(
+                    (element_value(state, storage, slice.offset + index)?, true),
                 ),
                 None => Result::Ok(
                     (load_place(state.memory, index_place(backing, slice.offset + index))?, true),
@@ -4575,9 +4551,6 @@ fn projected_runtime_place(state: VmState, base: RuntimePlace, indices: Vec[isiz
     match base {
         RuntimePlace::Fault(_) => Result::Ok(base),
         RuntimePlace::Local(value) => Result::Ok(RuntimePlace::Local(field_place(value, indices))),
-        RuntimePlace::BoolElement { .. } => {
-            Result::Err("field selection on boolean slice element")
-        },
         RuntimePlace::Native { value, type_id } => {
             let mut current_value = value;
             let mut current_type = type_id;
@@ -4652,9 +4625,6 @@ fn load_runtime_place(state: VmState, value: RuntimePlace) -> Result[Value, stri
     match value {
         RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(value) => load_place(state.memory, value),
-        RuntimePlace::BoolElement { backing: _, elements, index } => {
-            Result::Ok(Value::Local(LocalValue::Bool(elements.get(index))))
-        },
         RuntimePlace::Native { value, type_id } => native_result(
             state,
             clone_host_value(value),
@@ -4672,16 +4642,8 @@ fn load_frame_place_register(
 ) -> Result[(), string] {
     match root_frame_place(frame, source)? {
         Some(root) => load_cell_register(state.memory, frame, root, target),
-        None => match frame.bool_places[source.value] {
-            Some(value) => set_register(
-                frame,
-                target,
-                if value.elements.get(value.index) {
-                    state.true_value
-                } else {
-                    state.false_value
-                },
-            ),
+        None => match frame.element_places[source.value] {
+            Some(value) => load_element_register(state, frame, target, value.storage, value.index),
             None => set_register(frame, target, load_runtime_place(state, place(frame, source)?)?),
         },
     }
@@ -4691,10 +4653,6 @@ fn store_runtime_place(state: VmState, target: RuntimePlace, value: Value) -> Re
     match target {
         RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(target) => store_place(state.memory, target, value),
-        RuntimePlace::BoolElement { backing: _, elements, index } => {
-            elements.set(index, boolean_value(value)?);
-            Result::Ok(())
-        },
         RuntimePlace::Native { value: target, type_id } => {
             let source = native_argument(
                 state,
@@ -4723,8 +4681,12 @@ fn set_indexed_runtime_place(
         if index < 0 || index >= view.length {
             return Result::Err(f"index out of range [{index}] with length {view.length}")
         }
-        let element = index_place(array_backing(base), view.offset + index);
-        return set_place(frame, target, RuntimePlace::Local(element))
+        let backing = array_backing(base);
+        let absolute = view.offset + index;
+        return match element_storage(state.memory, backing) {
+            Some(storage) => set_element_place(frame, target, backing, storage, absolute),
+            None => set_place(frame, target, RuntimePlace::Local(index_place(backing, absolute))),
+        }
     }
     match borrow_place(state.memory, base) {
         Ok(Value::Local(LocalValue::Slice(slice))) => {
@@ -4733,8 +4695,8 @@ fn set_indexed_runtime_place(
             }
             let backing = slice.backing.ok_or("index of nil slice")?;
             let index = slice.offset + index;
-            match bool_backing(state.memory, backing) {
-                Some(elements) => set_bool_place(frame, target, backing, elements, index),
+            match element_storage(state.memory, backing) {
+                Some(storage) => set_element_place(frame, target, backing, storage, index),
                 None => set_place(frame, target, RuntimePlace::Local(index_place(backing, index))),
             }
         },
@@ -4753,11 +4715,8 @@ fn store_frame_place(state: VmState, frame: Frame, id: bytecode::PlaceId, value:
 ] {
     match root_frame_place(frame, id)? {
         Some(root) => store_cell(state.memory, root, value),
-        None => match frame.bool_places[id.value] {
-            Some(target) => {
-                target.elements.set(target.index, boolean_value(value)?);
-                Result::Ok(())
-            },
+        None => match frame.element_places[id.value] {
+            Some(target) => set_element_value(target.storage, target.index, value),
             None => store_runtime_place(state, place(frame, id)?, value),
         },
     }
@@ -6264,12 +6223,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     replace_scalar_local(frame, local, normalize_integer(bits, layout.width))
                 }
             },
-            None => if target.value >= 0 && target.value < frame.bool_places.len() {
-                match frame.bool_places[target.value] {
-                    Some(place) => {
-                        place.elements.set(place.index, boolean_register(frame, value)?);
-                        Result::Ok(())
-                    },
+            None => if target.value >= 0 && target.value < frame.element_places.len() {
+                match frame.element_places[target.value] {
+                    Some(place) => store_element_register(frame, place, value),
                     None => store_frame_place(state, frame, target, register(frame, value)?),
                 }
             } else {
@@ -6288,11 +6244,6 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     frame,
                     target,
                     canonical_address(state.memory, source),
-                ),
-                RuntimePlace::BoolElement { backing, elements: _, index } => set_register(
-                    frame,
-                    target,
-                    Value::Local(LocalValue::Pointer(Option::Some(index_place(backing, index)))),
                 ),
                 RuntimePlace::Native { value, type_id: _ } => set_native_address(
                     state,
@@ -7032,7 +6983,7 @@ fn count_sequential_branch_steps(
 fn install_sequential_local_place(frame: Frame, place: isize, local: isize) -> () {
     frame.place_roots[place] = frame.locals[local].value;
     frame.places[place] = Option::None;
-    frame.bool_places[place] = Option::None;
+    frame.element_places[place] = Option::None;
     frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
 }
 
@@ -7625,20 +7576,20 @@ fn execute_sequential_index_place(
                     match cell_value(state.memory, root) {
                         Value::Local(LocalValue::Slice(slice)) if index >= 0 && index < slice.length => {
                             match slice.backing {
-                                Some(backing) => match bool_backing(state.memory, backing) {
-                                    Some(elements) => {
-                                        frame.place_roots[target] = -1;
-                                        frame.places[target] = Option::None;
-                                        frame.bool_places[target] = Option::Some(
-                                            BoolElementPlace {
-                                                backing,
-                                                elements,
-                                                index: slice.offset + index,
-                                            },
-                                        );
-                                        return ""
-                                    },
-                                    None => {},
+                                Some(backing) => if let Some(storage) = element_storage(
+                                    state.memory,
+                                    backing,
+                                ) {
+                                    frame.place_roots[target] = -1;
+                                    frame.places[target] = Option::None;
+                                    frame.element_places[target] = Option::Some(
+                                        ElementPlace {
+                                            backing,
+                                            storage,
+                                            index: slice.offset + index,
+                                        },
+                                    );
+                                    return ""
                                 },
                                 None => return sequential_error_at(
                                     state,
@@ -7673,26 +7624,17 @@ fn execute_sequential_load(
     if !count_step(state) {
         return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
     }
-    match frame.bool_places[source] {
-        Some(place) => {
-            if set_scalar_bool_register(
-                frame,
-                target,
-                place.elements.get(place.index),
-                state.false_value,
-                state.true_value,
-            ) {
-                return ""
-            } else {
-                return sequential_error_at(
-                    state,
-                    frame,
-                    instruction.location,
-                    "invalid scalar boolean register",
-                )
-            }
-        },
-        None => {},
+    if let Some(place) = frame.element_places[source] {
+        return match load_element_register(
+            state,
+            frame,
+            bytecode::register_id(target),
+            place.storage,
+            place.index,
+        ) {
+            Ok(_) => "",
+            Err(message) => sequential_error_at(state, frame, instruction.location, message),
+        }
     }
     match execute_instruction_effect(state, frame, instruction) {
         Ok(_) => "",
@@ -7731,15 +7673,11 @@ fn execute_sequential_store(
             }
         }
     }
-    match frame.bool_places[target] {
-        Some(place) => match boolean_register(frame, bytecode::register_id(source)) {
-            Ok(value) => {
-                place.elements.set(place.index, value);
-                return ""
-            },
-            Err(message) => return sequential_error_at(state, frame, instruction.location, message),
-        },
-        None => {},
+    if let Some(place) = frame.element_places[target] {
+        return match store_element_register(frame, place, bytecode::register_id(source)) {
+            Ok(_) => "",
+            Err(message) => sequential_error_at(state, frame, instruction.location, message),
+        }
     }
     match execute_instruction_effect(state, frame, instruction) {
         Ok(_) => "",
@@ -7761,7 +7699,7 @@ fn execute_sequential_local_place(
     }
     frame.place_roots[target] = frame.locals[local].value;
     frame.places[target] = Option::None;
-    frame.bool_places[target] = Option::None;
+    frame.element_places[target] = Option::None;
     replace_scalar_place_local(
         frame,
         bytecode::place_id(target),
@@ -7807,7 +7745,7 @@ fn execute_sequential_boolean_not(
     }
 }
 
-fn execute_sequential_boolean_index(
+fn execute_sequential_scalar_index(
     state: VmState,
     frame: Frame,
     block: bytecode::BasicBlock,
@@ -7836,17 +7774,25 @@ fn execute_sequential_boolean_index(
                         )
                     }
                     match slice.backing {
-                        Some(backing) => match bool_backing(state.memory, backing) {
-                            Some(elements) => if set_scalar_bool_register(
+                        Some(backing) => if let Some(storage) = element_storage(
+                            state.memory,
+                            backing,
+                        ) {
+                            return match load_element_register(
+                                state,
                                 frame,
-                                target,
-                                elements.get(slice.offset + index),
-                                state.false_value,
-                                state.true_value,
+                                bytecode::register_id(target),
+                                storage,
+                                slice.offset + index,
                             ) {
-                                return ""
-                            },
-                            None => {},
+                                Ok(_) => "",
+                                Err(message) => sequential_error_at(
+                                    state,
+                                    frame,
+                                    instruction.location,
+                                    message,
+                                ),
+                            }
                         },
                         None => return sequential_error_at(
                             state,
@@ -7862,6 +7808,14 @@ fn execute_sequential_boolean_index(
                     instruction.location,
                     message,
                 ),
+            },
+            Some(Value::Local(LocalValue::String(text))) => {
+                if let Ok(index) = sequential_integer_register_index(frame, index) {
+                    if index >= 0 && index < text.byte_len()
+                        && set_scalar_integer_register(frame, target, text.byte_get(index).to_u64()) {
+                        return ""
+                    }
+                }
             },
             _ => {},
         }
@@ -8486,7 +8440,7 @@ fn execute_sequential_root_load(
             }
             frame.place_roots[place] = cell.value;
             frame.places[place] = Option::None;
-            frame.bool_places[place] = Option::None;
+            frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
             frame.scalar[target] = frame.scalar[frame.registers.len() * 2 + local];
             frame.scalar[target_code_index] = frame.scalar[target_code_index] | 0x100.to_u64();
@@ -8496,7 +8450,7 @@ fn execute_sequential_root_load(
     }
     frame.place_roots[place] = cell.value;
     frame.places[place] = Option::None;
-    frame.bool_places[place] = Option::None;
+    frame.element_places[place] = Option::None;
     replace_scalar_place_local(
         frame,
         bytecode::place_id(place),
@@ -8621,7 +8575,7 @@ fn execute_sequential_root_store(
             }
             frame.place_roots[place] = cell.value;
             frame.places[place] = Option::None;
-            frame.bool_places[place] = Option::None;
+            frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
             frame.scalar[frame.registers.len() * 2 + local] = normalize_integer(
                 frame.scalar[value],
@@ -8632,7 +8586,7 @@ fn execute_sequential_root_store(
     }
     frame.place_roots[place] = cell.value;
     frame.places[place] = Option::None;
-    frame.bool_places[place] = Option::None;
+    frame.element_places[place] = Option::None;
     replace_scalar_place_local(
         frame,
         bytecode::place_id(place),
@@ -9029,7 +8983,7 @@ fn failed_frame_call(message: string) -> FrameCallResult {
             registers: Vec::new(),
             scalar: Vec::new(),
             places: Vec::new(),
-            bool_places: Vec::new(),
+            element_places: Vec::new(),
             place_roots: Vec::new(),
             locals: Vec::new(),
             owned_cells: Vec::new(),
@@ -9183,7 +9137,7 @@ fn frame_for_call(
             registers: slots.registers,
             scalar,
             places: slots.places,
-            bool_places: slots.bool_places,
+            element_places: slots.element_places,
             place_roots: slots.place_roots,
             locals,
             owned_cells,
@@ -9417,7 +9371,7 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
-                    29 => execute_sequential_boolean_index(
+                    29 => execute_sequential_scalar_index(
                         state,
                         frame,
                         block,
