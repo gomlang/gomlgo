@@ -13,3 +13,19 @@ fn nested_indices_retain_the_base_type_and_addressability() -> () {
         "package p\nfunc id[T any](x T) T { return x }\nfunc f(m map[int][]int, a *[2][3]int){ id(m)[0][1] = 2; a[1][2]++ }\n",
     )
 }
+
+#[test]
+fn map_keys_require_instantiated_generic_functions() -> () {
+    check_source_diagnostics(
+        "package p\nfunc id[T any](x T) T { return x }\nfunc f(m map[any][]int){ _ = m[id][0] }\n",
+    );
+    check_source_diagnostics(
+        "package p\nfunc pair[A,B any](x A, y B) B { return y }\nfunc f(m map[any]int){ _ = m[pair[int]] }\n",
+    )
+}
+
+#[test]
+fn invalid_bases_are_reported_before_recovering_index_arguments() -> () {
+    check_source_diagnostics("package p\nvar _ = 45[missing]\nvar _ = 45[int]\n");
+    check_source_diagnostics("package p\nfunc f(a []int){ _ = a[-1][bad]; _ = a[0][int] }\n")
+}
