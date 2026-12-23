@@ -470,3 +470,17 @@ fn parses_long_embedded_interface_instantiations() -> () {
     let _ = assert_valid_file(source);
     assert_streamed_diagnostics(source)
 }
+
+#[test]
+fn recovers_parameter_types_at_expression_delimiters() -> () {
+    for source in[
+        "func f((x *pkg.T, y int) {}",
+        "func f((x *T, y int) {}",
+        "func f((x []byte, y int) {}",
+        "func f() {{ }\nfunc g() { a.f(b.g([]byte(\"\"), c())) }",
+    ] {
+        let source = "package p\n" + source + "\n";
+        assert_acceptance_matches(source);
+        assert_streamed_diagnostics(source)
+    }
+}
