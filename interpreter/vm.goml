@@ -363,6 +363,9 @@ fn scalar_layout(world: go_types::World, type_id: go_types::TypeId) -> ScalarLay
         Some(go_types::BasicKind::Complex64) => {
             ScalarLayout { width: 64, signed: false, kind: ScalarKind::Complex }
         },
+        Some(go_types::BasicKind::Complex128) | Some(go_types::BasicKind::UntypedComplex) => {
+            ScalarLayout { width: 128, signed: false, kind: ScalarKind::Complex }
+        },
         Some(kind) => match integer_layout(kind) {
             Some((width, signed)) => ScalarLayout { width, signed, kind: ScalarKind::Integer },
             None => no_scalar_layout(),
@@ -2134,6 +2137,9 @@ fn validate_function(state: VmState, id: bytecode::FunctionId) -> Result[(), str
 }
 
 fn scalar_layout_code(layout: ScalarLayout) -> u64 {
+    if layout.width == 128 {
+        return SCALAR_WIDE | SCALAR_COMPLEX | 64.to_u64()
+    }
     let flag = match layout.kind {
         ScalarKind::Float => SCALAR_FLOAT,
         ScalarKind::Complex => SCALAR_COMPLEX,
@@ -2147,7 +2153,11 @@ fn scalar_layout_code(layout: ScalarLayout) -> u64 {
 }
 
 fn scalar_code_layout(code: u64) -> Option[ScalarLayout] {
-    let width = (code & 0x7f.to_u64()).to_isize();
+    let width = if code & SCALAR_WIDE != 0.to_u64() {
+        128
+    } else {
+        (code & 0x7f.to_u64()).to_isize()
+    };
     if width == 0 {
         return Option::None
     }
@@ -2278,7 +2288,9 @@ fn register(frame: Frame, id: bytecode::RegisterId) -> Result[Value, string] {
             let code = frame.scalar[frame.registers.len() + id.value];
             if code & SCALAR_READY != 0.to_u64() {
                 let layout = scalar_code_layout(code).ok_or("invalid scalar register")?;
-                return Result::Ok(scalar_value(layout, frame.scalar[id.value]))
+                return Result::Ok(
+                    load_scalar_value(frame.scalar, code, layout, frame.scalar[id.value]),
+                )
             }
         }
         match frame.registers[id.value] {
@@ -2296,12 +2308,13 @@ fn set_register(frame: Frame, id: bytecode::RegisterId, value: Value) -> Result[
         Result::Ok(())
     } else {
         let code_index = frame.registers.len() + id.value;
-        if let Some(layout) = scalar_code_layout(frame.scalar[code_index]) {
-            if let Ok(bits) = scalar_value_bits(layout, value) {
+        let code = frame.scalar[code_index];
+        if let Some(layout) = scalar_code_layout(code) {
+            if let Ok(bits) = store_scalar_value(frame.scalar, code, layout, value) {
                 store_scalar_register_bits(frame, id.value, bits);
                 return Result::Ok(())
             }
-            frame.scalar[code_index] = scalar_layout_code(layout);
+            frame.scalar[code_index] = code & (maximum_uint64() ^ SCALAR_READY);
         }
         frame.registers[id.value] = Option::Some(copy_value(value));
         Result::Ok(())
@@ -7781,15 +7794,10 @@ fn execute_sequential_store(
             let local = local_value.to_isize() - 1;
             let local_code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
             let source_code = frame.scalar[frame.registers.len() + source];
-            let local_width = local_code & 0x7f.to_u64();
-            let source_width = source_code & 0x7f.to_u64();
-            if local_width != 0.to_u64() && source_code & SCALAR_READY != 0.to_u64()
-                && (local_width == 1.to_u64()) == (source_width == 1.to_u64()) {
-                frame.scalar[frame.registers.len() * 2 + local] = if local_width == 1.to_u64() {
-                    frame.scalar[source]
-                } else {
-                    normalize_integer(frame.scalar[source], local_width.to_isize())
-                };
+            if source_code & SCALAR_READY != 0.to_u64()
+                && matching_scalar_layout(local_code, source_code) {
+                copy_imaginary_slot(frame.scalar, source_code, local_code);
+                frame.scalar[frame.registers.len() * 2 + local] = frame.scalar[source];
                 return ""
             }
         }
@@ -8548,9 +8556,8 @@ fn execute_sequential_root_load(
     if !frame.scalar.is_empty() && local >= 0 && local < frame.locals.len() && target >= 0
         && target < frame.registers.len() {
         let local_code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
-        let target_code_index = frame.registers.len() + target;
-        if local_code & 0x7f.to_u64() != 0.to_u64()
-            && frame.scalar[target_code_index] & 0x7f.to_u64() != 0.to_u64() {
+        let target_code = frame.scalar[frame.registers.len() + target];
+        if matching_scalar_layout(local_code, target_code) {
             if !count_step(state) {
                 return sequential_error_at(
                     state,
@@ -8563,6 +8570,7 @@ fn execute_sequential_root_load(
             frame.places[place] = Option::None;
             frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
+            copy_imaginary_slot(frame.scalar, local_code, target_code);
             store_scalar_register_bits(
                 frame,
                 target,
@@ -8664,7 +8672,7 @@ fn execute_sequential_root_store(
         && value < frame.registers.len() {
         let local_code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
         let value_code = frame.scalar[frame.registers.len() + value];
-        if local_code & 0x7f.to_u64() != 0.to_u64() && value_code & SCALAR_READY != 0.to_u64() {
+        if value_code & SCALAR_READY != 0.to_u64() && matching_scalar_layout(local_code, value_code) {
             if !count_step(state) {
                 return sequential_error_at(
                     state,
@@ -8677,10 +8685,8 @@ fn execute_sequential_root_store(
             frame.places[place] = Option::None;
             frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
-            frame.scalar[frame.registers.len() * 2 + local] = normalize_integer(
-                frame.scalar[value],
-                (local_code & 0x7f.to_u64()).to_isize(),
-            );
+            copy_imaginary_slot(frame.scalar, value_code, local_code);
+            frame.scalar[frame.registers.len() * 2 + local] = frame.scalar[value];
             return ""
         }
     }
@@ -8760,8 +8766,14 @@ fn execute_sequential_renew_local(
         )
     }
     match scalar_local_layout(frame, local) {
-        Some(_) => return match replace_scalar_local(frame, local, 0.to_u64()) {
-            Ok(()) => "",
+        Some(layout) => return match replace_scalar_local(frame, local, 0.to_u64()) {
+            Ok(()) => {
+                if layout.width == 128 {
+                    let code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
+                    frame.scalar[imaginary_slot(code)] = 0.to_u64();
+                }
+                ""
+            },
             Err(message) => sequential_error_at(
                 state,
                 frame,
@@ -9138,17 +9150,20 @@ fn frame_for_call(
     } else {
         let scalar = slots.scalar;
         for register_index in 0..scalar_register_layouts.len() {
-            scalar[scalar_register_layouts.len() + register_index] = scalar_layout_code(
-                scalar_register_layouts[register_index],
-            );
+            let code = scalar_slot_code(scalar, scalar_register_layouts[register_index]);
+            scalar[scalar_register_layouts.len() + register_index] = code;
         }
         for local_index in 0..scalar_local_layouts.len() {
             let layout = scalar_local_layouts[local_index];
-            scalar[scalar_register_layouts.len() * 2 + scalar_local_layouts.len() + local_index] = scalar_layout_code(
-                layout,
-            );
+            let code = scalar_slot_code(scalar, layout);
+            scalar[scalar_register_layouts.len() * 2 + scalar_local_layouts.len() + local_index] = code;
             if layout.width > 0 {
-                match scalar_value_bits(layout, cell_value(state.memory, locals[local_index].value)) {
+                match store_scalar_value(
+                    scalar,
+                    code,
+                    layout,
+                    cell_value(state.memory, locals[local_index].value),
+                ) {
                     Ok(bits) => {
                         scalar[scalar_register_layouts.len() * 2 + local_index] = bits;
                     },

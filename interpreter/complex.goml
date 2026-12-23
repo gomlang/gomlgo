@@ -1,0 +1,113 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+const SCALAR_WIDE: u64 = 0x800;
+
+const SCALAR_TAG_BITS: isize = 12;
+
+const SCALAR_TAG_MASK: u64 = (1 << SCALAR_TAG_BITS) - 1;
+
+fn scalar_slot_code(slots: Vec[u64], layout: ScalarLayout) -> u64 {
+    let code = scalar_layout_code(layout);
+    if layout.width == 128 {
+        let index = slots.len();
+        slots.push(0.to_u64());
+        code | (index.to_u64() << SCALAR_TAG_BITS)
+    } else {
+        code
+    }
+}
+
+fn imaginary_slot(code: u64) -> isize {
+    (code >> SCALAR_TAG_BITS).to_isize()
+}
+
+fn complex_component_width(code: u64) -> isize {
+    if code & SCALAR_WIDE != 0.to_u64() {
+        64
+    } else {
+        32
+    }
+}
+
+fn scalar_complex_parts(slots: Vec[u64], code: u64, bits: u64) -> (u64, u64) {
+    if code & SCALAR_WIDE != 0.to_u64() {
+        (bits, slots[imaginary_slot(code)])
+    } else {
+        (bits.to_u32().to_u64(), bits >> 32)
+    }
+}
+
+fn scalar_complex_bits(slots: Vec[u64], code: u64, real: u64, imaginary: u64) -> u64 {
+    if code & SCALAR_WIDE != 0.to_u64() {
+        slots[imaginary_slot(code)] = imaginary;
+        real
+    } else {
+        real | (imaginary << 32)
+    }
+}
+
+fn copy_imaginary_slot(slots: Vec[u64], source: u64, target: u64) -> () {
+    if source & target & SCALAR_WIDE != 0.to_u64() {
+        slots[imaginary_slot(target)] = slots[imaginary_slot(source)];
+    }
+}
+
+fn load_scalar_value(slots: Vec[u64], code: u64, layout: ScalarLayout, bits: u64) -> Value {
+    if layout.width == 128 {
+        Value::Local(
+            LocalValue::Complex { real: bits, imaginary: slots[imaginary_slot(code)], width: 128 },
+        )
+    } else {
+        scalar_value(layout, bits)
+    }
+}
+
+fn store_scalar_value(slots: Vec[u64], code: u64, layout: ScalarLayout, value: Value) -> Result[
+    u64,
+    string,
+] {
+    if layout.width == 128 {
+        let Value::Local(LocalValue::Complex { real, imaginary, width: 128 }) = value else {
+            return Result::Err("value is not complex128")
+        };
+        slots[imaginary_slot(code)] = imaginary;
+        Result::Ok(real)
+    } else {
+        scalar_value_bits(layout, value)
+    }
+}
+
+fn scalar_complex_binary(
+    slots: Vec[u64],
+    op: bytecode::BinaryOp,
+    left_code: u64,
+    left_bits: u64,
+    right_code: u64,
+    right_bits: u64,
+    target_code: u64,
+) -> Result[(u64, bool), string] {
+    let width = complex_component_width(left_code);
+    let (a, b) = scalar_complex_parts(slots, left_code, left_bits);
+    let (c, d) = scalar_complex_parts(slots, right_code, right_bits);
+    let left = (float_number_bits(a, width), float_number_bits(b, width));
+    let right = (float_number_bits(c, width), float_number_bits(d, width));
+    if op == bytecode::BinaryOp::Equal || op == bytecode::BinaryOp::NotEqual {
+        let equal = left.0 == right.0 && left.1 == right.1;
+        let bits = if equal == (op == bytecode::BinaryOp::Equal) {
+            1.to_u64()
+        } else {
+            0.to_u64()
+        };
+        return Result::Ok((bits, true))
+    }
+    let (real, imaginary) = complex_arithmetic(op, left, right)?;
+    let bits = scalar_complex_bits(
+        slots,
+        target_code,
+        float_result_bits(real, width),
+        float_result_bits(imaginary, width),
+    );
+    Result::Ok((bits, false))
+}

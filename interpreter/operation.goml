@@ -831,25 +831,6 @@ fn complex_binary(
     Result::Ok(complex_result(real, imaginary, width))
 }
 
-fn complex64_binary_bits(op: bytecode::BinaryOp, left: u64, right: u64) -> Result[
-    (u64, bool),
-    string,
-] {
-    let left = (float_number_bits(left, 32), float_number_bits(left >> 32, 32));
-    let right = (float_number_bits(right, 32), float_number_bits(right >> 32, 32));
-    if op == bytecode::BinaryOp::Equal || op == bytecode::BinaryOp::NotEqual {
-        let equal = left.0 == right.0 && left.1 == right.1;
-        let bits = if equal == (op == bytecode::BinaryOp::Equal) {
-            1.to_u64()
-        } else {
-            0.to_u64()
-        };
-        return Result::Ok((bits, true))
-    }
-    let (real, imaginary) = complex_arithmetic(op, left, right)?;
-    Result::Ok((float_result_bits(real, 32) | (float_result_bits(imaginary, 32) << 32), false))
-}
-
 #[go_ffi("strings", "Compare")]
 extern fn compare_strings(left: string, right: string) -> isize;
 

@@ -9,6 +9,11 @@ const SCALAR_COMPLEX: u64 = 0x400;
 
 const SCALAR_READY: u64 = 0x100;
 
+fn matching_scalar_layout(left: u64, right: u64) -> bool {
+    left & 0x7f.to_u64() != 0.to_u64()
+        && (left ^ right) & (SCALAR_TAG_MASK - SCALAR_READY) == 0.to_u64()
+}
+
 fn scalar_value(layout: ScalarLayout, bits: u64) -> Value {
     match layout.kind {
         ScalarKind::Boolean => Value::Local(LocalValue::Bool(bits != 0.to_u64())),
@@ -59,7 +64,8 @@ fn load_scalar_local(frame: Frame, local: isize, layout: ScalarLayout, target: b
     if layout.kind == ScalarKind::Integer {
         set_integer_register(frame, target, bits, layout.width, layout.signed)
     } else {
-        set_register(frame, target, scalar_value(layout, bits))
+        let code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
+        set_register(frame, target, load_scalar_value(frame.scalar, code, layout, bits))
     }
 }
 
@@ -79,7 +85,10 @@ fn store_scalar_local(
         } else {
             0.to_u64()
         },
-        _ => scalar_value_bits(layout, register(frame, source)?)?,
+        _ => {
+            let code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
+            store_scalar_value(frame.scalar, code, layout, register(frame, source)?)?
+        },
     };
     replace_scalar_local(frame, local, bits)
 }
@@ -170,13 +179,14 @@ fn execute_sequential_floating_binary(
     if !frame.scalar.is_empty() {
         let code = frame.scalar[frame.registers.len() + operation.place];
         let right_code = frame.scalar[frame.registers.len() + operation.source];
-        if code & SCALAR_READY != 0.to_u64() && code == right_code {
+        if code & SCALAR_READY != 0.to_u64() && (code ^ right_code) & SCALAR_TAG_MASK == 0.to_u64() {
             let left = frame.scalar[operation.place];
             let right = frame.scalar[operation.source];
             let op = sequential_binary_operation(operation.target % 18);
             let target = operation.target / 18;
+            let target_code = frame.scalar[frame.registers.len() + target] | SCALAR_READY;
             let result = if code & SCALAR_COMPLEX != 0.to_u64() {
-                complex64_binary_bits(op, left, right)
+                scalar_complex_binary(frame.scalar, op, code, left, right_code, right, target_code)
             } else {
                 let width = (code & 0x7f.to_u64()).to_isize();
                 float_binary_bits(
@@ -188,9 +198,8 @@ fn execute_sequential_floating_binary(
             };
             match result {
                 Ok((bits, comparison)) => {
-                    let target_code = frame.scalar[frame.registers.len() + target] | SCALAR_READY;
                     if (comparison && target_code == SCALAR_READY + 1.to_u64())
-                        || (!comparison && target_code == code) {
+                        || (!comparison && (target_code ^ code) & SCALAR_TAG_MASK == 0.to_u64()) {
                         store_scalar_register_bits(frame, target, bits);
                         return ""
                     }
@@ -212,13 +221,21 @@ fn execute_sequential_floating_binary(
 
 fn unary_scalar_register(frame: Frame, operation: SequentialOperation) -> bool {
     let code = frame.scalar[frame.registers.len() + operation.source];
-    if code & SCALAR_READY == 0.to_u64()
-        || code != (frame.scalar[frame.registers.len() + operation.target] | SCALAR_READY) {
+    let target_code = frame.scalar[frame.registers.len() + operation.target] | SCALAR_READY;
+    if code & SCALAR_READY == 0.to_u64() || (code ^ target_code) & SCALAR_TAG_MASK != 0.to_u64() {
         return false
     }
     let bits = frame.scalar[operation.source];
     let width = (code & 0x7f.to_u64()).to_isize();
-    let result = if operation.place == 0 {
+    let result = if code & SCALAR_WIDE != 0.to_u64() && operation.place != 2 {
+        let mask = if operation.place == 0 {
+            0.to_u64()
+        } else {
+            1.to_u64() << 63
+        };
+        frame.scalar[imaginary_slot(target_code)] = frame.scalar[imaginary_slot(code)] ^ mask;
+        bits ^ mask
+    } else if operation.place == 0 {
         bits
     } else if operation.place == 2 {
         if code & (SCALAR_FLOAT | SCALAR_COMPLEX) != 0.to_u64() {
@@ -279,26 +296,40 @@ fn scalar_builtin_bits(frame: Frame, instruction: bytecode::Instruction, target:
         return Option::None
     };
     let code = frame.scalar[frame.registers.len() + target] | SCALAR_READY;
-    let floating = SCALAR_READY | SCALAR_FLOAT | 32.to_u64();
-    let complex = SCALAR_READY | SCALAR_COMPLEX | 64.to_u64();
     match kind {
-        bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => if code == floating
-            && arguments.len() == 1 {
-            let bits = scalar_source_bits(frame, arguments[0], complex)?;
+        bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => {
+            if arguments.len() != 1 || arguments[0].value < 0
+                || arguments[0].value >= frame.registers.len() {
+                return Option::None
+            }
+            let source = arguments[0].value;
+            let source_code = frame.scalar[frame.registers.len() + source];
+            let width = complex_component_width(source_code);
+            if source_code & SCALAR_COMPLEX == 0.to_u64()
+                || source_code & SCALAR_READY == 0.to_u64()
+                || code != (SCALAR_READY | SCALAR_FLOAT | width.to_u64()) {
+                return Option::None
+            }
+            let (real, imaginary) = scalar_complex_parts(
+                frame.scalar,
+                source_code,
+                frame.scalar[source],
+            );
             Option::Some(
                 if kind == bytecode::BuiltinKind::Real {
-                    bits.to_u32().to_u64()
+                    real
                 } else {
-                    bits >> 32
+                    imaginary
                 },
             )
-        } else {
-            Option::None
         },
-        bytecode::BuiltinKind::Complex => if code == complex && arguments.len() == 2 {
+        bytecode::BuiltinKind::Complex => if code & SCALAR_COMPLEX != 0.to_u64()
+            && arguments.len() == 2 {
+            let width = complex_component_width(code);
+            let floating = SCALAR_READY | SCALAR_FLOAT | width.to_u64();
             let real = scalar_source_bits(frame, arguments[0], floating)?;
             let imaginary = scalar_source_bits(frame, arguments[1], floating)?;
-            Option::Some(real | (imaginary << 32))
+            Option::Some(scalar_complex_bits(frame.scalar, code, real, imaginary))
         } else {
             Option::None
         },
