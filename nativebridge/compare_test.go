@@ -156,6 +156,10 @@ func TestNativeInterfaceValues(t *testing.T) {
 	}{
 		{pointer, "", "*int"},
 		{17, "", "int"},
+		{(<-chan struct{})(nil), "", "<-chan struct {}"},
+		{(chan<- time.Time)(nil), "time", "chan<- time.Time"},
+		{make(chan int), "", "chan int"},
+		{make(chan any), "", "chan interface {}"},
 		{time.Second, "time", "Duration"},
 		{time.Time{}, "time", "Time"},
 		{netip.Addr{}, "net/netip", "Addr"},
