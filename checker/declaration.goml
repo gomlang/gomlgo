@@ -6083,6 +6083,20 @@ pub fn check_prepared_package_in_world(prepared: PreparedPackage, world: go_type
     check_prepared_package(prepared, world, Option::None)
 }
 
+pub fn check_prepared_package_with_imports(
+    prepared: PreparedPackage,
+    world: go_types::World,
+    requested_names: Option[collections::IndexSet[string]],
+    available_imports: Vec[AvailableImport],
+    ignored_imports: Vec[string],
+    import_errors: Vec[ImportFailure],
+) -> CheckResult {
+    prepared.config.available_imports = available_imports;
+    prepared.config.ignored_imports = ignored_imports;
+    prepared.config.import_errors = import_errors;
+    check_prepared_package(prepared, world, requested_names)
+}
+
 fn check_prepared_package(
     prepared: PreparedPackage,
     world: go_types::World,

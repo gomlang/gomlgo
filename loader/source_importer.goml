@@ -355,24 +355,16 @@ fn record_import_paths(
 
 fn discover_api_imports(
     state: LoadState,
-    import_path: string,
-    sources: Vec[checker::SourceFile],
+    prepared: checker::PreparedPackage,
     imports: collections::IndexSet[string],
     requested_names: Option[collections::IndexSet[string]],
 ) -> Result[collections::IndexSet[string], string] {
-    let config = state.config.checker_config;
-    config.go_version = "go1.26";
-    config.ignore_func_bodies = true;
-    config.exported_api_only = true;
-    config.disable_unused_import_check = true;
-    config.available_imports = Vec::new();
-    config.ignored_imports = Vec::new();
-    config.import_errors = Vec::new();
+    let available: Vec[checker::AvailableImport] = Vec::with_capacity(imports.len());
     for dependency in imports {
         if dependency != "unsafe"
             && !(dependency == "C" && state.config.checker_config.fake_import_c) {
             let dependency_sources = selected_sources_cached(state, dependency)?;
-            config.available_imports.push(
+            available.push(
                 checker::AvailableImport {
                     path: dependency,
                     name: package_name_from_sources(dependency_sources, dependency),
@@ -380,11 +372,13 @@ fn discover_api_imports(
             )
         }
     }
-    let checked = checker::check_package_with_requested_names(
-        config,
-        checker::PackageInput { path: import_path, files: sources },
+    let checked = checker::check_prepared_package_with_imports(
+        prepared,
         go_types::new_world(),
         requested_names,
+        available,
+        Vec::new(),
+        Vec::new(),
     );
     let used: collections::IndexSet[string] = collections::IndexSet::new();
     record_import_paths(checked.world, checked.info.uses, false, used);
@@ -470,10 +464,25 @@ fn load_package_sources(state: LoadState, import_path: string, allow_diagnostics
         },
         None => Option::None,
     };
-    let selected_imports = if api_only && !imports.is_empty() {
-        discover_api_imports(state, package_path, sources, imports, requested_names)?
+    let input = checker::PackageInput { path: package_path, files: sources };
+    let prepared = if api_only {
+        let config = state.config.checker_config;
+        config.go_version = "go1.26";
+        config.ignore_func_bodies = true;
+        config.exported_api_only = true;
+        config.disable_unused_import_check = true;
+        Option::Some(checker::prepare_package(config, input))
     } else {
-        imports
+        Option::None
+    };
+    let selected_imports = match prepared {
+        Some(prepared) if !imports.is_empty() => discover_api_imports(
+            state,
+            prepared,
+            imports,
+            requested_names,
+        )?,
+        _ => imports,
     };
     for dependency in selected_imports {
         if let Err(message) = load_dependency(state, dependency) {
@@ -492,25 +501,30 @@ fn load_package_sources(state: LoadState, import_path: string, allow_diagnostics
             )
         }
     }
-    let checker_config = state.config.checker_config;
-    if api_only {
-        checker_config.go_version = "go1.26";
-        checker_config.ignore_func_bodies = true;
-        checker_config.exported_api_only = true;
-        checker_config.disable_unused_import_check = true;
-        checker_config.ignored_imports = Vec::new();
-        for dependency in imports {
-            if !selected_imports.contains(dependency) {
-                checker_config.ignored_imports.push(dependency)
+    let result = match prepared {
+        Some(prepared) => {
+            let ignored_imports: Vec[string] = Vec::new();
+            for dependency in imports {
+                if !selected_imports.contains(dependency) {
+                    ignored_imports.push(dependency)
+                }
             }
-        }
-    }
-    let result = checker::check_package_with_requested_names(
-        checker_config,
-        checker::PackageInput { path: package_path, files: sources },
-        state.world,
-        requested_names,
-    );
+            checker::check_prepared_package_with_imports(
+                prepared,
+                state.world,
+                requested_names,
+                state.config.checker_config.available_imports,
+                ignored_imports,
+                state.config.checker_config.import_errors,
+            )
+        },
+        None => checker::check_package_with_requested_names(
+            state.config.checker_config,
+            input,
+            state.world,
+            requested_names,
+        ),
+    };
     state.world = result.world;
     let failure = if result.diagnostics.is_empty() {
         ""
