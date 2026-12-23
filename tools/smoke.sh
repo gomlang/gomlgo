@@ -34,7 +34,7 @@ for mode in exit panic; do
         diff -u "$output/pure-native_output_order.expected.stderr" "$output/native-$mode.stderr"
     else
         test "$code" -eq 1
-        { cat "$output/pure-native_output_order.expected.stderr"; printf 'panic: output check'; } > "$output/native-panic.expected"
+        { cat "$output/pure-native_output_order.expected.stderr"; printf 'cleanup\npanic: output check'; } > "$output/native-panic.expected"
         diff -u "$output/native-panic.expected" "$output/native-$mode.stderr"
     fi
 done

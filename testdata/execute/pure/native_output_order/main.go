@@ -17,6 +17,7 @@ func main() {
 	fmt.Fprintln(os.Stderr, mapped)
 	println("end")
 	if len(os.Args) > 1 {
+		defer println("cleanup")
 		switch os.Args[1] {
 		case "exit":
 			os.Exit(7)
