@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn reports_source_dynamic_and_missing_interface_types() -> () {
+    assert_matches_go("runtime_assertion")
+}
