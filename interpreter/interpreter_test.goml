@@ -988,6 +988,7 @@ fn native_select_commit_wins_over_local_waiter_claim() -> () {
         testing::expect_ok(has_waiting_channel_operation(scheduler, -1, 0, true), "probe failed"),
     );
     testing::assert(goroutine.native_channel.get().is_some());
+    testing::assert(scheduler.pending_channels.contains(0));
     testing::assert(!native_channel_invocation_ready_value(pending.invocation.value));
     testing::assert(cancel_native_channel_invocation_value(pending.invocation.value));
     testing::assert(wait_native_channel_invocation_value(pending.invocation.value));
@@ -1010,6 +1011,7 @@ fn native_select_commit_wins_over_local_waiter_claim() -> () {
         testing::expect_ok(find_waiting_operation(scheduler, -1, 0, true), "claim failed").is_none(),
     );
     testing::assert(goroutine.native_channel.get().is_none());
+    testing::assert(scheduler.pending_channels.is_empty());
     testing::assert_eq(goroutine.state.get(), 0);
     close_native_callbacks(state);
     close_native_completions(scheduler.native_completions)
@@ -1165,18 +1167,22 @@ fn closing_native_channel_retries_blocked_send_without_recounting_it() -> () {
     let sender = scheduler.goroutines[1];
     let pending = testing::expect_some(sender.native_channel.get(), "send did not block");
     let steps = state.steps.get();
+    testing::assert(scheduler.pending_channels.contains(1));
     testing::assert(
         testing::expect_ok(close_scheduled_channel(scheduler, channel), "close failed").is_none(),
     );
     testing::assert(native_channel_invocation_ready_value(pending.invocation.value));
     testing::assert_eq(native_channel_invocation_index_value(pending.invocation.value), -1);
     testing::assert(sender.native_channel.get().is_none());
+    testing::assert(scheduler.pending_channels.is_empty());
     testing::assert_eq(sender.state.get(), 0);
     testing::expect_ok(execute_scheduled_step(scheduler, 1), "retry failed");
     testing::assert_eq(state.steps.get(), steps);
     let retry = testing::expect_some(sender.native_channel.get(), "send not retried");
+    testing::assert(scheduler.pending_channels.contains(1));
     testing::assert(wait_native_channel_invocation_value(retry.invocation.value));
     testing::expect_ok(poll_scheduled_native_channels(scheduler), "completion failed");
+    testing::assert(scheduler.pending_channels.is_empty());
     match testing::expect_ok(execute_scheduled_step(scheduler, 1), "finish failed") {
         Some(InvocationOutcome::Panicked(payload)) => testing::assert_eq(
             testing::expect_ok(unhandled_panic_message(payload), "missing panic"),

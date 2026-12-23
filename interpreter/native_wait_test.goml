@@ -1,0 +1,59 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::native;
+use std::collections;
+use std::testing;
+
+#[test]
+fn pending_native_indices_skip_empty_words_and_reuse_slots() -> () {
+    let pending = collections::BitSet::new();
+    testing::assert_eq(next_pending_native(pending, 0), -1);
+    for index in[193, 63, 64, 0, 68] {
+        testing::assert(pending.insert(index));
+    }
+    testing::assert_eq(next_pending_native(pending, 0), 0);
+    testing::assert_eq(next_pending_native(pending, 1), 63);
+    testing::assert_eq(next_pending_native(pending, 63), 63);
+    testing::assert_eq(next_pending_native(pending, 64), 64);
+    testing::assert_eq(next_pending_native(pending, 65), 68);
+    testing::assert(pending.remove(68));
+    testing::assert_eq(next_pending_native(pending, 65), 193);
+    testing::assert_eq(next_pending_native(pending, 194), -1);
+    testing::assert(pending.insert(68));
+    testing::assert_eq(next_pending_native(pending, 65), 68);
+    pending.clear();
+    testing::assert_eq(next_pending_native(pending, 0), -1)
+}
+
+fn assert_native_completion_drained(name: string, exit_code: isize) -> () {
+    let program = load_bytecode(name);
+    testing::assert(
+        native::install_catalog(
+            testing::expect_ok(bytecode::native_manifest(program), "manifest failed"),
+        ),
+    );
+    let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
+    let scheduler = new_scheduler(state);
+    match testing::expect_ok(execute_scheduler(scheduler), "scheduler failed") {
+        InvocationOutcome::Returned(_) => testing::assert_eq(exit_code, 0),
+        InvocationOutcome::Exited(code) => testing::assert_eq(code, exit_code),
+        InvocationOutcome::Panicked(_) => testing::fail("unexpected unrecovered panic"),
+    }
+    testing::assert(scheduler.pending_calls.is_empty());
+    testing::assert(scheduler.pending_channels.is_empty());
+    testing::assert(!has_scheduled_native(scheduler));
+    for goroutine in scheduler.goroutines {
+        testing::assert(goroutine.native.get().is_none());
+        testing::assert(goroutine.native_channel.get().is_none());
+    }
+}
+
+#[test]
+fn native_calls_exit_panic_and_nested_callbacks_clear_pending_indices() -> () {
+    assert_catalog_program_matches_go("native_callback_panic");
+    assert_native_completion_drained("native_callback_panic", 0);
+    assert_native_completion_drained("native_callback_queue", 0);
+    assert_native_completion_drained("native_panic", 0);
+    assert_native_completion_drained("native_exit", 7)
+}
