@@ -36,3 +36,9 @@ fn preserves_range_function_error_locations_and_limits() -> () {
     testing::assert(location.start >= 0 && location.end > location.start);
     testing::assert(result.stderr.to_string_utf8().unwrap_or("").contains("instruction limit"))
 }
+
+#[test]
+fn uses_sequential_execution_for_pure_dynamic_iterators() -> () {
+    testing::assert(!program_needs_scheduler(load_bytecode("range_function")));
+    testing::assert(program_needs_scheduler(load_bytecode("range_concurrent")))
+}
