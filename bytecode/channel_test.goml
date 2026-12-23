@@ -27,3 +27,12 @@ fn rejects_oversized_channel_elements_in_declarations_and_instantiations() -> ()
     assert_oversized_channel("channel_element_make", "make(chan [65536]byte)");
     assert_oversized_channel("channel_element_blank", "_")
 }
+
+#[test]
+fn checks_emitted_branches_generic_arguments_and_method_bodies() -> () {
+    assert_oversized_channel("channel_element_argument", "accept");
+    assert_oversized_channel("channel_element_fallthrough", "make(chan [65536]byte)");
+    assert_oversized_channel("channel_element_label", "make(chan [65536]byte)");
+    assert_oversized_channel("channel_element_method", "Holder[[65536]byte]{}");
+    assert_oversized_channel("channel_element_method_body", "Worker[[65536]byte]{}")
+}
