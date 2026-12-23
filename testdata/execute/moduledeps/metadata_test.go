@@ -48,3 +48,26 @@ func TestExplicitFileOverlayImports(t *testing.T) {
 		t.Fatalf("directory should ignore GOFLAGS: %v\n%s", err, out)
 	}
 }
+
+func TestImportFreeToolchainVersion(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"go.mod":  "module example.org/entry\n\ngo 1.26\n",
+		"main.go": "package main\nfunc main() { println(42) }\n",
+		"old-go":  "#!/bin/sh\n[ \"$GOTOOLCHAIN\" = local ] && [ \"$1\" = env ] || exit 2\necho '{\"GOVERSION\":\"go1.25.9\"}'\n",
+	}
+	for name, source := range files {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(source), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("GOMLGO_GO", filepath.Join(root, "old-go"))
+	t.Setenv("GOTOOLCHAIN", "auto")
+	for _, path := range []string{"./main.go", "."} {
+		cmd := exec.Command(os.Getenv("GOMLGO_TEST_CLI"), "run", path)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err == nil || !strings.Contains(string(out), "requires Go 1.26.x, found go1.25.9") {
+			t.Fatalf("toolchain version for %s: %v\n%s", path, err, out)
+		}
+	}
+}

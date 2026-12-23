@@ -1,6 +1,7 @@
 package checker;
 
 use gomlgo::types as go_types;
+use std::bytes;
 use std::testing;
 
 #[test]
@@ -37,4 +38,36 @@ fn prepared_package_checks_preserve_diagnostics_across_worlds() -> () {
         }
     }
     testing::assert(found)
+}
+
+#[test]
+fn prepared_packages_retain_exact_valid_utf8_source_text() -> () {
+    let valid = "package text\r\nconst name = \"世界\"\r\n";
+    let invalid = bytes::Bytes::from_string("package text\n// ");
+    let offset = invalid.len();
+    invalid.push(0xff);
+    invalid.push(b'\n');
+    let input = PackageInput {
+        path: "example/text",
+        files: Vec::from_array(
+            [source_file("valid.go", valid), SourceFile { name: "invalid.go", source: invalid }],
+        ),
+    };
+    for api_only in Vec::from_array([false, true]) {
+        let config = default_config();
+        config.exported_api_only = api_only;
+        let prepared = prepare_package(config, input);
+        testing::assert_eq(prepared.source_texts.len(), 1);
+        testing::assert_eq(prepared.source_texts[0].0, "valid.go");
+        testing::assert_eq(prepared.source_texts[0].1, valid);
+        let mut found = false;
+        for diagnostic in prepared.diagnostics {
+            if diagnostic.message == "illegal UTF-8 encoding" {
+                testing::assert_eq(diagnostic.file, "invalid.go");
+                testing::assert_eq(diagnostic.start, offset);
+                found = true;
+            }
+        }
+        testing::assert(found)
+    }
 }
