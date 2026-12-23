@@ -227,6 +227,7 @@ struct VmState {
     size_values: Vec[Option[CachedSizeValue]],
     sequential_operations: Vec[Vec[Vec[SequentialOperation]]],
     sequential_loops: Vec[SequentialLoopOperation],
+    arithmetic_loops: Vec[ArithmeticLoop],
     sequential_terminators: Vec[Vec[SequentialTerminator]],
     recyclable_locals: Vec[Vec[bool]],
     scalar_register_layouts: Vec[Vec[ScalarLayout]],
@@ -283,6 +284,7 @@ struct SequentialProgram {
     scalar_locals: Vec[Vec[ScalarLayout]],
     operations: Vec[Vec[Vec[SequentialOperation]]],
     loops: Vec[SequentialLoopOperation],
+    arithmetic_loops: Vec[ArithmeticLoop],
 }
 
 struct SequentialTerminator {
@@ -1640,26 +1642,33 @@ fn sequential_loop_candidate(
     )
 }
 
-fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
+fn sequential_program(program: bytecode::BytecodeProgram, constants: Vec[Option[Value]]) -> SequentialProgram {
     let functions: Vec[Vec[Vec[SequentialOperation]]] = Vec::with_capacity(program.functions.len());
     let loops: Vec[SequentialLoopOperation] = Vec::new();
+    let arithmetic_loops: Vec[ArithmeticLoop] = Vec::new();
     let scalar_registers: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
     let scalar_locals: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
     let mut constant_index = 0;
     for function in program.functions {
-        let uses = if function_has_back_edge(function) {
+        let (uses, registers) = if function_has_back_edge(function) {
             let uses = function_uses(function);
             uses.scalar_locals = local_layouts(program.world, function, uses);
             let registers: Vec[ScalarLayout] = Vec::with_capacity(function.register_types.len());
             for type_id in function.register_types {
                 registers.push(scalar_layout(program.world, type_id))
-            }
-            scalar_registers.push(registers);
-            uses
+            };
+            (uses, registers)
         } else {
-            scalar_registers.push(Vec::new());
-            FunctionUses { registers: Vec::new(), places: Vec::new(), scalar_locals: Vec::new() }
+            (
+                FunctionUses {
+                    registers: Vec::new(),
+                    places: Vec::new(),
+                    scalar_locals: Vec::new(),
+                },
+                Vec::new(),
+            )
         };
+        scalar_registers.push(registers);
         scalar_locals.push(uses.scalar_locals);
         let blocks: Vec[Vec[SequentialOperation]] = Vec::with_capacity(function.blocks.len());
         for block in function.blocks {
@@ -1698,50 +1707,75 @@ fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
         }
         for header_block in 0..blocks.len() {
             let header_index = sequential_prefix_operation_index(blocks[header_block]);
-            if header_index >= blocks[header_block].len()
-                || blocks[header_block][header_index].kind != 45 {
+            if header_index >= blocks[header_block].len() {
                 continue
             }
             let header = blocks[header_block][header_index];
-            let targets = header.target / 18;
-            let then_target = targets % function.blocks.len();
-            let else_target = targets / function.blocks.len();
-            let candidate = match sequential_loop_candidate(
-                function,
-                blocks,
-                header_block,
-                header_index,
-                then_target,
-                else_target,
-                true,
-            ) {
-                Some(value) => Option::Some(value),
-                None => sequential_loop_candidate(
+            if header.kind == 45 {
+                let targets = header.target / 18;
+                let then_target = targets % function.blocks.len();
+                let else_target = targets / function.blocks.len();
+                let candidate = match sequential_loop_candidate(
                     function,
                     blocks,
                     header_block,
                     header_index,
-                    else_target,
                     then_target,
-                    false,
-                ),
-            };
-            match candidate {
-                Some(value) => {
+                    else_target,
+                    true,
+                ) {
+                    Some(value) => Option::Some(value),
+                    None => sequential_loop_candidate(
+                        function,
+                        blocks,
+                        header_block,
+                        header_index,
+                        else_target,
+                        then_target,
+                        false,
+                    ),
+                };
+                if let Some(value) = candidate {
                     blocks[header_block][0] = SequentialOperation {
                         kind: 52,
                         place: 0,
                         source: loops.len(),
                         target: 0,
                     };
-                    loops.push(value)
-                },
-                None => {},
+                    loops.push(value);
+                    continue
+                }
+            }
+            if header.kind == 45 || header.kind == 43 {
+                if let Some(plan) = arithmetic_loop_candidate(
+                    function,
+                    blocks,
+                    uses,
+                    registers,
+                    constants,
+                    header_block,
+                    header_index,
+                    header,
+                ) {
+                    blocks[header_block][0] = SequentialOperation {
+                        kind: ARITHMETIC_LOOP,
+                        place: 0,
+                        source: arithmetic_loops.len(),
+                        target: 0,
+                    };
+                    arithmetic_loops.push(plan)
+                }
             }
         }
         functions.push(blocks)
     }
-    SequentialProgram { operations: functions, loops, scalar_registers, scalar_locals }
+    SequentialProgram {
+        operations: functions,
+        loops,
+        arithmetic_loops,
+        scalar_registers,
+        scalar_locals,
+    }
 }
 
 fn sequential_terminator(
@@ -2463,26 +2497,22 @@ fn scalar_integer_comparison(
     }
 }
 
-fn execute_scalar_integer_binary(
-    frame: Frame,
+fn scalar_integer_arithmetic(
     kind: isize,
-    target: isize,
     left_bits: u64,
     width: isize,
     signed: bool,
     right_bits: u64,
     right_width: isize,
     right_signed: bool,
-    false_value: Value,
-    true_value: Value,
-) -> string {
+) -> Result[u64, string] {
     let bits = match kind {
         1 => left_bits + right_bits,
         2 => left_bits - right_bits,
         3 => left_bits * right_bits,
         4 | 5 => {
             if right_bits == 0.to_u64() {
-                return "integer divide by zero"
+                return Result::Err("integer divide by zero")
             }
             if signed {
                 let left = signed_integer(left_bits, width);
@@ -2504,7 +2534,7 @@ fn execute_scalar_integer_binary(
         9 => left_bits & (maximum_uint64() ^ right_bits),
         10 | 11 => {
             if right_signed && signed_integer(right_bits, right_width) < 0.to_i64() {
-                return "negative shift count"
+                return Result::Err("negative shift count")
             }
             if kind == 10 {
                 if right_bits >= 64.to_u64() {
@@ -2528,24 +2558,53 @@ fn execute_scalar_integer_binary(
                 left_bits >> right_bits.to_isize()
             }
         },
-        _ => {
-            let result = match scalar_integer_comparison(
-                kind,
-                left_bits,
-                width,
-                signed,
-                right_bits,
-                right_width,
-            ) {
-                Ok(value) => value,
-                Err(message) => return message,
-            };
-            if set_scalar_bool_register(frame, target, result, false_value, true_value) {
-                return ""
-            } else {
-                return "invalid scalar boolean register"
-            }
-        },
+        _ => return Result::Err("invalid scalar integer operation"),
+    };
+    Result::Ok(bits)
+}
+
+fn execute_scalar_integer_binary(
+    frame: Frame,
+    kind: isize,
+    target: isize,
+    left_bits: u64,
+    width: isize,
+    signed: bool,
+    right_bits: u64,
+    right_width: isize,
+    right_signed: bool,
+    false_value: Value,
+    true_value: Value,
+) -> string {
+    if kind >= 12 {
+        let result = match scalar_integer_comparison(
+            kind,
+            left_bits,
+            width,
+            signed,
+            right_bits,
+            right_width,
+        ) {
+            Ok(value) => value,
+            Err(message) => return message,
+        };
+        if set_scalar_bool_register(frame, target, result, false_value, true_value) {
+            return ""
+        } else {
+            return "invalid scalar boolean register"
+        }
+    }
+    let bits = match scalar_integer_arithmetic(
+        kind,
+        left_bits,
+        width,
+        signed,
+        right_bits,
+        right_width,
+        right_signed,
+    ) {
+        Ok(bits) => bits,
+        Err(message) => return message,
     };
     if set_scalar_integer_register(frame, target, bits) {
         ""
@@ -9568,6 +9627,12 @@ fn execute_function(
                         instruction_index,
                         operation,
                     ),
+                    ARITHMETIC_LOOP => execute_arithmetic_loop(
+                        state,
+                        frame,
+                        block,
+                        state.arithmetic_loops[operation.source],
+                    ),
                     _ => execute_fast_bool_slice_loop(
                         state,
                         frame,
@@ -9596,7 +9661,8 @@ fn execute_function(
                         || operation.kind == 49
                         || operation.kind == 50
                         || operation.kind == 51
-                        || operation.kind == 52 {
+                        || operation.kind == 52
+                        || operation.kind == ARITHMETIC_LOOP {
                         direct_branch = true;
                         break
                     } else {
@@ -9709,7 +9775,8 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
     set_native_program_executable(config.program_executable);
     let memory = new_memory();
     let native_completions = new_native_completion_queue(native_queue_capacity);
-    let sequential = sequential_program(program);
+    let constants = predecoded_constants(program);
+    let sequential = sequential_program(program, constants);
     let state = VmState {
         program,
         config,
@@ -9750,11 +9817,12 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         size_values: empty_slots(64),
         sequential_operations: sequential.operations,
         sequential_loops: sequential.loops,
+        arithmetic_loops: sequential.arithmetic_loops,
         sequential_terminators: sequential_terminators(program),
         recyclable_locals: recyclable_locals(program),
         scalar_register_layouts: sequential.scalar_registers,
         scalar_local_layouts: sequential.scalar_locals,
-        instruction_constants: predecoded_constants(program),
+        instruction_constants: constants,
         small_integers: small_integer_values(),
         fast_functions: fast_functions(program),
     };

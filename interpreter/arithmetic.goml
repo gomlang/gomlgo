@@ -1,0 +1,439 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+const ARITHMETIC_LOOP: isize = 76;
+
+const ARITHMETIC_LITERAL: isize = 18;
+
+const ARITHMETIC_COPY: isize = 19;
+
+const ARITHMETIC_CONVERT: isize = 20;
+
+struct ArithmeticStep {
+    kind: isize,
+    index: isize,
+    target: isize,
+    left: isize,
+    right: isize,
+    left_code: u64,
+    right_code: u64,
+}
+
+struct ArithmeticLoop {
+    body: isize,
+    exit: isize,
+    counter: isize,
+    mask: u64,
+    sign: u64,
+    limit: u64,
+    limit_slot: isize,
+    comparison: isize,
+    increment: u64,
+    cost: i64,
+    steps: Vec[ArithmeticStep],
+}
+
+fn arithmetic_slot(slots: Vec[isize], first: isize, id: isize) -> isize {
+    if id < first || id - first >= slots.len() {
+        -1
+    } else {
+        slots[id - first]
+    }
+}
+
+fn arithmetic_literal(value: Option[Value], layout: ScalarLayout) -> Option[u64] {
+    match value {
+        Some(Value::Local(LocalValue::Integer { bits, width, signed })) => if layout.kind
+            == ScalarKind::Integer
+            && width == layout.width
+            && signed == layout.signed {
+            return Option::Some(bits)
+        },
+        Some(Value::Local(LocalValue::Float { bits, width })) => if layout.kind == ScalarKind::Float
+            && width == layout.width {
+            return Option::Some(bits)
+        },
+        _ => {},
+    }
+    Option::None
+}
+
+fn arithmetic_body(
+    uses: FunctionUses,
+    registers: Vec[ScalarLayout],
+    constants: Vec[Option[Value]],
+    block: bytecode::BasicBlock,
+    operations: Vec[SequentialOperation],
+) -> Option[Vec[ArithmeticStep]] {
+    let count = block.instructions.len();
+    let locals = uses.scalar_locals;
+    let base = 2 * registers.len();
+    let mut place_count = 0;
+    let mut step_count = 0;
+    for instruction in block.instructions {
+        match instruction.kind {
+            bytecode::InstructionKind::LocalPlace { .. } => {
+                place_count += 1;
+            },
+            bytecode::InstructionKind::RenewLocal { .. } | bytecode::InstructionKind::Constant {
+                ..,
+            } | bytecode::InstructionKind::Binary { .. } | bytecode::InstructionKind::Convert { .. } => {
+                step_count += 1;
+            },
+            bytecode::InstructionKind::Load { .. } | bytecode::InstructionKind::Store { .. } => {},
+            _ => return Option::None,
+        }
+    }
+    let places: Vec[isize] = Vec::with_capacity(place_count);
+    let slots: Vec[isize] = Vec::with_capacity(count - place_count);
+    let steps: Vec[ArithmeticStep] = Vec::with_capacity(step_count);
+    let mut first_register = -1;
+    let mut first_place = -1;
+    let mut last_load_use = -1;
+    for index in 0..count {
+        let instruction = block.instructions[index].kind;
+        let target = match instruction {
+            bytecode::InstructionKind::LocalPlace { target, local } => {
+                if first_place < 0 {
+                    first_place = target.value;
+                }
+                if local.value < 0 || local.value >= locals.len()
+                    || !real_scalar_kind(locals[local.value].kind)
+                    || target.value != first_place + places.len()
+                    || !uses_within(
+                        uses.places,
+                        target.value,
+                        block.id.value,
+                        index + 1,
+                        count,
+                        false,
+                    ) {
+                    return Option::None
+                }
+                places.push(local.value);
+                continue
+            },
+            bytecode::InstructionKind::RenewLocal { local } => {
+                if last_load_use > index || local.value < 0 || local.value >= locals.len()
+                    || !real_scalar_kind(locals[local.value].kind) {
+                    return Option::None
+                }
+                steps.push(
+                    ArithmeticStep {
+                        kind: ARITHMETIC_LITERAL,
+                        index,
+                        target: base + local.value,
+                        left: 0,
+                        right: 0,
+                        left_code: 0.to_u64(),
+                        right_code: 0.to_u64(),
+                    },
+                );
+                continue
+            },
+            bytecode::InstructionKind::Store { target, value } => {
+                let local = arithmetic_slot(places, first_place, target.value);
+                let source = arithmetic_slot(slots, first_register, value.value);
+                if last_load_use > index || local < 0 || source < 0
+                    || scalar_layout_code(locals[local])
+                        != scalar_layout_code(registers[value.value]) {
+                    return Option::None
+                }
+                let last = steps.len() - 1;
+                if last >= 0 && steps[last].target == value.value
+                    && uses.registers[value.value].last == index {
+                    steps[last].target = base + local;
+                } else {
+                    steps.push(
+                        ArithmeticStep {
+                            kind: ARITHMETIC_COPY,
+                            index,
+                            target: base + local,
+                            left: source,
+                            right: 0,
+                            left_code: 0.to_u64(),
+                            right_code: 0.to_u64(),
+                        },
+                    );
+                }
+                continue
+            },
+            bytecode::InstructionKind::Load { target, .. } | bytecode::InstructionKind::Binary {
+                target,
+                ..,
+            } | bytecode::InstructionKind::Convert { target, .. } | bytecode::InstructionKind::Constant {
+                target,
+                ..,
+            } => target.value,
+            _ => return Option::None,
+        };
+        if first_register < 0 {
+            first_register = target;
+        }
+        if target < 0 || target >= registers.len() || target != first_register + slots.len()
+            || !real_scalar_kind(registers[target].kind)
+            || !uses_within(uses.registers, target, block.id.value, index + 1, count, false) {
+            return Option::None
+        }
+        let target_code = scalar_layout_code(registers[target]);
+        let step = match instruction {
+            bytecode::InstructionKind::Load { source, .. } => {
+                let local = arithmetic_slot(places, first_place, source.value);
+                if local < 0 || scalar_layout_code(locals[local]) != target_code {
+                    return Option::None
+                }
+                let last = uses.registers[target].last;
+                if last > last_load_use {
+                    last_load_use = last;
+                }
+                slots.push(base + local);
+                continue
+            },
+            bytecode::InstructionKind::Constant { .. } => {
+                if operations[index].kind != 18 {
+                    return Option::None
+                }
+                let bits = arithmetic_literal(
+                    constants[operations[index].source],
+                    registers[target],
+                )?;
+                ArithmeticStep {
+                    kind: ARITHMETIC_LITERAL,
+                    index,
+                    target,
+                    left: 0,
+                    right: 0,
+                    left_code: bits,
+                    right_code: 0.to_u64(),
+                }
+            },
+            bytecode::InstructionKind::Convert { source, .. } => {
+                let left = arithmetic_slot(slots, first_register, source.value);
+                if left < 0 || operations[index].kind != 70 {
+                    return Option::None
+                }
+                ArithmeticStep {
+                    kind: ARITHMETIC_CONVERT,
+                    index,
+                    target,
+                    left,
+                    right: 0,
+                    left_code: scalar_layout_code(registers[source.value]),
+                    right_code: target_code,
+                }
+            },
+            bytecode::InstructionKind::Binary { left, right, op, .. } => {
+                let a = arithmetic_slot(slots, first_register, left.value);
+                let b = arithmetic_slot(slots, first_register, right.value);
+                if a < 0 || b < 0 {
+                    return Option::None
+                }
+                let left_code = scalar_layout_code(registers[left.value]);
+                let right_code = scalar_layout_code(registers[right.value]);
+                let kind = sequential_binary_kind(op);
+                if kind > 11 || target_code != left_code
+                    || registers[left.value].kind != registers[right.value].kind
+                    || (registers[left.value].kind == ScalarKind::Float
+                        && (kind > 4 || right_code != left_code)) {
+                    return Option::None
+                }
+                ArithmeticStep { kind, index, target, left: a, right: b, left_code, right_code }
+            },
+            _ => return Option::None,
+        };
+        slots.push(target);
+        steps.push(step)
+    }
+    if steps.is_empty() {
+        Option::None
+    } else {
+        Option::Some(steps)
+    }
+}
+
+fn arithmetic_loop_candidate(
+    function: bytecode::BytecodeFunction,
+    blocks: Vec[Vec[SequentialOperation]],
+    uses: FunctionUses,
+    registers: Vec[ScalarLayout],
+    constants: Vec[Option[Value]],
+    header: isize,
+    start: isize,
+    condition: SequentialOperation,
+) -> Option[ArithmeticLoop] {
+    if condition.target % 18 < 12 {
+        return Option::None
+    }
+    let layout = uses.scalar_locals[condition.place];
+    let (body, exit, limit, limit_slot) = if condition.kind == 45 {
+        let targets = condition.target / 18;
+        let bits = arithmetic_literal(constants[condition.source], layout)?;
+        (targets % blocks.len(), targets / blocks.len(), bits, -1)
+    } else {
+        let block = function.blocks[header];
+        if start + 5 != block.instructions.len()
+            || scalar_layout_code(layout)
+                != scalar_layout_code(uses.scalar_locals[condition.source]) {
+            return Option::None
+        }
+        let bytecode::InstructionKind::Binary { target, .. } = block.instructions[start + 4].kind else {
+            return Option::None
+        };
+        if !uses_within(uses.registers, target.value, header, start, start + 5, true) {
+            return Option::None
+        }
+        let (body, exit) = sequential_direct_branch_targets(block, target)?;
+        (body, exit, 0.to_u64(), registers.len() * 2 + condition.source)
+    };
+    if body < 0 || body >= blocks.len() || exit < 0 || exit >= blocks.len() || body == header
+        || body == exit
+        || !function.blocks[body].parameters.is_empty() {
+        return Option::None
+    }
+    let update = sequential_direct_jump_target(function.blocks[body])?;
+    if update < 0 || update >= blocks.len() || update == header || update == body
+        || !function.blocks[update].parameters.is_empty() {
+        return Option::None
+    }
+    let index = sequential_prefix_operation_index(blocks[update]);
+    if index >= blocks[update].len() {
+        return Option::None
+    }
+    let increment = blocks[update][index];
+    if (increment.kind != 48 && increment.kind != 49) || increment.place != header
+        || increment.source != condition.place {
+        return Option::None
+    }
+    let steps = arithmetic_body(uses, registers, constants, function.blocks[body], blocks[body])?;
+    let sign = if layout.signed {
+        1.to_u64() << (layout.width - 1)
+    } else {
+        0.to_u64()
+    };
+    Option::Some(
+        ArithmeticLoop {
+            body,
+            exit,
+            counter: 2 * registers.len() + condition.place,
+            mask: integer_mask(layout.width),
+            sign,
+            limit: limit ^ sign,
+            limit_slot,
+            comparison: condition.target % 18,
+            increment: if increment.kind == 48 {
+                1.to_u64()
+            } else {
+                maximum_uint64()
+            },
+            cost: (blocks[header].len() + blocks[body].len() + blocks[update].len() + 3).to_i64(),
+            steps,
+        },
+    )
+}
+
+fn execute_arithmetic_loop(
+    state: VmState,
+    frame: Frame,
+    header: bytecode::BasicBlock,
+    plan: ArithmeticLoop,
+) -> string {
+    let slots = frame.scalar;
+    let maximum = state.config.max_steps;
+    let mut elapsed = state.steps.get();
+    loop {
+        let value = slots[plan.counter] ^ plan.sign;
+        let limit = if plan.limit_slot < 0 {
+            plan.limit
+        } else {
+            slots[plan.limit_slot] ^ plan.sign
+        };
+        let repeat = match plan.comparison {
+            12 => value == limit,
+            13 => value != limit,
+            14 => value < limit,
+            15 => value <= limit,
+            16 => value > limit,
+            _ => value >= limit,
+        };
+        if !repeat || (maximum >= 0.to_i64() && maximum - elapsed < plan.cost) {
+            state.steps.set(elapsed);
+            let error = count_sequential_branch_steps(
+                state,
+                frame,
+                header,
+                0,
+                header.instructions.len(),
+            );
+            if error != "" {
+                return error
+            }
+            frame.block.set(
+                bytecode::block_id(
+                    if repeat {
+                        plan.body
+                    } else {
+                        plan.exit
+                    },
+                ),
+            );
+            return ""
+        }
+        for step in plan.steps {
+            if step.kind == ARITHMETIC_LITERAL {
+                slots[step.target] = step.left_code;
+                continue
+            }
+            let left = slots[step.left];
+            if step.kind == ARITHMETIC_COPY {
+                slots[step.target] = left;
+                continue
+            }
+            if step.kind == ARITHMETIC_CONVERT {
+                slots[step.target] = convert_real_bits(left, step.left_code, step.right_code);
+                continue
+            }
+            let right = slots[step.right];
+            let width = (step.left_code & 0x7f.to_u64()).to_isize();
+            let result = if step.left_code & SCALAR_FLOAT != 0.to_u64() {
+                float_binary_bits(
+                    sequential_binary_operation(step.kind),
+                    float_number_bits(left, width),
+                    float_number_bits(right, width),
+                    width,
+                ).map(
+                    |pair| {
+                        let (bits, _) = pair;
+                        bits
+                    },
+                )
+            } else {
+                scalar_integer_arithmetic(
+                    step.kind,
+                    left,
+                    width,
+                    step.left_code & 0x80.to_u64() != 0.to_u64(),
+                    right,
+                    (step.right_code & 0x7f.to_u64()).to_isize(),
+                    step.right_code & 0x80.to_u64() != 0.to_u64(),
+                ).map(|bits| normalize_integer(bits, width))
+            };
+            match result {
+                Ok(bits) => {
+                    slots[step.target] = bits;
+                },
+                Err(message) => {
+                    state.steps.set(elapsed + (header.instructions.len() + 2 + step.index).to_i64());
+                    return sequential_error_at(
+                        state,
+                        frame,
+                        frame.blocks[plan.body].instructions[step.index].location,
+                        message,
+                    )
+                },
+            }
+        }
+        slots[plan.counter] = (slots[plan.counter] + plan.increment) & plan.mask;
+        elapsed += plan.cost;
+    }
+}

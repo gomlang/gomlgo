@@ -185,17 +185,11 @@ fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
     }
 }
 
-fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
-    let source_code = frame.scalar[frame.registers.len() + source];
-    if source_code & SCALAR_READY == 0.to_u64() {
-        return false
-    }
-    let target_code = frame.scalar[frame.registers.len() + target];
+fn convert_real_bits(bits: u64, source_code: u64, target_code: u64) -> u64 {
     let source_width = (source_code & 0x7f.to_u64()).to_isize();
     let target_width = (target_code & 0x7f.to_u64()).to_isize();
     let source_signed = source_code & 0x80.to_u64() != 0.to_u64();
-    let bits = frame.scalar[source];
-    let result = if target_code & SCALAR_FLOAT != 0.to_u64() {
+    if target_code & SCALAR_FLOAT != 0.to_u64() {
         if source_code & SCALAR_FLOAT == 0.to_u64() {
             integer_float_bits(bits, source_width, source_signed, target_width)
         } else if source_width == target_width {
@@ -217,7 +211,16 @@ fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
             bits
         };
         normalize_integer(integer, target_width)
-    };
+    }
+}
+
+fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
+    let source_code = frame.scalar[frame.registers.len() + source];
+    if source_code & SCALAR_READY == 0.to_u64() {
+        return false
+    }
+    let target_code = frame.scalar[frame.registers.len() + target];
+    let result = convert_real_bits(frame.scalar[source], source_code, target_code);
     store_scalar_register_bits(frame, target, result);
     true
 }
