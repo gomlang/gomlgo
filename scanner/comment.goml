@@ -23,6 +23,18 @@ fn scan_comment(scanner: Scanner) -> (string, isize) {
                 break
             }
         }
+        if start == 0 || scanner.source[start - 1] == b'\n' {
+            let end = scanner.offset.get();
+            check_line_directive(
+                scanner,
+                start,
+                if scanner.source[end - 1] == b'\r' {
+                    end - 1
+                } else {
+                    end
+                },
+            )
+        }
     } else {
         next(scanner);
         let mut closed = false;
@@ -39,7 +51,9 @@ fn scan_comment(scanner: Scanner) -> (string, isize) {
                 closed = true;
             }
         }
-        if !closed {
+        if closed {
+            check_line_directive(scanner, start, scanner.offset.get() - 2)
+        } else {
             report(scanner, start, "comment not terminated")
         }
     }

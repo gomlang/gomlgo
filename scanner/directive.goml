@@ -1,0 +1,57 @@
+package scanner;
+
+use std::num;
+
+const MAX_DIRECTIVE_POSITION: isize = 1 << 30;
+
+fn directive_suffix(scanner: Scanner, start: isize, end: isize) -> (isize, Option[isize]) {
+    let mut index = end;
+    while index > start {
+        index -= 1;
+        if scanner.source[index] == b':' {
+            let offset = index + 1;
+            let number = match num::parse_uint_structured(scanner_text(scanner, offset, end)) {
+                Ok(value) => Option::Some(value.to_isize()),
+                Err(_) => Option::None,
+            };
+            return (offset, number)
+        }
+    };
+    (-1, Option::None)
+}
+
+fn check_line_directive(scanner: Scanner, start: isize, end: isize) -> () {
+    let first = start + 7;
+    if end <= first || scanner.source[start + 2] != b'l' || scanner.source[start + 3] != b'i'
+        || scanner.source[start + 4] != b'n'
+        || scanner.source[start + 5] != b'e'
+        || scanner.source[start + 6] != b' ' {
+        return
+    }
+    let (offset, number) = directive_suffix(scanner, first, end);
+    if offset < 0 {
+        return
+    }
+    let (previous, line) = directive_suffix(scanner, first, offset - 1);
+    let (line_offset, line_end, line_number) = match (line, number) {
+        (Some(value), Some(column)) => {
+            if column == 0 || column > MAX_DIRECTIVE_POSITION {
+                report(
+                    scanner,
+                    offset,
+                    "invalid column number: " + scanner_text(scanner, offset, end),
+                );
+                return
+            };
+            (previous, offset - 1, value)
+        },
+        _ => (offset, end, number.unwrap_or(0)),
+    };
+    if line_number == 0 || line_number > MAX_DIRECTIVE_POSITION {
+        report(
+            scanner,
+            line_offset,
+            "invalid line number: " + scanner_text(scanner, line_offset, line_end),
+        )
+    }
+}
