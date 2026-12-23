@@ -52,13 +52,13 @@ enum PreparedTarget {
     },
     Dynamic(Value),
     Native(bytecode::NativeCallId),
+    Panic(go_types::TypeId),
     Builtin(bytecode::BuiltinKind),
 }
 
 struct PreparedCall {
     target: PreparedTarget,
     arguments: Vec[Value],
-    argument_types: Vec[go_types::TypeId],
     variadic: bool,
     location: bytecode::SourceLocation,
 }
@@ -5634,19 +5634,20 @@ fn prepare_call(
     arguments: Vec[bytecode::RegisterId],
     variadic: bool,
     location: bytecode::SourceLocation,
+    retain_arguments: bool,
 ) -> Result[PreparedCall, string] {
-    let values = register_values(frame, arguments)?;
-    let types: Vec[go_types::TypeId] = Vec::with_capacity(arguments.len());
-    let function = state.program.functions[frame.function.value];
-    for argument in arguments {
-        types.push(function.register_types[argument.value])
-    }
+    let values = if retain_arguments {
+        register_values(frame, arguments)?
+    } else {
+        block_argument_values(frame, arguments)?
+    };
     let prepared = match target {
         bytecode::CallTarget::Static(function) => PreparedTarget::Static(function),
         bytecode::CallTarget::Method { function, receiver } => {
             PreparedTarget::Method { function, receiver: register(frame, receiver)? }
         },
         bytecode::CallTarget::InterfaceMethod { method, receiver } => {
+            let function = state.program.functions[frame.function.value];
             let receiver = register(frame, receiver)?;
             let method_name = state.program.world.objects[method.value].name;
             match receiver {
@@ -5680,21 +5681,13 @@ fn prepare_call(
                         };
                         match native_interface_method_target(state, method, receiver) {
                             Some(target) => {
-                                let native_values: Vec[Value] = Vec::with_capacity(
-                                    values.len() - first_argument,
-                                );
-                                let native_types: Vec[go_types::TypeId] = Vec::with_capacity(
-                                    types.len() - first_argument,
-                                );
-                                for index in first_argument..values.len() {
-                                    native_values.push(values[index]);
-                                    native_types.push(types[index])
+                                if first_argument != 0 {
+                                    let _ = values.remove(0);
                                 }
                                 return Result::Ok(
                                     PreparedCall {
                                         target: PreparedTarget::Dynamic(target),
-                                        arguments: native_values,
-                                        argument_types: native_types,
+                                        arguments: values,
                                         variadic,
                                         location,
                                     },
@@ -5711,35 +5704,20 @@ fn prepare_call(
         },
         bytecode::CallTarget::Native(value) => PreparedTarget::Native(value),
         bytecode::CallTarget::NativeMethod { call, receiver } => {
-            let native_values = Vec::from_array([register(frame, receiver)?]);
-            let native_types = Vec::from_array([function.register_types[receiver.value]]);
-            for value in values {
-                native_values.push(value)
+            values.insert(0, register(frame, receiver)?);
+            PreparedTarget::Native(call)
+        },
+        bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Panic) => {
+            if arguments.len() != 1 {
+                return Result::Err("panic has an invalid call shape")
             }
-            for type_id in types {
-                native_types.push(type_id)
-            }
-            return Result::Ok(
-                PreparedCall {
-                    target: PreparedTarget::Native(call),
-                    arguments: native_values,
-                    argument_types: native_types,
-                    variadic,
-                    location,
-                },
+            PreparedTarget::Panic(
+                state.program.functions[frame.function.value].register_types[arguments[0].value],
             )
         },
         bytecode::CallTarget::Builtin(value) => PreparedTarget::Builtin(value),
     };
-    Result::Ok(
-        PreparedCall {
-            target: prepared,
-            arguments: values,
-            argument_types: types,
-            variadic,
-            location,
-        },
-    )
+    Result::Ok(PreparedCall { target: prepared, arguments: values, variadic, location })
 }
 
 fn invoke_prepared(
@@ -5936,15 +5914,9 @@ fn invoke_prepared(
             Value::Local(LocalValue::Function(None)) => Result::Err("call of nil function"),
             _ => Result::Err("dynamic call target is not a function"),
         },
-        PreparedTarget::Builtin(bytecode::BuiltinKind::Panic) => if call.arguments.len() == 1 {
-            Result::Ok(
-                InvocationOutcome::Panicked(
-                    new_panic_payload(state, call.arguments[0], call.argument_types[0]),
-                ),
-            )
-        } else {
-            Result::Err("panic has an invalid call shape")
-        },
+        PreparedTarget::Panic(type_id) => Result::Ok(
+            InvocationOutcome::Panicked(new_panic_payload(state, call.arguments[0], type_id)),
+        ),
         PreparedTarget::Builtin(bytecode::BuiltinKind::Recover) => {
             let _ = recover_state;
             Result::Ok(InvocationOutcome::Returned(Vec::new()))
@@ -6711,6 +6683,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                             arguments,
                             variadic,
                             frame_location(frame, instruction.location),
+                            false,
                         )?,
                         Option::None,
                     )? {
@@ -6755,6 +6728,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     arguments,
                     variadic,
                     frame_location(frame, instruction.location),
+                    true,
                 )?,
             );
             Result::Ok(())

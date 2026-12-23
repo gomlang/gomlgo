@@ -364,7 +364,9 @@ fn scheduled_call(state: VmState, call: PreparedCall) -> Result[Option[Scheduled
             Value::Local(LocalValue::Function(None)) => Result::Err("call of nil function"),
             _ => Result::Err("dynamic call target is not a function"),
         },
-        PreparedTarget::Native(_) | PreparedTarget::Builtin(_) => Result::Ok(Option::None),
+        PreparedTarget::Native(_) | PreparedTarget::Panic(_) | PreparedTarget::Builtin(_) => Result::Ok(
+            Option::None,
+        ),
     }
 }
 
@@ -904,13 +906,7 @@ fn start_native_callback(
         entry.id,
         entry.blocks[entry.entry.value].terminator.location,
     );
-    let call = PreparedCall {
-        target,
-        arguments,
-        argument_types: shape.0,
-        variadic: false,
-        location,
-    };
+    let call = PreparedCall { target, arguments, variadic: false, location };
     let invocation = scheduled_call(scheduler.state, call)?.ok_or(
         "native callback target is not interpreted",
     )?;
@@ -1768,6 +1764,7 @@ fn execute_scheduled_instruction(
                 arguments,
                 variadic,
                 frame_location(scheduled.frame, instruction.location),
+                false,
             ) {
                 Ok(value) => value,
                 Err(message) => return if runtime_fault(message) {
@@ -1847,6 +1844,7 @@ fn execute_scheduled_instruction(
                 arguments,
                 variadic,
                 frame_location(scheduled.frame, instruction.location),
+                true,
             )?;
             match scheduled_call(scheduler.state, prepared)? {
                 Some(invocation) => spawn_scheduled(scheduler, invocation)?,
