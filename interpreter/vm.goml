@@ -114,6 +114,7 @@ struct Frame {
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
     block_arguments: Vec[Value],
+    map_iterators: Vec[MapIterator],
     block: Ref[bytecode::BlockId],
     frame_cell_checkpoint: isize,
     deferred: Vec[PreparedCall],
@@ -129,6 +130,7 @@ struct FrameSlots {
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
     block_arguments: Vec[Value],
+    map_iterators: Vec[MapIterator],
     block: Ref[bytecode::BlockId],
     deferred: Vec[PreparedCall],
 }
@@ -139,26 +141,27 @@ struct FrameCallResult {
 }
 
 struct MapEntry {
-    hash: u64,
     key: Value,
-    value: Ref[Value],
-    active: Ref[bool],
+    value: Value,
+    generation: isize,
     next: isize,
 }
 
 struct MapValue {
-    key_type: go_types::TypeId,
-    value_type: go_types::TypeId,
     entries: Vec[MapEntry],
+    free: Vec[isize],
     buckets: HashMap[u64, isize],
+    generation: isize,
 }
 
 struct MapIterator {
+    register: isize,
     map: isize,
     key_type: go_types::TypeId,
     value_type: go_types::TypeId,
-    entries: Vec[isize],
-    cursor: Ref[isize],
+    generation: isize,
+    limit: isize,
+    cursor: isize,
 }
 
 enum NativeCallbackTarget {
@@ -194,7 +197,6 @@ struct VmState {
     memory: Memory,
     globals: Vec[CellId],
     maps: Vec[MapValue],
-    map_iterators: Vec[MapIterator],
     channels: Vec[ChannelValue],
     stdout: bytes::Bytes,
     stderr: bytes::Bytes,
@@ -418,6 +420,7 @@ fn take_frame_slots(
                 slots.locals.reserve(local_count)
             }
             slots.block_arguments.clear();
+            slots.map_iterators.clear();
             slots.owned_cells.clear();
             slots.deferred.clear();
             FrameSlots {
@@ -429,6 +432,7 @@ fn take_frame_slots(
                 locals: slots.locals,
                 owned_cells: slots.owned_cells,
                 block_arguments: slots.block_arguments,
+                map_iterators: slots.map_iterators,
                 block: slots.block,
                 deferred: slots.deferred,
             }
@@ -443,6 +447,7 @@ fn take_frame_slots(
                 locals: Vec::with_capacity(local_count),
                 owned_cells: Vec::new(),
                 block_arguments: Vec::new(),
+                map_iterators: Vec::new(),
                 block: Ref::new(bytecode::block_id(-1)),
                 deferred: Vec::new(),
             }
@@ -522,6 +527,7 @@ fn release_frame_slots(state: VmState, frame: Frame) -> () {
             locals: frame.locals,
             owned_cells: frame.owned_cells,
             block_arguments: frame.block_arguments,
+            map_iterators: frame.map_iterators,
             block: frame.block,
             deferred: frame.deferred,
         },
@@ -3256,13 +3262,8 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
         } else if id >= state.maps.len() {
             Result::Err("invalid map")
         } else {
-            let mut count = 0;
-            for entry in state.maps[id].entries {
-                if entry.active.get() {
-                    count += 1;
-                }
-            }
-            Result::Ok(count)
+            let map = state.maps[id];
+            Result::Ok(map.entries.len() - map.free.len())
         },
         Value::Host { type_id, value } => {
             let _ = channel_element_type(state.program.world, type_id)?;
@@ -3608,15 +3609,10 @@ fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result
     if capacity < 0 {
         return Result::Err("makemap: size out of range")
     }
-    let types = map_types(state.program.world, type_id)?;
+    let _ = map_types(state.program.world, type_id)?;
     let id = state.maps.len();
     state.maps.push(
-        MapValue {
-            key_type: types.0,
-            value_type: types.1,
-            entries: Vec::new(),
-            buckets: HashMap::new(),
-        },
+        MapValue { entries: Vec::new(), free: Vec::new(), buckets: HashMap::new(), generation: 0 },
     );
     Result::Ok(Value::Local(LocalValue::Map(id)))
 }
@@ -3730,22 +3726,26 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
     }
 }
 
-fn map_entry_index(state: VmState, value: MapValue, key: Value, hash: u64) -> Result[isize, string] {
-    let mut index = value.buckets.get(hash).unwrap_or(-1);
+fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Result[
+    (isize, isize),
+    string,
+] {
+    let mut index = map.buckets.get(hash).unwrap_or(-1);
+    let mut previous = -1;
     let mut visited = 0;
     while index >= 0 {
-        if index >= value.entries.len() || visited > value.entries.len() {
+        if index >= map.entries.len() || visited >= map.entries.len() {
             return Result::Err("invalid map bucket chain")
         }
-        let entry = value.entries[index];
-        if entry.hash == hash && entry.active.get()
-            && values_equal(state.program.world, entry.key, key)? {
-            return Result::Ok(index)
+        let entry = map.entries[index];
+        if values_equal(state.program.world, entry.key, key)? {
+            return Result::Ok((index, previous))
         }
+        previous = index;
         index = entry.next;
         visited += 1;
     }
-    Result::Ok(-1)
+    Result::Ok((-1, -1))
 }
 
 fn map_lookup(state: VmState, id: isize, key: Value, value_type: go_types::TypeId) -> Result[
@@ -3753,16 +3753,14 @@ fn map_lookup(state: VmState, id: isize, key: Value, value_type: go_types::TypeI
     string,
 ] {
     let hash = hash_value(state, key)?;
-    if id < 0 {
-        return Result::Ok((runtime_zero_value(state, value_type)?, false))
+    if id >= 0 {
+        let map = checked_map(state, id)?;
+        let (index, _) = map_entry_index(state, map, key, hash)?;
+        if index >= 0 {
+            return Result::Ok((copy_value(map.entries[index].value), true))
+        }
     }
-    let value = checked_map(state, id)?;
-    let index = map_entry_index(state, value, key, hash)?;
-    if index < 0 {
-        Result::Ok((runtime_zero_value(state, value_type)?, false))
-    } else {
-        Result::Ok((copy_value(value.entries[index].value.get()), true))
-    }
+    Result::Ok((runtime_zero_value(state, value_type)?, false))
 }
 
 fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), string] {
@@ -3771,24 +3769,32 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
     }
     let hash = hash_value(state, key)?;
     let map = checked_map(state, id)?;
-    let index = map_entry_index(state, map, key, hash)?;
-    if index < 0 {
-        let next = map.buckets.get(hash).unwrap_or(-1);
-        let entry = map.entries.len();
-        map.entries.push(
-            MapEntry {
-                hash,
-                key: copy_value(key),
-                value: Ref::new(copy_value(value)),
-                active: Ref::new(true),
-                next,
-            },
-        );
-        map.buckets.set(hash, entry)
-    } else {
-        map.entries[index].value.set(copy_value(value));
-        map.entries[index].active.set(true);
+    let (index, _) = map_entry_index(state, map, key, hash)?;
+    if index >= 0 {
+        map.entries[index].key = copy_value(key);
+        map.entries[index].value = copy_value(value);
+        return Result::Ok(())
     }
+    let generation = map.generation + 1;
+    state.maps[id].generation = generation;
+    let entry = MapEntry {
+        key: copy_value(key),
+        value: copy_value(value),
+        generation,
+        next: map.buckets.get(hash).unwrap_or(-1),
+    };
+    let slot = match map.free.pop() {
+        Some(index) => {
+            map.entries[index] = entry;
+            index
+        },
+        None => {
+            let index = map.entries.len();
+            map.entries.push(entry);
+            index
+        },
+    };
+    map.buckets.set(hash, slot);
     Result::Ok(())
 }
 
@@ -3798,20 +3804,35 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
         return Result::Ok(())
     }
     let map = checked_map(state, id)?;
-    let index = map_entry_index(state, map, key, hash)?;
+    let (index, previous) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
-        map.entries[index].active.set(false)
+        let next = map.entries[index].next;
+        if previous >= 0 {
+            map.entries[previous].next = next;
+        } else if next >= 0 {
+            map.buckets.set(hash, next)
+        } else {
+            map.buckets.remove(hash)
+        }
+        map.entries[index] = MapEntry {
+            key: Value::Local(LocalValue::Unit),
+            value: Value::Local(LocalValue::Unit),
+            generation: 0,
+            next: -1,
+        };
+        map.free.push(index)
     }
     Result::Ok(())
 }
 
 fn clear_map(state: VmState, id: isize) -> Result[(), string] {
-    if id < 0 {
-        return Result::Ok(())
-    }
-    let map = checked_map(state, id)?;
-    for entry in map.entries {
-        entry.active.set(false)
+    if id >= 0 {
+        let map = checked_map(state, id)?;
+        if map.entries.len() > map.free.len() {
+            map.entries.clear();
+            map.free.clear();
+            state.maps[id].buckets = HashMap::new();
+        }
     }
     Result::Ok(())
 }
@@ -3847,46 +3868,58 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
 
 fn new_map_iterator(
     state: VmState,
+    frame: Frame,
+    register: isize,
     id: isize,
     key_type: go_types::TypeId,
     value_type: go_types::TypeId,
 ) -> Result[isize, string] {
-    let entries: Vec[isize] = Vec::new();
-    if id >= 0 {
+    let (generation, limit) = if id < 0 {
+        (0, 0)
+    } else {
         let map = checked_map(state, id)?;
-        for index in 0..map.entries.len() {
-            if map.entries[index].active.get() {
-                entries.push(index)
-            }
+        (map.generation, map.entries.len())
+    };
+    let iterator = MapIterator {
+        register,
+        map: id,
+        key_type,
+        value_type,
+        generation,
+        limit,
+        cursor: 0,
+    };
+    for index in 0..frame.map_iterators.len() {
+        if frame.map_iterators[index].register == register {
+            frame.map_iterators[index] = iterator;
+            return Result::Ok(index)
         }
     }
-    let iterator = state.map_iterators.len();
-    state.map_iterators.push(
-        MapIterator { map: id, key_type, value_type, entries, cursor: Ref::new(0) },
-    );
-    Result::Ok(iterator)
+    let index = frame.map_iterators.len();
+    frame.map_iterators.push(iterator);
+    Result::Ok(index)
 }
 
-fn map_iterator_next(state: VmState, id: isize) -> Result[(Value, Value, bool), string] {
-    if id < 0 || id >= state.map_iterators.len() {
+fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
+    (Value, Value, bool),
+    string,
+] {
+    if id < 0 || id >= frame.map_iterators.len() {
         return Result::Err("invalid map iterator")
     }
-    let iterator = state.map_iterators[id];
-    while iterator.cursor.get() < iterator.entries.len() {
-        let index = iterator.cursor.get();
-        iterator.cursor.set(index + 1);
-        let entry_index = iterator.entries[index];
+    let iterator = frame.map_iterators[id];
+    if iterator.cursor < iterator.limit {
         let map = checked_map(state, iterator.map)?;
-        if entry_index >= 0 && entry_index < map.entries.len()
-            && map.entries[entry_index].active.get() {
-            return Result::Ok(
-                (
-                    copy_value(map.entries[entry_index].key),
-                    copy_value(map.entries[entry_index].value.get()),
-                    true,
-                ),
-            )
+        let mut index = iterator.cursor;
+        while index < iterator.limit && index < map.entries.len() {
+            let entry = map.entries[index];
+            index += 1;
+            if entry.generation > 0 && entry.generation <= iterator.generation {
+                frame.map_iterators[id].cursor = index;
+                return Result::Ok((copy_value(entry.key), copy_value(entry.value), true))
+            }
         }
+        frame.map_iterators[id].cursor = iterator.limit;
     }
     Result::Ok(
         (
@@ -6716,7 +6749,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             Value::Local(LocalValue::Map(id)) => {
                 let map_type = state.program.functions[frame.function.value].register_types[map.value];
                 let types = map_types(state.program.world, map_type)?;
-                let iterator = new_map_iterator(state, id, types.0, types.1)?;
+                let iterator = new_map_iterator(state, frame, target.value, id, types.0, types.1)?;
                 set_register(
                     frame,
                     target,
@@ -6730,7 +6763,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             _ => Result::Err("map iterator target is not a map"),
         },
         bytecode::InstructionKind::MapIterNext { key, value, ok, iterator } => {
-            let next = map_iterator_next(state, integer_host(register(frame, iterator)?)?)?;
+            let next = map_iterator_next(state, frame, integer_host(register(frame, iterator)?)?)?;
             set_register(frame, key, next.0)?;
             if let Some(target) = value {
                 set_register(frame, target, next.1)?
@@ -9008,6 +9041,7 @@ fn failed_frame_call(message: string) -> FrameCallResult {
             locals: Vec::new(),
             owned_cells: Vec::new(),
             block_arguments: Vec::new(),
+            map_iterators: Vec::new(),
             block: Ref::new(bytecode::block_id(-1)),
             frame_cell_checkpoint: -1,
             deferred: Vec::new(),
@@ -9161,6 +9195,7 @@ fn frame_for_call(
             locals,
             owned_cells,
             block_arguments: slots.block_arguments,
+            map_iterators: slots.map_iterators,
             block: slots.block,
             frame_cell_checkpoint: checkpoint,
             deferred: slots.deferred,
@@ -9701,7 +9736,6 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         memory,
         globals: Vec::new(),
         maps: Vec::new(),
-        map_iterators: Vec::new(),
         channels: Vec::new(),
         stdout: bytes::Bytes::new(),
         stderr: bytes::Bytes::new(),
