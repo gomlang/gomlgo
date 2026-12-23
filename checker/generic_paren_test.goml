@@ -1,0 +1,36 @@
+package checker;
+
+#[test]
+fn parentheses_block_generic_function_inference_at_calls_and_assignments() -> () {
+    let prefix = "package p\nfunc id[T any](x T) T { return x }\nfunc g(f func(int) int) int { return f(1) }\n";
+    for statement in Vec::from_array(
+        [
+            "_ = (id)(1)",
+            "_ = ((id)[int])(1)",
+            "_ = g((id))",
+            "var x func(int) int = (id); _ = x",
+            "_ = (id[int])(1)",
+            "_ = g(id)",
+            "_ = g((id[int]))",
+        ],
+    ) {
+        check_source_diagnostics(prefix + "func f(){ " + statement + " }\n")
+    }
+}
+
+#[test]
+fn partial_function_instances_cannot_infer_across_parentheses() -> () {
+    let prefix = "package p\nfunc pair[A, B any](a A, b B) (A, B) { return a, b }\n";
+    for call in Vec::from_array(
+        ["pair[int]", "(pair[int])", "(pair[int,string])", "(pair)[int,string]"],
+    ) {
+        check_source_diagnostics(prefix + "func f(){ _, _ = " + call + "(1, \"x\") }\n")
+    }
+}
+
+#[test]
+fn conversions_require_generic_type_arguments_before_parentheses() -> () {
+    check_source_diagnostics(
+        "package p\ntype N[T ~int] int\nfunc f(){ n := 4; _ = ((N)[int])(n); _ = (N[int])(n) }\n",
+    )
+}
