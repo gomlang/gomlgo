@@ -2593,3 +2593,17 @@ fn refreshes_cycle_references_with_the_completed_constant() -> () {
     }
     testing::assert(found)
 }
+
+#[test]
+fn checks_map_key_comparability_after_each_statement() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f[T any](x T) { _ = map[T]bool{x:true}; _ = map[[]byte]int{5:1}; _ = make(map[func()]int) }\n",
+    )
+}
+
+#[test]
+fn interleaves_package_map_key_errors_with_deferred_bodies() -> () {
+    check_source_diagnostics(
+        "package p\nvar V map[[]int]int\nvar _ = missing\nfunc f() {\n    var x map[[]string]int\n    _ = missing2\n    _ = map[[]byte]int{5: 3}\n    _ = missing3\n}\ntype Bad = map[[]rune]int\nfunc g(src map[[]bool]string) { _ = missing4 }\nvar Z = map[map[[]int]int]int{}\n",
+    )
+}
