@@ -259,6 +259,14 @@ fn expect(parser: Parser, kind: token::Kind) -> token::Token {
     }
 }
 
+fn bounded_source_offset(parser: Parser, offset: isize) -> isize {
+    if offset > parser.source_len {
+        parser.source_len
+    } else {
+        offset
+    }
+}
+
 fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
     if at(parser, kind) {
         advance(parser)
@@ -273,7 +281,7 @@ fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
                 kind,
                 missing.literal,
                 missing.start,
-                missing.start + 1,
+                bounded_source_offset(parser, missing.start + 1),
                 true,
             ),
             _ => missing,
@@ -282,11 +290,7 @@ fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
 }
 
 fn report(parser: Parser, offset: isize, message: string) -> () {
-    let offset = if offset > parser.source_len {
-        parser.source_len
-    } else {
-        offset
-    };
+    let offset = bounded_source_offset(parser, offset);
     if parser.diagnostics.len() < DIAGNOSTIC_LIMIT {
         parser.diagnostics.push(diagnostic::make(message, offset))
     } else if !parser.diagnostic_limit_hit.get() {

@@ -118,7 +118,7 @@ fn parse_selector(parser: Parser, expression: ast::Node) -> ast::Node {
             if !token::equal(found.kind, token::Kind::Rbrace) && !eof(parser) {
                 let _ = advance(parser);
             }
-            missing_ident(found.start)
+            missing_ident(parser, found.start)
         };
         ast::typed_node(
             ast::Kind::SelectorExpr,
@@ -253,6 +253,10 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
     let (arguments, ellipsis) = parse_arguments(parser);
+    if ellipsis >= 0 && at(parser, token::Kind::Semicolon) && current(parser).synthetic {
+        report_missing_comma(parser, "argument list");
+        let _ = advance(parser);
+    }
     let right = expect_and_advance(parser, token::Kind::Rparen);
     parser.expr_level.set(saved_level);
     ast::typed_node(
@@ -269,18 +273,18 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
     )
 }
 
-fn parse_literal_element(parser: Parser) -> ast::Node {
-    let key = if at(parser, token::Kind::Lbrace) {
-        parse_composite_literal(parser, Option::None)
+fn parse_literal_value(parser: Parser, in_rhs: bool) -> ast::Node {
+    if at(parser, token::Kind::Lbrace) {
+        parse_composite_literal(parser, Option::None, in_rhs)
     } else {
-        parse_expression(parser)
-    };
+        parse_expression_in_context(parser, in_rhs)
+    }
+}
+
+fn parse_literal_element(parser: Parser, in_rhs: bool) -> ast::Node {
+    let key = parse_literal_value(parser, in_rhs);
     if let Some(colon) = eat(parser, token::Kind::Colon) {
-        let value = if at(parser, token::Kind::Lbrace) {
-            parse_composite_literal(parser, Option::None)
-        } else {
-            parse_expression(parser)
-        };
+        let value = parse_literal_value(parser, in_rhs);
         ast::typed_node(
             ast::Kind::KeyValueExpr,
             key.span.start,
@@ -292,7 +296,7 @@ fn parse_literal_element(parser: Parser) -> ast::Node {
     }
 }
 
-fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node]) -> ast::Node {
+fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node], in_rhs: bool) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrace);
     let saved_level = parser.expr_level.get();
     parser.expr_level.set(saved_level + 1);
@@ -300,7 +304,7 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node]) -> ast
     let errors = parser.diagnostics.len();
     while !at(parser, token::Kind::Rbrace) && !eof(parser) {
         let before = cursor_position(parser);
-        elements.push(parse_literal_element(parser));
+        elements.push(parse_literal_element(parser, in_rhs));
         let _ = consume_comma(parser, token::Kind::Rbrace, "composite literal");
         let _ = ensure_progress(parser, before, "composite literal");
     }
@@ -352,7 +356,7 @@ fn composite_literal_type(parser: Parser, expression: ast::Node) -> bool {
     allowed
 }
 
-fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
+fn parse_primary_expression(parser: Parser, initial: ast::Node, in_rhs: bool) -> ast::Node {
     let mut expression = initial;
     while !parser.depth_limit_hit.get() {
         expression = match peek(parser) {
@@ -360,7 +364,7 @@ fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
             Lbrack => parse_index_slice_or_instance(parser, expression),
             Lparen => parse_call(parser, expression),
             Lbrace => if composite_literal_type(parser, expression) {
-                parse_composite_literal(parser, Option::Some(expression))
+                parse_composite_literal(parser, Option::Some(expression), in_rhs)
             } else {
                 break
             },
@@ -395,10 +399,10 @@ fn receive_channel_type(parser: Parser, arrow: isize, operand: ast::Node) -> ast
     }
 }
 
-fn parse_unary_expression(parser: Parser) -> ast::Node {
+fn parse_unary_expression(parser: Parser, in_rhs: bool) -> ast::Node {
     if unary_first(peek(parser)) {
         let operator = advance(parser);
-        let operand = parse_unary_expression(parser);
+        let operand = parse_unary_expression(parser, in_rhs);
         if token::equal(operator.kind, token::Kind::Arrow)
             && ast::kind_equal(operand.kind, ast::Kind::ChanType) {
             receive_channel_type(parser, operator.start, operand)
@@ -422,7 +426,7 @@ fn parse_unary_expression(parser: Parser) -> ast::Node {
             )
         }
     } else {
-        parse_primary_expression(parser, parse_operand(parser))
+        parse_primary_expression(parser, parse_operand(parser), in_rhs)
     }
 }
 
@@ -457,7 +461,7 @@ fn parse_binary_expression(parser: Parser, initial: ast::Node, minimum: isize, i
             } else {
                 operator.kind
             };
-            let mut right = parse_unary_expression(parser);
+            let mut right = parse_unary_expression(parser, in_rhs);
             let next_precedence = precedence(peek(parser), in_rhs);
             if operator_precedence < next_precedence {
                 right = parse_binary_expression(parser, right, operator_precedence + 1, in_rhs);
@@ -486,7 +490,7 @@ fn parse_expression_in_context(parser: Parser, in_rhs: bool) -> ast::Node {
     if !enter_nesting(parser) {
         return bad_expr(current(parser).start, current(parser).start)
     }
-    let left = parse_unary_expression(parser);
+    let left = parse_unary_expression(parser, in_rhs);
     let result = parse_binary_expression(parser, left, 1, in_rhs);
     leave_nesting(parser);
     result

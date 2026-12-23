@@ -7,14 +7,14 @@ fn ident_node(value: token::Token) -> ast::Node {
     ast::ident(value.start, value.end, value.literal)
 }
 
-fn missing_ident(offset: isize) -> ast::Node {
-    ast::ident(offset, offset, "_")
+fn missing_ident(parser: Parser, offset: isize) -> ast::Node {
+    ast::ident(offset, bounded_source_offset(parser, offset + 1), "_")
 }
 
 fn parse_ident(parser: Parser) -> ast::Node {
     let name = expect_and_advance(parser, token::Kind::Ident);
     if name.synthetic {
-        missing_ident(name.start)
+        missing_ident(parser, name.start)
     } else {
         ident_node(name)
     }
