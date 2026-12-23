@@ -910,3 +910,50 @@ fn preserves_error_positions_in_incomplete_functions() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn avoids_cascading_errors_in_control_flow_headers() -> () {
+    for source in[
+        "if f()) {}",
+        "if true {} else ;",
+        "for ; ; i++) {}",
+        "switch f() true {}",
+        "switch x; y\n{ z",
+        "switch { case 0; default: }",
+        "select { if x: }",
+        "if var x=0; x<1 {}\nswitch var x=0; x {}\nfor var x=0; x<1; {}",
+    ] {
+        let source = "package p\nfunc f() { " + source + " }\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn recovers_labels_selectors_and_invalid_call_statements() -> () {
+    for source in[
+        "func f() { switch { case 1: 2: case 2: } }",
+        "func f() { switch { case 1: x,y: default: } }",
+        "func f() { x,y: f() }",
+        "func f() { select { case a += v,w: } }",
+        "func f() { g(f..3) }",
+        "func f() { x. }",
+        "func f() { go func() { out <- }() }\nfunc g() { defer func() { 1 + }() }",
+        "type S struct { []int }",
+    ] {
+        let source = "package p\n" + source + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn synchronizes_long_invalid_declarations_across_token_buffers() -> () {
+    let mut source = "package p\nreturn ";
+    for _ in 0..CURSOR_FUEL {
+        source = source + "x + ";
+    }
+    let source = source + "x\nvar y := 2\n";
+    assert_parser_diagnostics(source);
+    assert_streamed_diagnostics(source)
+}
