@@ -53,3 +53,63 @@ fn preserves_first_field_positions_and_promoted_selection_paths() -> () {
     testing::assert_eq(direct.index[0], 4);
     testing::assert(!direct.indirect)
 }
+
+#[test]
+fn same_parameter_conversions_do_not_require_a_common_underlying_type() -> () {
+    for constraint in Vec::from_array(
+        ["any", "comparable", "~int | ~[]byte", "~[]byte | ~[4]byte", "interface {m()}"],
+    ) {
+        check_source_diagnostics("package p\nfunc f[T " + constraint + "](x T) T { return T(x) }\n");
+        check_source_diagnostics(
+            "package p\nfunc f[T,U " + constraint + "](x T) U { return U(x) }\n",
+        )
+    }
+}
+
+#[test]
+fn unions_with_unrestricted_terms_can_be_ordinary_interfaces() -> () {
+    let prefix = "package p\ntype Any any\ntype B interface{ int | bool }\n";
+    for terms in Vec::from_array(
+        [
+            "Any | B",
+            "B | Any",
+            "int | any",
+            "any | int; ~int",
+            "B | ~string",
+            "any | int; comparable",
+        ],
+    ) {
+        check_source_diagnostics(prefix + "type U interface{" + terms + "}\nvar x U = 42\n")
+    }
+    check_source_diagnostics(
+        "package p\ntype T interface { f() *interface{T} }\nfunc f(){ type I interface { g() *interface{I} } }\n",
+    )
+}
+
+#[test]
+fn field_selection_follows_only_one_pointer_and_respects_method_shadowing() -> () {
+    let prefix = "package p\ntype E struct{ F, V int }\ntype S struct{ E }\nfunc (*S) F() {}\ntype P *S\ntype A = *S\n";
+    for receiver in Vec::from_array(["S", "*S", "**S", "P", "*P", "A", "*A"]) {
+        check_source_diagnostics(prefix + "func f(x " + receiver + "){ _ = x.F; _ = x.V }\n")
+    }
+    check_source_diagnostics("package p\ntype P *P\nfunc f(p P) { _ = p.missing }\n")
+}
+
+#[test]
+fn embedding_uses_resolved_aliases_and_recursive_pointer_bases() -> () {
+    for declaration in Vec::from_array(
+        [
+            "type I interface{}; type P = *I; type S struct{ P }",
+            "type P *int; type A = P; type S struct{ A }",
+            "type P = *int; type S struct{ P }",
+            "type P = **int; type S struct{ P }",
+            "type T *struct{ T }",
+            "type T *struct{ *T }",
+            "type T struct{ *T }",
+            "type T interface{ f(struct{ *T }) }",
+        ],
+    ) {
+        check_source_diagnostics("package p\n" + declaration + "\n");
+        check_source_diagnostics("package p\nfunc f(){ " + declaration + " }\n")
+    }
+}
