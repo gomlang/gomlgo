@@ -3,13 +3,45 @@ package typecheck_diff;
 use std::bytes;
 use std::env;
 use std::process;
-use std::text;
 use std::utf8;
 use utf8::BytesUtf8;
 
 pub const DEFAULT_ORACLE: string = "_artifact/gomlgo/oracle";
 
+#[go_ffi("unicode/utf8", "Valid")]
+extern fn valid_utf8(value: Slice[byte]) -> bool;
+
+#[go_ffi("gomlgo/rawstring", "FromBytes")]
+extern fn string_from_bytes(value: Slice[byte]) -> string;
+
+#[go_ffi("strings", "IndexByte")]
+extern fn index_byte(value: string, target: byte) -> isize;
+
+fn indexed_lines(value: string) -> Vec[string] {
+    let lines: Vec[string] = Vec::new();
+    let mut start = 0;
+    while start < value.byte_len() {
+        let position = index_byte(value.byte_slice(start, value.byte_len()), b'\n');
+        let end = if position < 0 {
+            value.byte_len()
+        } else {
+            start + position
+        };
+        let bound = if end > start && value.byte_get(end - 1) == b'\r' {
+            end - 1
+        } else {
+            end
+        };
+        lines.push(value.byte_slice(start, bound));
+        start = end + 1;
+    }
+    lines
+}
+
 fn bytes_to_string(value: bytes::Bytes) -> Result[string, string] {
+    if valid_utf8(value.as_slice()) {
+        return Result::Ok(string_from_bytes(value.as_slice()))
+    }
     value.to_string_utf8().map_err(|error| error.to_string())
 }
 
@@ -38,7 +70,7 @@ pub fn run_check(value: CheckRequest) -> Result[CheckResponse, string] {
 }
 
 pub fn run_indexed_check(value: CheckRequest) -> Result[(CheckResponse, Vec[string]), string] {
-    let lines = text::lines(
+    let lines = indexed_lines(
         invoke(oracle_path(), "type-check-indexed", encode_check_request(value))?,
     );
     if lines.len() < 2 {

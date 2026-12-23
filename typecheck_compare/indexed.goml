@@ -3,14 +3,31 @@ package typecheck_compare;
 use gomlgo::checker;
 use gomlgo::typecheck_diff;
 use std::json;
-use json::Deserialize;
 
-#[derive(Deserialize)]
 struct FactBatch {
     section: string,
-    #[serde(rename = "final")]
     last: bool,
     rows: Vec[json::Value],
+}
+
+fn parse_fact_batch(line: string) -> Result[FactBatch, string] {
+    let value = json::parse(line)?;
+    let json::Value::Object(fields) = value else {
+        return Result::Err("expected indexed fact batch")
+    };
+    if fields.len() != 3 {
+        return Result::Err("invalid indexed batch fields")
+    }
+    let section = json::as_string(json::field(value, "section").ok_or("missing batch section")?).ok_or(
+        "invalid batch section",
+    )?;
+    let last = json::as_bool(json::field(value, "final").ok_or("missing final flag")?).ok_or(
+        "invalid final flag",
+    )?;
+    let rows = json::as_array(json::field(value, "rows").ok_or("missing batch rows")?).ok_or(
+        "invalid batch rows",
+    )?;
+    Result::Ok(FactBatch { section, last, rows })
 }
 
 struct IndexedCheck {
@@ -88,7 +105,7 @@ fn compare_indexed_section(check: IndexedCheck, name: string, actual: Vec[json::
     while check.position.get() < check.lines.len() {
         let line = check.position.get();
         check.position.set(line + 1);
-        let batch: FactBatch = json::from_string(check.lines[line])?;
+        let batch = parse_fact_batch(check.lines[line])?;
         if batch.section != name {
             return Result::Err(f"{file}: expected {name} section, got {batch.section}")
         }
