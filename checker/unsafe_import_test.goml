@@ -1,0 +1,38 @@
+package checker;
+
+use std::testing;
+
+#[test]
+fn dot_imported_builtins_mark_only_the_file_that_uses_them() -> () {
+    let result = check(
+        default_config(),
+        PackageInput {
+            path: "example/p",
+            files: Vec::from_array(
+                [
+                    source_file("a.go", "package p\nimport . \"unsafe\"\nvar X = Sizeof(0)\n"),
+                    source_file("b.go", "package p\nimport . \"unsafe\"\nvar Y = 1\n"),
+                ],
+            ),
+        },
+    );
+    testing::assert_eq(result.diagnostics.len(), 1);
+    testing::assert_eq(result.diagnostics[0].file, "b.go");
+    testing::assert_eq(result.diagnostics[0].message, "\"unsafe\" imported and not used")
+}
+
+#[test]
+fn dot_imports_work_with_direct_and_parenthesized_unsafe_calls() -> () {
+    check_source_diagnostics(
+        "package p\nimport . \"unsafe\"\nvar x byte\nvar _ = Sizeof(x)\nvar _ = (Alignof)(x)\n",
+    );
+    check_source_diagnostics("package p\nimport . \"unsafe\"\nvar b []byte\nvar _ = SliceData(b)\n")
+}
+
+#[test]
+fn qualified_builtins_cannot_be_used_as_values() -> () {
+    check_source_diagnostics("package p\nimport \"unsafe\"\nvar _ = unsafe.Sizeof\n");
+    check_source_diagnostics(
+        "package p\nimport u \"unsafe\"\nvar _ = (u.Sizeof)\nvar _ = u.Sizeof[byte]\nvar _ = *u.Slice\n",
+    )
+}
