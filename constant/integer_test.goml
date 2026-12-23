@@ -73,3 +73,27 @@ fn negative_right_shifts_round_only_when_discarding_nonzero_bits() -> () {
     testing::assert_eq(integer_to_string(integer_shift_right(wide, 2147483647)), "-1");
     testing::assert_eq(integer_to_string(wide), "-18446744073709551619")
 }
+
+#[test]
+fn decimal_integer_formatting_keeps_signs_across_word_boundaries() -> () {
+    for text in[
+        "0",
+        "7",
+        "-7",
+        "-9223372036854775807",
+        "-9223372036854775808",
+        "-9223372036854775809",
+        "18446744073709551615",
+        "-18446744073709551615",
+        "-18446744073709551616",
+        "-79228162514264337593543950335",
+        "-1000000000000000000000000000000000001",
+        "-9000000000000000000000000000000000000000000000000000000000000001",
+    ] {
+        let value = parse_integer(text);
+        let saved = integer_copy(value);
+        testing::assert_eq(integer_to_string(value), text);
+        testing::assert_eq(integer_compare(value, saved), 0);
+        testing::assert_eq(integer_to_string(value), text)
+    }
+}
