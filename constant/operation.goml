@@ -186,6 +186,35 @@ pub fn constant_mul(left: ConstValue, right: ConstValue) -> ConstValue {
     }
 }
 
+fn integer_division(left: BigInt, right: BigInt, remainder: bool) -> ConstValue {
+    if left.magnitude.limbs.len() <= 2 && right.magnitude.limbs.len() <= 2 {
+        let x = natural_low64(left.magnitude);
+        let y = natural_low64(right.magnitude);
+        if right.sign == 0 || y == 0.to_u64() {
+            return ConstValue::Unknown
+        }
+        if remainder {
+            return ConstValue::Int(integer_from_parts(left.sign, natural_from_uint64(x % y)))
+        }
+        if left.sign < 0 && right.sign < 0 && x == 1.to_u64() << 63 && y == 1.to_u64() {
+            return ConstValue::Int(integer_copy(left))
+        }
+        return ConstValue::Int(
+            integer_from_parts(left.sign * right.sign, natural_from_uint64(x / y)),
+        )
+    }
+    match integer_quo_rem(left, right) {
+        Ok(value) => ConstValue::Int(
+            if remainder {
+                value.1
+            } else {
+                value.0
+            },
+        ),
+        Err(_) => ConstValue::Unknown,
+    }
+}
+
 pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
     if has_complex(left) || has_complex(right) {
         return divide_complex_values(left, right)
@@ -194,10 +223,7 @@ pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
         return binary_float_operation(left, right, binary_float_div)
     }
     match (left, right) {
-        (ConstValue::Int(left), ConstValue::Int(right)) => match integer_quo_rem(left, right) {
-            Ok(value) => ConstValue::Int(value.0),
-            Err(_) => ConstValue::Unknown,
-        },
+        (ConstValue::Int(left), ConstValue::Int(right)) => integer_division(left, right, false),
         (left, right) => match (constant_to_rational(left), constant_to_rational(right)) {
             (Some(left), Some(right)) => match rational_div(left, right) {
                 Ok(value) => real_result(value),
@@ -210,10 +236,7 @@ pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
 
 pub fn constant_rem(left: ConstValue, right: ConstValue) -> ConstValue {
     match (constant_to_integer(left), constant_to_integer(right)) {
-        (Some(left), Some(right)) => match integer_quo_rem(left, right) {
-            Ok(value) => ConstValue::Int(value.1),
-            Err(_) => ConstValue::Unknown,
-        },
+        (Some(left), Some(right)) => integer_division(left, right, true),
         _ => ConstValue::Unknown,
     }
 }
