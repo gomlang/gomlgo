@@ -5,6 +5,7 @@ const memory_cell_block_size: isize = 4096;
 pub struct Memory {
     pub cells: Vec[Vec[Value]],
     pub length: Ref[isize],
+    heap_count: Ref[isize],
     frame_cells: Vec[Value],
     reusable_cells: Vec[isize],
 }
@@ -13,6 +14,7 @@ pub fn new_memory() -> Memory {
     Memory {
         cells: Vec::new(),
         length: Ref::new(0),
+        heap_count: Ref::new(0),
         frame_cells: Vec::new(),
         reusable_cells: Vec::new(),
     }
@@ -99,10 +101,10 @@ fn bool_backing(memory: Memory, place: Place) -> Option[Vec[bool]] {
         Some(projections) => projections.is_empty(),
         None => true,
     };
-    if !root || !cell_valid(memory, place.root.value) {
+    if !root {
         Option::None
     } else {
-        match cell_value(memory, place.root.value) {
+        match root_value(memory, place)? {
             Value::Local(LocalValue::BoolBacking(elements)) => Option::Some(elements),
             _ => Option::None,
         }
@@ -153,7 +155,39 @@ fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] 
 }
 
 pub fn root_place(cell: CellId) -> Place {
-    Place { root: cell, projections: Option::None, byte_address: 0.to_u64() }
+    Place { root: cell, storage: Option::None, projections: Option::None, byte_address: 0.to_u64() }
+}
+
+fn heap_place(memory: Memory, value: Value) -> Place {
+    let index = memory.heap_count.get();
+    memory.heap_count.set(index + 1);
+    Place {
+        root: cell_id(index),
+        storage: Option::Some(Ref::new(copy_value(value))),
+        projections: Option::None,
+        byte_address: 0.to_u64(),
+    }
+}
+
+fn projected_place(base: Place, projections: Option[Vec[Projection]]) -> Place {
+    Place { root: base.root, storage: base.storage, projections, byte_address: 0.to_u64() }
+}
+
+fn root_value(memory: Memory, place: Place) -> Option[Value] {
+    match place.storage {
+        Some(storage) => Option::Some(storage.get()),
+        None if cell_valid(memory, place.root.value) => Option::Some(
+            cell_value(memory, place.root.value),
+        ),
+        None => Option::None,
+    }
+}
+
+fn update_root(memory: Memory, place: Place, value: Value) -> () {
+    match place.storage {
+        Some(storage) => storage.set(value),
+        None => set_cell_value(memory, place.root.value, value),
+    }
 }
 
 fn projection_count(value: Option[Vec[Projection]]) -> isize {
@@ -179,21 +213,21 @@ pub fn field_place(base: Place, indices: Vec[isize]) -> Place {
     for index in indices {
         projections.push(Projection::Field(index))
     }
-    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
+    projected_place(base, Option::Some(projections))
 }
 
 pub fn index_place(base: Place, index: isize) -> Place {
     let projections: Vec[Projection] = Vec::with_capacity(projection_count(base.projections) + 1);
     append_projections(projections, base.projections);
     projections.push(Projection::Index(index));
-    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
+    projected_place(base, Option::Some(projections))
 }
 
 fn canonical_address(memory: Memory, place: Place) -> Place {
     let Some(projections) = place.projections else {
         return place
     };
-    if projections.len() != 1 || !cell_valid(memory, place.root.value) {
+    if projections.len() != 1 {
         return place
     }
     let index = match projections[0] {
@@ -201,11 +235,12 @@ fn canonical_address(memory: Memory, place: Place) -> Place {
         Projection::Array(view) => view.offset,
         _ => return place,
     };
-    let Value::Local(LocalValue::ByteBacking(elements)) = cell_value(memory, place.root.value) else {
+    let Some(Value::Local(LocalValue::ByteBacking(elements))) = root_value(memory, place) else {
         return place
     };
     Place {
         root: place.root,
+        storage: place.storage,
         projections: place.projections,
         byte_address: byte_slice_address(elements, index),
     }
@@ -282,10 +317,9 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
 }
 
 pub fn borrow_place(memory: Memory, place: Place) -> Result[Value, string] {
-    if !cell_valid(memory, place.root.value) {
+    let Some(value) = root_value(memory, place) else {
         return Result::Err(f"invalid cell {place.root.value}")
-    }
-    let value = cell_value(memory, place.root.value);
+    };
     match place.projections {
         Some(projections) => borrow_projection(memory, value, projections, 0),
         None => Result::Ok(value),
@@ -390,24 +424,13 @@ fn store_projection(
 }
 
 pub fn store_place(memory: Memory, place: Place, value: Value) -> Result[(), string] {
-    if !cell_valid(memory, place.root.value) {
+    let Some(current) = root_value(memory, place) else {
         return Result::Err(f"invalid cell {place.root.value}")
-    }
-    match place.projections {
-        Some(projections) => {
-            let updated = store_projection(
-                memory,
-                cell_value(memory, place.root.value),
-                projections,
-                0,
-                value,
-            )?;
-            set_cell_value(memory, place.root.value, updated);
-            Result::Ok(())
-        },
-        None => {
-            set_cell_value(memory, place.root.value, copy_value(value));
-            Result::Ok(())
-        },
-    }
+    };
+    let updated = match place.projections {
+        Some(projections) => store_projection(memory, current, projections, 0, value)?,
+        None => copy_value(value),
+    };
+    update_root(memory, place, updated);
+    Result::Ok(())
 }

@@ -3329,6 +3329,9 @@ fn hash_place(value: Place) -> u64 {
         return hash_mix(2.to_u64(), value.byte_address)
     }
     let mut result = hash_mix(0x14650fb0739d0383.to_u64(), value.root.value.to_u64());
+    if value.storage.is_some() {
+        result = hash_mix(result, 4.to_u64());
+    }
     if let Some(projections) = value.projections {
         for projection in projections {
             result = match projection {
@@ -4297,7 +4300,7 @@ fn sliced_value(
             if low < 0 || high < low || maximum < high || maximum > elements.len() {
                 return Result::Err("slice bounds out of range")
             }
-            let cell = allocate_cell(
+            let place = heap_place(
                 state.memory,
                 Value::Local(LocalValue::Aggregate { type_id, elements, host }),
             );
@@ -4306,7 +4309,7 @@ fn sliced_value(
                     LocalValue::Slice(
                         SliceValue {
                             element_type: state.program.world.invalid,
-                            backing: Option::Some(root_place(cell)),
+                            backing: Option::Some(place),
                             offset: low,
                             length: high - low,
                             capacity: maximum - low,
@@ -5372,7 +5375,11 @@ fn dynamic_native_prepared(
 }
 
 fn pointer_projection_key(value: Place) -> string {
-    let mut result = "";
+    let mut result = if value.storage.is_some() {
+        "h"
+    } else {
+        ""
+    };
     if let Some(projections) = value.projections {
         for projection in projections {
             result += match projection {
@@ -6039,9 +6046,10 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             pointer,
         )? {
             Value::Local(LocalValue::Pointer(Some(place))) => {
-                match place.projections {
-                    Some(_) => set_place(frame, target, RuntimePlace::Local(place)),
-                    None => set_root_place(frame, target, place.root),
+                if place.storage.is_none() && place.projections.is_none() {
+                    set_root_place(frame, target, place.root)
+                } else {
+                    set_place(frame, target, RuntimePlace::Local(place))
                 }
             },
             Value::Local(LocalValue::Pointer(None)) => Result::Err(
@@ -6420,12 +6428,8 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 Some(value) => register(frame, value)?,
                 None => runtime_zero_value(state, type_id)?,
             };
-            let cell = allocate_cell(state.memory, value);
-            set_register(
-                frame,
-                target,
-                Value::Local(LocalValue::Pointer(Option::Some(root_place(cell)))),
-            )
+            let place = heap_place(state.memory, value);
+            set_register(frame, target, Value::Local(LocalValue::Pointer(Option::Some(place))))
         },
         bytecode::InstructionKind::MakeSlice { target, type_id, length, capacity } => set_register(
             frame,

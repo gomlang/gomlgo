@@ -123,16 +123,10 @@ fn slice_with_backing(
     length: isize,
     capacity: isize,
 ) -> Value {
-    let cell = allocate_cell(memory, Value::Local(backing));
+    let place = heap_place(memory, Value::Local(backing));
     Value::Local(
         LocalValue::Slice(
-            SliceValue {
-                element_type,
-                backing: Option::Some(root_place(cell)),
-                offset: 0,
-                length,
-                capacity,
-            },
+            SliceValue { element_type, backing: Option::Some(place), offset: 0, length, capacity },
         ),
     )
 }
@@ -141,10 +135,10 @@ fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {
     let Some(place) = slice.backing else {
         return Option::None
     };
-    if place.projections.is_some() || !cell_valid(memory, place.root.value) {
+    if place.projections.is_some() {
         return Option::None
     }
-    match cell_value(memory, place.root.value) {
+    match root_value(memory, place)? {
         Value::Local(LocalValue::ByteBacking(elements)) => Option::Some(elements),
         _ => Option::None,
     }
@@ -180,20 +174,20 @@ fn array_backing(place: Place) -> Place {
         return place
     };
     if projections.len() <= 1 {
-        return root_place(place.root)
+        return projected_place(place, Option::None)
     }
     let prefix: Vec[Projection] = Vec::with_capacity(projections.len() - 1);
     for index in 0..projections.len() - 1 {
         prefix.push(projections[index])
     }
-    Place { root: place.root, projections: Option::Some(prefix), byte_address: 0.to_u64() }
+    projected_place(place, Option::Some(prefix))
 }
 
 fn array_place(base: Place, view: ArrayView) -> Place {
     let projections: Vec[Projection] = Vec::with_capacity(projection_count(base.projections) + 1);
     append_projections(projections, base.projections);
     projections.push(Projection::Array(view));
-    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
+    projected_place(base, Option::Some(projections))
 }
 
 fn convert_slice_array(
