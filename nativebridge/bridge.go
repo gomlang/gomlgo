@@ -873,6 +873,53 @@ func Uint64SliceStorage(value any) []uint64 {
 	return sliceStorage[uint64](value)
 }
 
+type complexWord interface {
+	int32 | uint64
+}
+
+func complexSliceLayout[T complexWord](typ reflect.Type) bool {
+	if typ == nil || typ.Kind() != reflect.Slice {
+		return false
+	}
+	element := typ.Elem()
+	word := reflect.TypeFor[T]()
+	return (element.Kind() == reflect.Complex64 || element.Kind() == reflect.Complex128) &&
+		element.Size() == 2*word.Size() && element.Align() == word.Align()
+}
+
+func NewComplexStorageSlice[T complexWord](storage []T, length int, key string) any {
+	if length < 0 || length > len(storage)/2 || len(storage)%2 != 0 {
+		return reflect.Value{}
+	}
+	target, err := typeForKey(key)
+	if err != nil || !complexSliceLayout[T](target) {
+		return reflect.Value{}
+	}
+	if len(storage) == 0 {
+		return reflect.MakeSlice(target, 0, 0)
+	}
+	view := reflect.SliceAt(target.Elem(), reflect.ValueOf(storage).UnsafePointer(), len(storage)/2)
+	return view.Slice(0, length)
+}
+
+func complexSliceWords[T complexWord](value any) []T {
+	source, ok := reflectedValue(value)
+	if !ok {
+		return nil
+	}
+	source = indirectInterface(source)
+	if !source.IsValid() || !source.CanInterface() || !complexSliceLayout[T](source.Type()) || source.IsNil() || source.Cap() > int(^uint(0)>>1)/2 {
+		return nil
+	}
+	if source.Cap() == 0 {
+		return []T{}
+	}
+	return reflect.SliceAt(reflect.TypeFor[T](), source.UnsafePointer(), source.Cap()*2).Interface().([]T)
+}
+
+func Complex64SliceStorage(value any) []int32   { return complexSliceWords[int32](value) }
+func Complex128SliceStorage(value any) []uint64 { return complexSliceWords[uint64](value) }
+
 func StorageAddress[T storageWord](storage []T, index int) uint64 {
 	if index < 0 || index >= len(storage) {
 		return 0
