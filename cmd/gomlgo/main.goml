@@ -244,6 +244,7 @@ fn bridge_sources(module_root: string) -> Result[Vec[native::GeneratedFile], str
 
 fn native_image(
     program: bytecode::BytecodeProgram,
+    manifest: native::Manifest,
     files: Vec[string],
     toolchain: execution::GoToolchain,
 ) -> Result[string, string] {
@@ -276,7 +277,7 @@ fn native_image(
             bridge_sources: bridge_sources(module_root)?,
             image_sources,
         },
-        bytecode::native_manifest(program)?,
+        manifest,
     )?;
     native::build_execution_image(plan)
 }
@@ -310,13 +311,20 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
         process::exit(1);
         return
     };
-    if !program.native_calls.is_empty() && env::var_structured(EXECUTION_IMAGE_ENV).is_err() {
-        let catalog_installed = match bytecode::native_manifest(program) {
-            Ok(manifest) => native::install_catalog(manifest),
-            Err(_) => false,
+    let needs_native_link = !program.native_calls.is_empty() || !program.native_types.is_empty()
+        || !program.native_initialization_packages.is_empty();
+    if needs_native_link && env::var_structured(EXECUTION_IMAGE_ENV).is_err() {
+        let manifest = match bytecode::native_manifest(program) {
+            Ok(value) => value,
+            Err(message) => {
+                fail("native link failed: " + message);
+                return
+            },
         };
-        if !catalog_installed {
-            let image = match native_image(program, sources, toolchain) {
+        let needs_bindings = !manifest.calls.is_empty() || !manifest.types.is_empty()
+            || !manifest.globals.is_empty();
+        if needs_bindings && !native::install_catalog(manifest) {
+            let image = match native_image(program, manifest, sources, toolchain) {
                 Ok(value) => value,
                 Err(message) => {
                     fail("native link failed: " + message);

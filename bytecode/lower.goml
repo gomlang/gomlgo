@@ -1165,6 +1165,54 @@ fn pointer_to_array(builder: FunctionBuilder, type_id: go_types::TypeId) -> bool
     }
 }
 
+fn native_variable(builder: FunctionBuilder, object: go_types::ObjectId) -> bool {
+    if builder.object_globals[object.value].is_some() {
+        return false
+    }
+    let value = builder.world.objects[object.value];
+    match value.owner {
+        Some(owner) => owner.value != builder.package_id.value && value.exported,
+        None => false,
+    }
+}
+
+fn variable_place(builder: FunctionBuilder, node: syntax::NodeId, object: go_types::ObjectId) -> Result[
+    PlaceId,
+    string,
+] {
+    if object.value < 0 || object.value >= builder.world.objects.len() {
+        return Result::Err("variable object is outside the world")
+    }
+    let value = builder.world.objects[object.value];
+    if value.kind != go_types::ObjectKind::Var {
+        return Result::Err("object is not a variable")
+    }
+    if let Some(global) = builder.object_globals[object.value] {
+        return global_place(builder, node, global)
+    }
+    if native_variable(builder, object) {
+        let owner = value.owner.ok_or("native global has no package owner")?;
+        let path = builder.world.packages[owner.value].path;
+        return Result::Err("native package variable " + path + "." + value.name + " is read-only")
+    }
+    local_place(builder, node, object_local(builder, object)?)
+}
+
+fn load_variable(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    object: go_types::ObjectId,
+    type_id: go_types::TypeId,
+) -> Result[RegisterId, string] {
+    if native_variable(builder, object) {
+        let target = new_register(builder, type_id);
+        emit(builder, node, InstructionKind::NativeGlobalLoad { target, object })?;
+        Result::Ok(target)
+    } else {
+        emit_load(builder, node, variable_place(builder, node, object)?, type_id)
+    }
+}
+
 fn lower_place(builder: FunctionBuilder, node: syntax::NodeId) -> Result[Option[PlaceId], string] {
     match node_kind(builder, node) {
         syntax::SyntaxKind::Ident { name_pos: _, name } => if name == "_" {
@@ -1174,19 +1222,7 @@ fn lower_place(builder: FunctionBuilder, node: syntax::NodeId) -> Result[Option[
                 Ok(fact_index) => builder.index.uses[fact_index].object,
                 Err(_) => definition_object(builder, node)?,
             }.ok_or("identifier has no variable object")?;
-            if object.value < 0 || object.value >= builder.world.objects.len() {
-                return Result::Err("identifier object is outside the world")
-            }
-            if builder.world.objects[object.value].kind != go_types::ObjectKind::Var {
-                return Result::Err("identifier is not a variable")
-            }
-            match builder.object_globals[object.value] {
-                Some(global) => Result::Ok(Option::Some(global_place(builder, node, global)?)),
-                None => {
-                    let local = object_local(builder, object)?;
-                    Result::Ok(Option::Some(local_place(builder, node, local)?))
-                },
-            }
+            Result::Ok(Option::Some(variable_place(builder, node, object)?))
         },
         syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ } => {
             lower_place(builder, expression)
@@ -1200,12 +1236,7 @@ fn lower_place(builder: FunctionBuilder, node: syntax::NodeId) -> Result[Option[
         syntax::SyntaxKind::SelectorExpr { expression, selector } => {
             if execution::require_selection(builder.index, node).is_err() {
                 let object = use_object(builder, selector)?;
-                if object.value >= 0 && object.value < builder.object_globals.len() {
-                    if let Some(global) = builder.object_globals[object.value] {
-                        return Result::Ok(Option::Some(global_place(builder, node, global)?))
-                    }
-                }
-                return Result::Err("package selector is not an interpreted variable")
+                return Result::Ok(Option::Some(variable_place(builder, node, object)?))
             }
             let selection = execution::require_selection(builder.index, node)?;
             let expression_type = node_type(builder, expression)?;
@@ -2657,14 +2688,9 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
                     return Result::Err("identifier object is outside the world")
                 }
                 match builder.world.objects[object.value].kind {
-                    go_types::ObjectKind::Var => {
-                        let place = lower_place(builder, node)?.ok_or(
-                            "blank identifier has no value",
-                        )?;
-                        Result::Ok(
-                            Vec::from_array([emit_load(builder, node, place, fact.type_id)?]),
-                        )
-                    },
+                    go_types::ObjectKind::Var => Result::Ok(
+                        Vec::from_array([load_variable(builder, node, object, fact.type_id)?]),
+                    ),
                     go_types::ObjectKind::Const => Result::Ok(
                         Vec::from_array([emit_constant(builder, node)?]),
                     ),
@@ -2680,27 +2706,24 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
             lower_expression(builder, expression)
         },
         syntax::SyntaxKind::UnaryExpr { op_pos: _, op, expression } => if op == "&" {
-            match lower_place(builder, expression) {
-                Ok(Some(source)) => {
-                    let target = new_register(builder, node_type(builder, node)?);
-                    emit(builder, node, InstructionKind::AddressOf { target, source })?;
-                    Result::Ok(Vec::from_array([target]))
-                },
-                _ => {
-                    let value = lower_single_expression(builder, expression)?;
-                    let target = new_register(builder, node_type(builder, node)?);
-                    emit(
-                        builder,
-                        node,
-                        InstructionKind::Allocate {
-                            target,
-                            type_id: node_type(builder, expression)?,
-                            value: Option::Some(value),
-                        },
-                    )?;
-                    Result::Ok(Vec::from_array([target]))
-                },
+            let fact = node_fact(builder, expression)?;
+            let target = new_register(builder, node_type(builder, node)?);
+            if fact.addressable {
+                let source = lower_place(builder, expression)?.ok_or("operand is not addressable")?;
+                emit(builder, node, InstructionKind::AddressOf { target, source })?
+            } else {
+                let value = lower_single_expression(builder, expression)?;
+                emit(
+                    builder,
+                    node,
+                    InstructionKind::Allocate {
+                        target,
+                        type_id: fact.type_id,
+                        value: Option::Some(value),
+                    },
+                )?
             }
+            Result::Ok(Vec::from_array([target]))
         } else if op == "*" {
             let place = lower_place(builder, node)?.ok_or("dereference is not addressable")?;
             Result::Ok(
@@ -2845,32 +2868,11 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
                                 Vec::from_array([emit_function_value(builder, node, function)?]),
                             )
                         },
-                        go_types::ObjectKind::Var => {
-                            if object.value < builder.object_globals.len() {
-                                if let Some(global) = builder.object_globals[object.value] {
-                                    let place = global_place(builder, node, global)?;
-                                    return Result::Ok(
-                                        Vec::from_array(
-                                            [
-                                                emit_load(
-                                                    builder,
-                                                    node,
-                                                    place,
-                                                    node_type(builder, node)?,
-                                                )?,
-                                            ],
-                                        ),
-                                    )
-                                }
-                            }
-                            let target = new_register(builder, node_type(builder, node)?);
-                            emit(
-                                builder,
-                                node,
-                                InstructionKind::NativeGlobalLoad { target, object },
-                            )?;
-                            Result::Ok(Vec::from_array([target]))
-                        },
+                        go_types::ObjectKind::Var => Result::Ok(
+                            Vec::from_array(
+                                [load_variable(builder, node, object, node_type(builder, node)?)?],
+                            ),
+                        ),
                         _ => Result::Err("package selector has no supported runtime value"),
                     }
                 },
