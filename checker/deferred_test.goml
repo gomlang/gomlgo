@@ -1,0 +1,36 @@
+package checker;
+
+use std::testing;
+
+#[test]
+fn validates_method_signature_instances_once_after_type_declarations() -> () {
+    check_source_diagnostics(
+        "package p\ntype S struct{}\ntype G[T ~int] struct{}\nfunc (S) M(G[string]){}\ntype C struct{ F G[bool] }\n",
+    );
+    check_source_diagnostics(
+        "package p\ntype S struct{}\ntype G[T ~int] struct{}\nfunc (S) M(G[G[string]]){}\ntype C struct{ F G[int, string] }\n",
+    )
+}
+
+#[test]
+fn orders_constraint_and_arity_errors_across_type_and_value_declarations() -> () {
+    check_source_diagnostics(
+        "package p\ntype S struct{}\ntype G[T ~int] struct{}\nvar v G[bool]\nfunc (S) M(G[int, string]){}\n",
+    );
+    check_source_diagnostics(
+        "package p\ntype S struct{}\ntype G[T ~int] struct{}\nfunc (S) M(G[int, string]){}\ntype C struct{ F G[int, string] }\n",
+    );
+    check_source_diagnostics(
+        "package p\ntype S struct{}\ntype G[T ~int] struct{}\nfunc (S) M(G[any]){}\n",
+    )
+}
+
+#[test]
+fn recover_results_reuse_the_package_empty_interface() -> () {
+    let result = check_source("package p\nvar A = recover()\nvar B = recover()\n");
+    testing::assert_eq(result.diagnostics.len(), 0);
+    testing::assert_eq(
+        package_object(result, "A").type_id.value,
+        package_object(result, "B").type_id.value,
+    )
+}
