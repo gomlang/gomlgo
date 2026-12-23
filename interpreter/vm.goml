@@ -3439,7 +3439,11 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
                     go_types::TypeKind::Chan { .. } => return Result::Ok(
                         hash_mix(19.to_u64(), (-1).to_u64()),
                     ),
-                    go_types::TypeKind::Interface { .. } => return Result::Ok(23.to_u64()),
+                    go_types::TypeKind::Interface { .. } => if !native_host_value_valid(
+                        native_dynamic_value(value),
+                    ) {
+                        return Result::Ok(23.to_u64())
+                    },
                     _ => {},
                 }
             }
