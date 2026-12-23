@@ -296,3 +296,62 @@ fn recovers_late_imports_and_unexported_member_signatures() -> () {
         }
     }
 }
+
+fn session_source(session: LoadSession, package_path: string, source: string) -> () {
+    session.state.source_cache[package_path] = Vec::from_array(
+        [
+            checker::SourceFile {
+                name: package_path + ".go",
+                source: bytes::Bytes::from_string(source),
+            },
+        ],
+    );
+}
+
+#[test]
+fn unwinds_import_paths_after_failed_loads_and_real_cycles() -> () {
+    let config = default_config();
+    config.source_roots = Vec::new();
+    let session = new_load_session(config);
+    session_source(session, "example/p", "package p\nimport _ \"example/q\"\n");
+    for _ in 0..2 {
+        let error = testing::expect_err(
+            check_import_path_acceptance_in_session(session, "example/p"),
+            "missing dependency",
+        );
+        testing::assert_eq(error, "package not found: example/q");
+        testing::assert(session.state.loading.is_empty())
+    }
+    session_source(session, "example/q", "package q\nimport _ \"example/p\"\n");
+    let error = testing::expect_err(
+        check_import_path_acceptance_in_session(session, "example/p"),
+        "expected import cycle",
+    );
+    testing::assert_eq(error, "import cycle not allowed: example/p");
+    testing::assert(session.state.loading.is_empty());
+    session_source(session, "example/q", "package q\n");
+    let _ = testing::expect_ok(
+        check_import_path_acceptance_in_session(session, "example/p"),
+        "retry failed",
+    );
+}
+
+#[test]
+fn propagates_the_original_cached_error_to_other_importers() -> () {
+    let session = new_info_load_session(default_config());
+    session_source(session, "example/broken", "package broken\nvar X = missing\n");
+    let error = testing::expect_err(
+        check_import_path_info_in_session(session, "example/broken"),
+        "invalid source",
+    );
+    testing::assert(error.contains("undefined: missing"));
+    for name in Vec::from_array(["example/a", "example/b"]) {
+        session_source(session, name, "package p\nimport _ \"example/broken\"\n");
+        let failure = testing::expect_err(
+            check_import_path_acceptance_in_session(session, name),
+            "invalid dependency",
+        );
+        testing::assert_eq(failure, error);
+        testing::assert(session.state.loading.is_empty())
+    }
+}
