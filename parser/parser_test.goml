@@ -756,9 +756,11 @@ fn skipped_bodies_preserve_scanner_errors_and_missing_braces() -> () {
     testing::assert_eq(ast::get_nodes(file, "decls").len(), 2);
     let incomplete = prefix + "if x { f() }";
     let result = parse_file_bytes_without_bodies(bytes::Bytes::from_string(incomplete));
-    testing::assert(!result.diagnostics.is_empty());
+    testing::assert_eq(result.diagnostics.len(), 2);
     testing::assert_eq(result.diagnostics[0].offset, incomplete.byte_len());
-    testing::assert_eq(result.diagnostics[0].message, "expected '}', found 'EOF'")
+    testing::assert_eq(result.diagnostics[1].offset, incomplete.byte_len());
+    testing::assert_eq(result.diagnostics[0].message, "expected ';', found 'EOF'");
+    testing::assert_eq(result.diagnostics[1].message, "expected '}', found 'EOF'")
 }
 
 fn assert_null_list(value: ast::Node, name: string) -> () {
@@ -798,4 +800,30 @@ fn preserves_nil_field_lists_and_unnamed_result_spans() -> () {
     testing::assert_eq(results.span.end, result.span.end);
     let body = testing::expect_some(ast::get_node(declarations[1], "body"), "missing body");
     assert_null_list(body, "list")
+}
+
+#[test]
+fn reports_missing_names_for_approximation_constraints() -> () {
+    for declaration in[
+        "func F[~int]() {}",
+        "func F[T any, ~int]() {}",
+        "type S[T any, ~string | ~int] []T",
+        "type S[T any, ~[]byte] int",
+    ] {
+        assert_parser_diagnostics("package p\n" + declaration + "\n")
+    }
+}
+
+#[test]
+fn reports_incomplete_declarations_and_calls_without_redundant_call_errors() -> () {
+    for source in[
+        "func",
+        "func F(x *",
+        "func F(x int\n) {}\n",
+        "func F(x int y string) {}\n",
+        "func f() { go",
+        "func f() { defer",
+    ] {
+        assert_parser_diagnostics("package p\n" + source)
+    }
 }
