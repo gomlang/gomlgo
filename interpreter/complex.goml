@@ -64,21 +64,6 @@ fn load_scalar_value(slots: Vec[u64], code: u64, layout: ScalarLayout, bits: u64
     }
 }
 
-fn store_scalar_value(slots: Vec[u64], code: u64, layout: ScalarLayout, value: Value) -> Result[
-    u64,
-    string,
-] {
-    if layout.width == 128 {
-        let Value::Local(LocalValue::Complex { real, imaginary, width: 128 }) = value else {
-            return Result::Err("value is not complex128")
-        };
-        slots[imaginary_slot(code)] = imaginary;
-        Result::Ok(real)
-    } else {
-        scalar_value_bits(layout, value)
-    }
-}
-
 fn scalar_complex_binary(
     slots: Vec[u64],
     op: bytecode::BinaryOp,

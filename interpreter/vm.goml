@@ -2309,8 +2309,8 @@ fn set_register(frame: Frame, id: bytecode::RegisterId, value: Value) -> Result[
     } else {
         let code_index = frame.registers.len() + id.value;
         let code = frame.scalar[code_index];
-        if let Some(layout) = scalar_code_layout(code) {
-            if let Ok(bits) = store_scalar_value(frame.scalar, code, layout, value) {
+        if code & 0x7f.to_u64() != 0.to_u64() {
+            if let Ok(bits) = store_scalar_value(frame.scalar, code, value) {
                 store_scalar_register_bits(frame, id.value, bits);
                 return Result::Ok(())
             }
@@ -7067,6 +7067,22 @@ fn sequential_error_at(
     message
 }
 
+fn sequential_limit_error(state: VmState, frame: Frame, block: bytecode::BasicBlock, index: isize) -> string {
+    sequential_error_at(
+        state,
+        frame,
+        block.instructions[index].location,
+        "instruction limit exceeded",
+    )
+}
+
+fn execute_sequential_fallback(state: VmState, frame: Frame, instruction: bytecode::Instruction) -> string {
+    match execute_instruction_effect(state, frame, instruction) {
+        Ok(_) => "",
+        Err(message) => sequential_error_at(state, frame, instruction.location, message),
+    }
+}
+
 fn count_sequential_steps(
     state: VmState,
     frame: Frame,
@@ -7594,9 +7610,8 @@ fn execute_sequential_integer_binary(
     right: isize,
     target: isize,
 ) -> string {
-    let instruction = block.instructions[index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, index)
     }
     if frame.scalar.is_empty() {
         return match (frame.registers[left], frame.registers[right]) {
@@ -7622,12 +7637,14 @@ fn execute_sequential_integer_binary(
                 state.true_value,
             ) {
                 Ok(()) => "",
-                Err(message) => sequential_error_at(state, frame, instruction.location, message),
+                Err(message) => sequential_error_at(
+                    state,
+                    frame,
+                    block.instructions[index].location,
+                    message,
+                ),
             },
-            _ => match execute_instruction_effect(state, frame, instruction) {
-                Ok(_) => "",
-                Err(message) => sequential_error_at(state, frame, instruction.location, message),
-            },
+            _ => execute_sequential_fallback(state, frame, block.instructions[index]),
         }
     }
     if left >= 0 && left < frame.registers.len() && right >= 0 && right < frame.registers.len() {
@@ -7650,14 +7667,16 @@ fn execute_sequential_integer_binary(
             if message == "" {
                 return ""
             } else {
-                return sequential_error_at(state, frame, instruction.location, message)
+                return sequential_error_at(
+                    state,
+                    frame,
+                    block.instructions[index].location,
+                    message,
+                )
             }
         }
     }
-    match execute_instruction_effect(state, frame, instruction) {
-        Ok(_) => "",
-        Err(message) => sequential_error_at(state, frame, instruction.location, message),
-    }
+    execute_sequential_fallback(state, frame, block.instructions[index])
 }
 
 fn execute_sequential_constant(
@@ -7668,13 +7687,17 @@ fn execute_sequential_constant(
     source: isize,
     target: isize,
 ) -> string {
-    let instruction = block.instructions[index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, index)
     }
     match state.instruction_constants[source] {
         Some(value) => if target < 0 || target >= frame.registers.len() {
-            sequential_error_at(state, frame, instruction.location, f"invalid register {target}")
+            sequential_error_at(
+                state,
+                frame,
+                block.instructions[index].location,
+                f"invalid register {target}",
+            )
         } else {
             if frame.scalar.is_empty() {
                 frame.registers[target] = Option::Some(copy_value(value));
@@ -7682,13 +7705,15 @@ fn execute_sequential_constant(
             }
             match set_register(frame, bytecode::register_id(target), value) {
                 Ok(()) => "",
-                Err(message) => sequential_error_at(state, frame, instruction.location, message),
+                Err(message) => sequential_error_at(
+                    state,
+                    frame,
+                    block.instructions[index].location,
+                    message,
+                ),
             }
         },
-        None => match execute_instruction_effect(state, frame, instruction) {
-            Ok(_) => "",
-            Err(message) => sequential_error_at(state, frame, instruction.location, message),
-        },
+        None => execute_sequential_fallback(state, frame, block.instructions[index]),
     }
 }
 
@@ -7798,9 +7823,8 @@ fn execute_sequential_store(
     target: isize,
     source: isize,
 ) -> string {
-    let instruction = block.instructions[instruction_index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, instruction_index)
     }
     if !frame.scalar.is_empty() && frame.place_roots[target] != -1 {
         let local_value = frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + target];
@@ -7819,13 +7843,15 @@ fn execute_sequential_store(
     if let Some(place) = frame.element_places[target] {
         return match store_element_register(frame, place, bytecode::register_id(source)) {
             Ok(_) => "",
-            Err(message) => sequential_error_at(state, frame, instruction.location, message),
+            Err(message) => sequential_error_at(
+                state,
+                frame,
+                block.instructions[instruction_index].location,
+                message,
+            ),
         }
     }
-    match execute_instruction_effect(state, frame, instruction) {
-        Ok(_) => "",
-        Err(message) => sequential_error_at(state, frame, instruction.location, message),
-    }
+    execute_sequential_fallback(state, frame, block.instructions[instruction_index])
 }
 
 fn execute_sequential_local_place(
@@ -9175,7 +9201,6 @@ fn frame_for_call(
                 match store_scalar_value(
                     scalar,
                     code,
-                    layout,
                     cell_value(state.memory, locals[local_index].value),
                 ) {
                     Ok(bits) => {

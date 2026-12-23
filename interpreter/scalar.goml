@@ -25,9 +25,30 @@ fn scalar_value(layout: ScalarLayout, bits: u64) -> Value {
     }
 }
 
-fn scalar_value_bits(layout: ScalarLayout, value: Value) -> Result[u64, string] {
-    match layout.kind {
-        ScalarKind::Boolean => match value {
+fn store_scalar_value(slots: Vec[u64], code: u64, value: Value) -> Result[u64, string] {
+    let width = (code & 0x7f.to_u64()).to_isize();
+    if code & SCALAR_FLOAT != 0.to_u64() {
+        return match value {
+            Value::Local(LocalValue::Float { bits, width: source_width }) if width == source_width => Result::Ok(
+                bits,
+            ),
+            _ => Result::Err("value is not floating-point"),
+        }
+    }
+    if code & SCALAR_COMPLEX != 0.to_u64() {
+        if let Value::Local(LocalValue::Complex { real, imaginary, width }) = value {
+            if width == 2 * complex_component_width(code) {
+                return Result::Ok(scalar_complex_bits(slots, code, real, imaginary))
+            }
+        }
+        return if code & SCALAR_WIDE != 0.to_u64() {
+            Result::Err("value is not complex128")
+        } else {
+            Result::Err("value is not complex64")
+        }
+    }
+    if width == 1 {
+        return match value {
             Value::Local(LocalValue::Bool(value)) => Result::Ok(
                 if value {
                     1.to_u64()
@@ -36,23 +57,11 @@ fn scalar_value_bits(layout: ScalarLayout, value: Value) -> Result[u64, string] 
                 },
             ),
             _ => Result::Err("scalar boolean local has a non-boolean value"),
-        },
-        ScalarKind::Float => match value {
-            Value::Local(LocalValue::Float { bits, width }) if width == layout.width => Result::Ok(
-                bits,
-            ),
-            _ => Result::Err("value is not floating-point"),
-        },
-        ScalarKind::Complex => match value {
-            Value::Local(LocalValue::Complex { real, imaginary, width: 64 }) => Result::Ok(
-                real | (imaginary << 32),
-            ),
-            _ => Result::Err("value is not complex64"),
-        },
-        _ => {
-            let (bits, _, _) = integer_bits(value)?;
-            Result::Ok(normalize_integer(bits, layout.width))
-        },
+        }
+    }
+    match value {
+        Value::Local(LocalValue::Integer { bits, .. }) => Result::Ok(normalize_integer(bits, width)),
+        _ => Result::Err("value is not an integer"),
     }
 }
 
@@ -87,7 +96,7 @@ fn store_scalar_local(
         },
         _ => {
             let code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
-            store_scalar_value(frame.scalar, code, layout, register(frame, source)?)?
+            store_scalar_value(frame.scalar, code, register(frame, source)?)?
         },
     };
     replace_scalar_local(frame, local, bits)
@@ -175,9 +184,8 @@ fn execute_sequential_floating_binary(
     index: isize,
     operation: SequentialOperation,
 ) -> string {
-    let instruction = block.instructions[index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, index)
     }
     if !frame.scalar.is_empty() {
         let code = frame.scalar[frame.registers.len() + operation.place];
@@ -210,16 +218,13 @@ fn execute_sequential_floating_binary(
                 Err(message) => return sequential_error_at(
                     state,
                     frame,
-                    instruction.location,
+                    block.instructions[index].location,
                     message,
                 ),
             }
         }
     }
-    match execute_instruction_effect(state, frame, instruction) {
-        Ok(_) => "",
-        Err(message) => sequential_error_at(state, frame, instruction.location, message),
-    }
+    execute_sequential_fallback(state, frame, block.instructions[index])
 }
 
 fn unary_scalar_register(frame: Frame, operation: SequentialOperation) -> bool {
@@ -353,9 +358,8 @@ fn execute_sequential_scalar(
     index: isize,
     operation: SequentialOperation,
 ) -> string {
-    let instruction = block.instructions[index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, index)
     }
     if !frame.scalar.is_empty() {
         match operation.kind {
@@ -365,14 +369,15 @@ fn execute_sequential_scalar(
             72 => if unary_scalar_register(frame, operation) {
                 return ""
             },
-            _ => if let Some(bits) = scalar_builtin_bits(frame, instruction, operation.target) {
+            _ => if let Some(bits) = scalar_builtin_bits(
+                frame,
+                block.instructions[index],
+                operation.target,
+            ) {
                 store_scalar_register_bits(frame, operation.target, bits);
                 return ""
             },
         }
     }
-    match execute_instruction_effect(state, frame, instruction) {
-        Ok(_) => "",
-        Err(message) => sequential_error_at(state, frame, instruction.location, message),
-    }
+    execute_sequential_fallback(state, frame, block.instructions[index])
 }
