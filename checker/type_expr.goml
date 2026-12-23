@@ -180,20 +180,6 @@ fn add_field_object(
     object
 }
 
-fn embedded_unsafe_pointer(state: CheckState, type_id: go_types::TypeId) -> bool {
-    match go_types::get_type(state.world, go_types::underlying(state.world, type_id)) {
-        Some(go_types::TypeData {
-            id: _,
-            kind: go_types::TypeKind::Basic {
-                basic: go_types::BasicKind::UnsafePointer,
-                name: _,
-                untyped: _,
-            },
-        }) => true,
-        _ => false,
-    }
-}
-
 fn collapse_parenthesized_embedded_fact(
     state: CheckState,
     node: syntax::NodeId,
@@ -260,81 +246,66 @@ fn report_parenthesized_embedded_type(state: CheckState, node: syntax::NodeId) -
     }
 }
 
-fn validate_embedded_field_type(state: CheckState, node: syntax::NodeId, type_id: go_types::TypeId) -> () {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => validate_embedded_field_type(
-            state,
-            expression,
-            type_id,
-        ),
-        Some(syntax::SyntaxKind::StarExpr { star: _, expression }) => {
-            match go_types::get_type(state.world, go_types::unalias(state.world, type_id)) {
-                Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => if go_types::is_type_parameter(
-                    state.world,
-                    element,
-                ) {
-                    diagnostic(
-                        state,
-                        node,
-                        "embedded field type cannot be a (pointer to a) type parameter",
-                        false,
-                    )
-                } else if go_types::is_interface(state.world, element) {
-                    diagnostic(
-                        state,
-                        node,
-                        "embedded field type cannot be a pointer to an interface",
-                        false,
-                    )
-                } else if embedded_unsafe_pointer(state, element) {
-                    diagnostic(state, node, "embedded field type cannot be unsafe.Pointer", false)
-                } else {
-                    match go_types::get_type(
-                        state.world,
-                        go_types::underlying(state.world, element),
-                    ) {
-                        Some(go_types::TypeData {
-                            id: _,
-                            kind: go_types::TypeKind::Pointer { element: _ },
-                        }) => diagnostic(
-                            state,
-                            node,
-                            "embedded field type cannot be a pointer",
-                            false,
-                        ),
-                        _ => {},
-                    }
-                },
-                _ => {},
+fn active_embedded_type(state: CheckState, type_id: go_types::TypeId) -> bool {
+    match go_types::type_data(state.world, go_types::unalias(state.world, type_id)).kind {
+        go_types::TypeKind::Named {
+            object,
+            underlying: _,
+            type_params: _,
+            type_args: _,
+            methods: _,
+        } => {
+            for active in state.active_type_objects {
+                if active.value == object.value {
+                    return true
+                }
             }
-        },
-        _ => if go_types::is_type_parameter(state.world, type_id) {
-            diagnostic(
-                state,
-                node,
-                "embedded field type cannot be a (pointer to a) type parameter",
-                false,
-            )
-        } else if embedded_unsafe_pointer(state, type_id) {
-            diagnostic(state, node, "embedded field type cannot be unsafe.Pointer", false)
-        } else if match go_types::get_type(state.world, type_id) {
-            Some(go_types::TypeData {
-                id: _,
-                kind: go_types::TypeKind::Alias { object: _, rhs: _, type_params: _, type_args: _ },
-            }) => true,
-            _ => false,
-        } {} else {
-            match go_types::get_type(state.world, go_types::underlying(state.world, type_id)) {
-                Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element: _ } }) => diagnostic(
-                    state,
-                    node,
-                    "embedded field type cannot be a pointer",
-                    false,
-                ),
-                _ => {},
+            for active in state.active_local_type_objects {
+                if active.value == object.value {
+                    return true
+                }
             }
+            false
         },
+        _ => false,
     }
+}
+
+fn validate_embedded_field_type(
+    state: CheckState,
+    node: syntax::NodeId,
+    type_id: go_types::TypeId,
+    defer_incomplete: bool,
+) -> () {
+    let (base, pointer) = match go_types::type_data(
+        state.world,
+        go_types::unalias(state.world, type_id),
+    ).kind {
+        go_types::TypeKind::Pointer { element } => (element, true),
+        _ => (type_id, false),
+    };
+    let message = match go_types::type_data(state.world, go_types::underlying(state.world, base)).kind {
+        go_types::TypeKind::Invalid => {
+            if defer_incomplete && active_embedded_type(state, base) {
+                state.deferred_embedded_fields.push((node, type_id))
+            }
+            return
+        },
+        go_types::TypeKind::TypeParam { object: _, constraint: _, index: _ } => "embedded field type cannot be a (pointer to a) type parameter",
+        go_types::TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } if pointer => "embedded field type cannot be a pointer to an interface",
+        go_types::TypeKind::Basic { basic: go_types::BasicKind::UnsafePointer, name: _, untyped: _ } => "embedded field type cannot be unsafe.Pointer",
+        go_types::TypeKind::Pointer { element: _ } => "embedded field type cannot be a pointer",
+        _ => return,
+    };
+    diagnostic(state, unparenthesized_expression(state, node), message, false)
+}
+
+fn check_deferred_embedded_fields(state: CheckState, start: isize) -> () {
+    for index in start..state.deferred_embedded_fields.len() {
+        let field = state.deferred_embedded_fields[index];
+        validate_embedded_field_type(state, field.0, field.1, false)
+    }
+    state.deferred_embedded_fields.truncate(start)
 }
 
 fn resolve_struct_type(
@@ -424,7 +395,7 @@ fn resolve_struct_type(
         }
     }
     for embedded in embedded_fields {
-        validate_embedded_field_type(state, embedded.0, embedded.1)
+        validate_embedded_field_type(state, embedded.0, embedded.1, true)
     }
     state.type_cycle_depth -= 1;
     state.type_fact_recovery_depth -= 1;
@@ -1312,7 +1283,8 @@ fn resolve_interface_type(
                 if embedded.value == state.world.invalid.value
                     || (go_types::underlying(state.world, embedded).value
                         == state.world.invalid.value
-                        && !deferred_instantiation) {
+                        && !deferred_instantiation
+                        && !active_embedded_type(state, embedded)) {
                     invalid_type_set = true;
                 }
                 let generic_element = interface_element_requires_generics(state, type_node);

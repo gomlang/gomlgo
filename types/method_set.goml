@@ -539,6 +539,20 @@ fn constraint_interface_inner(world: World, value: TypeId, visited: Vec[TypeId])
                     ) {
                         return true
                     },
+                    TypeKind::Invalid => {},
+                    TypeKind::Union { terms } => {
+                        let mut unrestricted = false;
+                        for term in terms {
+                            if !term.tilde && is_interface(world, term.type_id)
+                                && constraint_type_terms(world, term.type_id, Vec::new()).all {
+                                unrestricted = true;
+                                break
+                            }
+                        }
+                        if !unrestricted {
+                            return true
+                        }
+                    },
                     _ => return true,
                 }
             }

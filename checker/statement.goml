@@ -534,10 +534,12 @@ fn check_local_declaration(state: CheckState, scope: go_types::ScopeId, node: sy
             }
             state.current_iota = previous_iota;
         } else if token == TYPE_KEYWORD {
+            let embedding_start = state.deferred_embedded_fields.len();
             let validation_start = state.deferred_local_type_validations.len();
             for spec in specs {
                 check_local_type_spec(state, scope, spec)
             }
+            check_deferred_embedded_fields(state, embedding_start);
             for index in validation_start..state.deferred_local_type_validations.len() {
                 check_map_keys_in_type_node(
                     state,

@@ -212,6 +212,7 @@ struct CheckState {
     pending_type_indices: HashMap[isize, isize],
     active_type_objects: Vec[go_types::ObjectId],
     deferred_type_validations: Vec[go_types::TypeId],
+    deferred_embedded_fields: Vec[(syntax::NodeId, go_types::TypeId)],
     deferred_map_keys: Vec[syntax::NodeId],
     checked_map_keys: collections::BitSet,
     invalid_type_objects: Vec[go_types::ObjectId],
@@ -6219,6 +6220,7 @@ fn check_prepared_package(
         pending_type_indices: HashMap::new(),
         active_type_objects: Vec::new(),
         deferred_type_validations: Vec::new(),
+        deferred_embedded_fields: Vec::new(),
         deferred_map_keys: Vec::new(),
         checked_map_keys: collections::BitSet::new(),
         invalid_type_objects: Vec::new(),
@@ -6417,6 +6419,7 @@ fn check_prepared_package(
         }
         check_deferred_instance_counts(state);
         let late_soft_diagnostic_start = state.diagnostics.len();
+        check_deferred_embedded_fields(state, 0);
         check_deferred_type_validations(state);
         for index in 0..type_map_count {
             check_map_key(state, state.deferred_map_keys[index])

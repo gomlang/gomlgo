@@ -150,7 +150,9 @@ fn constraint_type_terms(world: World, value: TypeId, visited: Vec[TypeId]) -> T
                 type_args: _,
                 methods: _,
             },
-        }) => if is_interface(world, underlying) {
+        }) => if underlying.value == world.invalid.value {
+            TypeTerms { all: true, terms: Vec::new() }
+        } else if is_interface(world, underlying) {
             constraint_type_terms(world, underlying, visited)
         } else {
             TypeTerms {
