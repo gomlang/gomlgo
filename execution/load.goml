@@ -106,8 +106,10 @@ fn package_sources(package_value: GoListPackage) -> Result[Vec[checker::SourceFi
 }
 
 fn checker_language_version(package_value: GoListPackage) -> string {
-    if package_value.standard || package_value.module_go_version == "" {
+    if package_value.standard || package_value.module_path == "" {
         "go1.26"
+    } else if package_value.module_go_version == "" {
+        "go1.16"
     } else {
         let version = if package_value.module_go_version.starts_with("go") {
             package_value.module_go_version.byte_slice(

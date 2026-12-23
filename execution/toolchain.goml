@@ -199,6 +199,36 @@ fn listed_root_path(packages: Vec[GoListPackage]) -> Result[string, string] {
     }
 }
 
+fn directory_list_command(command: process::Command, directory: string) -> Result[
+    process::Command,
+    string,
+] {
+    let output = process::Command::new(command.program).arg("env").arg("-json").arg("GOWORK").current_dir(
+        directory,
+    ).env("GOTOOLCHAIN", "local").env("GOFLAGS", "-buildvcs=false").output_structured().map_err(
+        |error| error.to_string(),
+    )?;
+    let workspace = required_json_string(
+        json::parse(successful_output(output, "go env")?)?,
+        "GOWORK",
+    )?;
+    let command = command.arg("-mod=readonly").env("GOFLAGS", "-buildvcs=false").env(
+        "GOPROXY",
+        "off",
+    ).env("GONOPROXY", "none").env("GOSUMDB", "off");
+    if workspace == "" || workspace == "off" {
+        return Result::Ok(command.env("GOWORK", "off"))
+    }
+    let sum = workspace + ".sum";
+    let files = json::object(Vec::from_array([(sum, json::Value::String(sum))]));
+    let overlay = json::encode(json::object(Vec::from_array([("Replace", files)])));
+    Result::Ok(
+        command.env("GOWORK", workspace).arg("-overlay=/dev/stdin").input(
+            bytes::Bytes::from_string(overlay),
+        ),
+    )
+}
+
 fn list_go_package_patterns(
     config: ExecutionConfig,
     toolchain: GoToolchain,
@@ -207,9 +237,11 @@ fn list_go_package_patterns(
     directory_execution: bool,
 ) -> Result[GoListResult, string] {
     let command = process::Command::new(toolchain.binary).arg("list").arg("-deps").arg("-json");
-    if directory_execution {
-        let _ = command.arg("-mod=readonly").env("GOPROXY", "off").env("GOSUMDB", "off");
-    }
+    let command = if directory_execution {
+        directory_list_command(command, directory)?
+    } else {
+        command
+    };
     if !config.tags.is_empty() {
         let _ = command.arg("-tags").arg(text::join(config.tags, ","));
     }
@@ -224,7 +256,12 @@ fn list_go_package_patterns(
             "0"
         },
     ).output_structured().map_err(|error| error.to_string())?;
-    let encoded = successful_output(output, "go list")?;
+    let encoded = match successful_output(output, "go list") {
+        Err(message) if directory_execution && message.contains("go.sum is part of the overlay") => return Result::Err(
+            "go list requires updates to the workspace checksum file, but directory execution is read-only",
+        ),
+        result => result?,
+    };
     let decoded = parse_json_stream(encoded)?;
     let packages: Vec[GoListPackage] = Vec::with_capacity(decoded.len());
     for value in decoded {
