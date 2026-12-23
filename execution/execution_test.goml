@@ -611,3 +611,55 @@ fn module_dependencies_require_supported_sources_and_language_versions() -> () {
     testing::assert(load_directory_with_dependencies(default_config(), directory).is_err());
     testing::assert_ok(fs::remove_dir_all(directory))
 }
+
+fn listed_test_package(name: string, imports: Vec[string]) -> GoListPackage {
+    GoListPackage {
+        directory: "",
+        import_path: name,
+        name,
+        standard: false,
+        dependency_only: name != "root",
+        module_path: "",
+        module_main: false,
+        module_go_version: "",
+        go_files: Vec::new(),
+        imports,
+    }
+}
+
+#[test]
+fn package_order_reconsiders_newly_ready_packages_and_rejects_invalid_graphs() -> () {
+    let toolchain = testing::expect_ok(
+        discover_toolchain(default_config().go_binary),
+        "missing toolchain",
+    );
+    let packages = Vec::from_array(
+        [
+            listed_test_package("root", Vec::from_array(["z", "d", "a", "b"])),
+            listed_test_package("a", Vec::from_array(["b"])),
+            listed_test_package("b", Vec::new()),
+            listed_test_package("z", Vec::from_array(["C"])),
+            listed_test_package("d", Vec::new()),
+            listed_test_package("unreachable", Vec::from_array(["missing"])),
+        ],
+    );
+    let graph = GoListResult { toolchain, packages, root_path: "root" };
+    let order = testing::expect_ok(package_order(graph), "valid graph rejected");
+    let expected = Vec::from_array(["b", "a", "d", "z", "root"]);
+    testing::assert_eq(order.len(), expected.len());
+    for index in 0..expected.len() {
+        testing::assert_eq(order[index].import_path, expected[index])
+    }
+    packages[2] = listed_test_package("b", Vec::from_array(["a"]));
+    testing::assert(testing::expect_err(package_order(graph), "cycle accepted").contains("cycle"));
+    packages[2] = listed_test_package("b", Vec::from_array(["absent"]));
+    testing::assert_eq(
+        testing::expect_err(package_order(graph), "missing dependency accepted"),
+        "go list omitted package absent",
+    );
+    packages.push(listed_test_package("b", Vec::new()));
+    testing::assert_eq(
+        testing::expect_err(package_order(graph), "duplicate package accepted"),
+        "go list repeated package b",
+    )
+}
