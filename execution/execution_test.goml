@@ -310,7 +310,12 @@ fn loads_multiple_explicit_source_files_in_supplied_order() -> () {
             "main package is missing",
         );
         let syntax = testing::expect_some(main.syntax, "main syntax is missing");
-        testing::assert_eq(syntax.files.len(), 2)
+        testing::assert_eq(syntax.files.len(), 2);
+        testing::assert_eq(program.source_texts.len(), files.len());
+        for index in 0..files.len() {
+            let source = testing::expect_ok(fs::read_file_structured(files[index]), "test source");
+            testing::assert_eq(program.source_texts[index], source)
+        }
     }
 }
 

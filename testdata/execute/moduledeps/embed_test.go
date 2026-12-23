@@ -210,3 +210,42 @@ func TestEmbeddedScalarWithCatalogCall(t *testing.T) {
 	f.compare(".")
 	f.compare("main.go")
 }
+
+func TestVirtualSourceFiles(t *testing.T) {
+	f := newEmbedFixture(t)
+	f.write("main.src", "package main\nfunc main(){println(helper())}\n")
+	f.write("helper.src", "package main\nfunc helper()string{return \"from overlay\"}\n")
+	f.write("disk.go", "package main\nfunc helper()string{return \"from disk\"}\n")
+	f.write("sub/disk.go", "package main\nfunc main(){println(\"disk target\")}\n")
+	if err := os.Symlink("sub/disk.go", filepath.Join(f.dir, "alias.go")); err != nil {
+		t.Fatal(err)
+	}
+	f.write("overlay.json", `{"Replace":{"virtual.go":"main.src","helper.go":"helper.src","alias.go":"main.src"}}`)
+	t.Setenv("GOFLAGS", "-overlay=overlay.json")
+	f.compare("virtual.go", "helper.go")
+	f.compare("helper.go", "./virtual.go")
+	f.compare("virtual.go", "disk.go")
+	f.compare("disk.go", "virtual.go")
+	f.compare("alias.go", "helper.go")
+	f.reject("duplicate Go source file", "virtual.go", "./virtual.go")
+	f.reject("same directory", "virtual.go", "sub/disk.go")
+	f.write("main.src", "package main\nfunc main(){println(missing)}\n")
+	f.reject(filepath.Join(f.dir, "virtual.go")+":33:33: undefined: missing", "virtual.go")
+	f.write("sub/disk.go", "package sub\nconst Number=42\n")
+	f.write("main.src", "package main\nimport \"example.org/entry/sub\"\nfunc main(){println(sub.Number)}\n")
+	f.reject("does not support non-standard import", "virtual.go")
+}
+
+func TestVirtualSourcesWithEmbeddedFilesystem(t *testing.T) {
+	f := newEmbedFixture(t)
+	f.write("sub/data", "payload")
+	f.write("sub/entry.src", "package main\nimport \"embed\"\n//go:embed file.txt\nvar Files embed.FS\n"+
+		"func main(){b,e:=Files.ReadFile(\"file.txt\");println(string(b),e==nil)}\n")
+	f.write("overlay.json", `{"Replace":{"sub/virtual.go":"sub/entry.src","sub/file.txt":"sub/data"}}`)
+	t.Setenv("GOFLAGS", "-overlay=overlay.json")
+	f.compare("sub/virtual.go")
+	f.write("sub/data", "modified")
+	f.compare(filepath.Join(f.dir, "sub", "virtual.go"))
+	f.write("overlay.json", `{"Replace":{"sub/virtual.go":"sub/entry.src","sub/file.txt":"go.mod"}}`)
+	f.reject("outside package directory", "sub/virtual.go")
+}
