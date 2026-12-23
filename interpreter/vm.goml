@@ -1431,6 +1431,30 @@ fn sequential_bool_slice_super_operation(
     }
 }
 
+fn sequential_place_pair(
+    function: bytecode::BytecodeFunction,
+    block: bytecode::BasicBlock,
+    index: isize,
+    place: bytecode::PlaceId,
+    source: isize,
+    load_kind: isize,
+) -> SequentialOperation {
+    if index + 1 >= block.instructions.len() || place.value < 0
+        || place.value >= function.place_count {
+        return sequential_fallback()
+    }
+    let (kind, referenced, register) = match block.instructions[index + 1].kind {
+        bytecode::InstructionKind::Load { target, source } => (load_kind, source, target),
+        bytecode::InstructionKind::Store { target, value } => (load_kind + 1, target, value),
+        _ => return sequential_fallback(),
+    };
+    if referenced.value != place.value || register.value < 0
+        || register.value >= function.register_types.len() {
+        return sequential_fallback()
+    }
+    SequentialOperation { kind, place: place.value, source, target: register.value }
+}
+
 fn sequential_operation(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
@@ -1465,14 +1489,16 @@ fn sequential_operation(
         }
     }
     match current.kind {
-        bytecode::InstructionKind::Binary { target, op, left, right } if target.value >= 0
+        bytecode::InstructionKind::Binary { target, op, left, right } => if target.value >= 0
             && target.value < function.register_types.len()
             && sequential_integer_register(world, function, left)
-            && sequential_integer_register(world, function, right) => return SequentialOperation {
-            kind: sequential_binary_kind(op),
-            place: left.value,
-            source: right.value,
-            target: target.value,
+            && sequential_integer_register(world, function, right) {
+            return SequentialOperation {
+                kind: sequential_binary_kind(op),
+                place: left.value,
+                source: right.value,
+                target: target.value,
+            }
         },
         bytecode::InstructionKind::Constant { target, .. } => return SequentialOperation {
             kind: 18,
@@ -1480,76 +1506,30 @@ fn sequential_operation(
             source: constant_index,
             target: target.value,
         },
-        bytecode::InstructionKind::RenewLocal { local } if local.value >= 0
-            && local.value < function.locals.len() => return SequentialOperation {
-            kind: 23,
-            place: 0,
-            source: local.value,
-            target: function.locals[local.value].type_id.value,
+        bytecode::InstructionKind::RenewLocal { local } => if local.value >= 0
+            && local.value < function.locals.len() {
+            return SequentialOperation {
+                kind: 23,
+                place: 0,
+                source: local.value,
+                target: function.locals[local.value].type_id.value,
+            }
+        },
+        bytecode::InstructionKind::LocalPlace { target, local } => if local.value >= 0
+            && local.value < function.locals.len() {
+            let pair = sequential_place_pair(function, block, index, target, local.value, 19);
+            if pair.kind != 0 {
+                return pair
+            }
+        },
+        bytecode::InstructionKind::GlobalPlace { target, global } => if global.value >= 0
+            && global.value < global_count {
+            let pair = sequential_place_pair(function, block, index, target, global.value, 21);
+            if pair.kind != 0 {
+                return pair
+            }
         },
         _ => {},
-    }
-    if index + 1 >= block.instructions.len() {
-        return sequential_single_operation(world, function, uses, current)
-    }
-    let next = block.instructions[index + 1];
-    let paired = match (current.kind, next.kind) {
-        (
-            bytecode::InstructionKind::LocalPlace { target: place, local },
-            bytecode::InstructionKind::Load { target, source },
-        ) if place.value >= 0 && place.value < function.place_count && local.value >= 0
-            && local.value < function.locals.len()
-            && target.value >= 0
-            && target.value < function.register_types.len()
-            && source.value == place.value => SequentialOperation {
-            kind: 19,
-            place: place.value,
-            source: local.value,
-            target: target.value,
-        },
-        (
-            bytecode::InstructionKind::LocalPlace { target: place, local },
-            bytecode::InstructionKind::Store { target, value },
-        ) if place.value >= 0 && place.value < function.place_count && local.value >= 0
-            && local.value < function.locals.len()
-            && value.value >= 0
-            && value.value < function.register_types.len()
-            && target.value == place.value => SequentialOperation {
-            kind: 20,
-            place: place.value,
-            source: local.value,
-            target: value.value,
-        },
-        (
-            bytecode::InstructionKind::GlobalPlace { target: place, global },
-            bytecode::InstructionKind::Load { target, source },
-        ) if place.value >= 0 && place.value < function.place_count && global.value >= 0
-            && global.value < global_count
-            && target.value >= 0
-            && target.value < function.register_types.len()
-            && source.value == place.value => SequentialOperation {
-            kind: 21,
-            place: place.value,
-            source: global.value,
-            target: target.value,
-        },
-        (
-            bytecode::InstructionKind::GlobalPlace { target: place, global },
-            bytecode::InstructionKind::Store { target, value },
-        ) if place.value >= 0 && place.value < function.place_count && global.value >= 0
-            && global.value < global_count
-            && value.value >= 0
-            && value.value < function.register_types.len()
-            && target.value == place.value => SequentialOperation {
-            kind: 22,
-            place: place.value,
-            source: global.value,
-            target: value.value,
-        },
-        _ => sequential_fallback(),
-    };
-    if paired.kind != 0 {
-        return paired
     }
     sequential_single_operation(world, function, uses, current)
 }
@@ -5475,18 +5455,17 @@ fn native_result(
     type_id: go_types::TypeId,
     type_key: string,
 ) -> Result[Value, string] {
-    if type_key.starts_with("native:") {
+    if type_key == "channel" || type_key.starts_with("native:") || type_key.starts_with("func(") {
         return Result::Ok(Value::Host { type_id, value })
-    } else if type_key.starts_with("[]") {
+    }
+    if type_key.starts_with("[]") {
         return native_slice_result(state, value, type_id, type_key)
-    } else if type_key.starts_with("gomlgo-type-") {
+    }
+    if type_key.starts_with("gomlgo-type-") {
         return native_aggregate_result(state, value, type_id)
-    } else if type_key.starts_with("func(") {
-        return Result::Ok(Value::Host { type_id, value })
-    } else if type_key == "interface" || type_key == "error" {
+    }
+    if type_key == "interface" || type_key == "error" {
         return native_interface_result(state, value, type_id)
-    } else if type_key == "channel" {
-        return Result::Ok(Value::Host { type_id, value })
     }
     match basic_kind(state.program.world, type_id) {
         Some(go_types::BasicKind::Bool) => {
