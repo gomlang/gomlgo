@@ -3662,6 +3662,9 @@ fn hash_mix(seed: u64, value: u64) -> u64 {
 }
 
 fn hash_place(value: Place) -> u64 {
+    if value.byte_address != 0.to_u64() {
+        return hash_mix(2.to_u64(), value.byte_address)
+    }
     let mut result = hash_mix(0x14650fb0739d0383.to_u64(), value.root.value.to_u64());
     if let Some(projections) = value.projections {
         for projection in projections {
@@ -5690,9 +5693,13 @@ fn pointer_projection_key(value: Place) -> string {
 
 fn pointer_identity_argument(value: Value) -> Option[dyn HostValueMarker] {
     match value {
-        Value::Local(LocalValue::Pointer(Some(place))) => Option::Some(
-            new_native_pointer_identity(place.root.value, pointer_projection_key(place)),
-        ),
+        Value::Local(LocalValue::Pointer(Some(place))) => if place.byte_address != 0.to_u64() {
+            Option::Some(new_native_pointer_identity(0, f"b{place.byte_address}"))
+        } else {
+            Option::Some(
+                new_native_pointer_identity(place.root.value, pointer_projection_key(place)),
+            )
+        },
         Value::Local(LocalValue::Pointer(None)) => {
             Option::Some(new_native_pointer_identity(-1, ""))
         },

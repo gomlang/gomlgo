@@ -186,14 +186,14 @@ fn array_backing(place: Place) -> Place {
     for index in 0..projections.len() - 1 {
         prefix.push(projections[index])
     }
-    Place { root: place.root, projections: Option::Some(prefix) }
+    Place { root: place.root, projections: Option::Some(prefix), byte_address: 0.to_u64() }
 }
 
 fn array_place(base: Place, view: ArrayView) -> Place {
     let projections: Vec[Projection] = Vec::with_capacity(projection_count(base.projections) + 1);
     append_projections(projections, base.projections);
     projections.push(Projection::Array(view));
-    Place { root: base.root, projections: Option::Some(projections) }
+    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
 }
 
 fn convert_slice_array(
@@ -223,5 +223,9 @@ fn convert_slice_array(
         }
     }
     let view = ArrayView { offset: slice.offset, length: count, type_id: array_type };
-    Result::Ok(Value::Local(LocalValue::Pointer(Option::Some(array_place(backing, view)))))
+    Result::Ok(
+        Value::Local(
+            LocalValue::Pointer(Option::Some(canonical_address(memory, array_place(backing, view)))),
+        ),
+    )
 }

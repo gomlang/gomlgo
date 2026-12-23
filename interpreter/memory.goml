@@ -7,7 +7,6 @@ pub struct Memory {
     pub length: Ref[isize],
     frame_cells: Vec[Value],
     reusable_cells: Vec[isize],
-    byte_addresses: HashMap[u64, Place],
 }
 
 pub fn new_memory() -> Memory {
@@ -16,7 +15,6 @@ pub fn new_memory() -> Memory {
         length: Ref::new(0),
         frame_cells: Vec::new(),
         reusable_cells: Vec::new(),
-        byte_addresses: HashMap::new(),
     }
 }
 
@@ -155,7 +153,7 @@ fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] 
 }
 
 pub fn root_place(cell: CellId) -> Place {
-    Place { root: cell, projections: Option::None }
+    Place { root: cell, projections: Option::None, byte_address: 0.to_u64() }
 }
 
 fn projection_count(value: Option[Vec[Projection]]) -> isize {
@@ -181,14 +179,14 @@ pub fn field_place(base: Place, indices: Vec[isize]) -> Place {
     for index in indices {
         projections.push(Projection::Field(index))
     }
-    Place { root: base.root, projections: Option::Some(projections) }
+    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
 }
 
 pub fn index_place(base: Place, index: isize) -> Place {
     let projections: Vec[Projection] = Vec::with_capacity(projection_count(base.projections) + 1);
     append_projections(projections, base.projections);
     projections.push(Projection::Index(index));
-    Place { root: base.root, projections: Option::Some(projections) }
+    Place { root: base.root, projections: Option::Some(projections), byte_address: 0.to_u64() }
 }
 
 fn canonical_address(memory: Memory, place: Place) -> Place {
@@ -198,21 +196,19 @@ fn canonical_address(memory: Memory, place: Place) -> Place {
     if projections.len() != 1 || !cell_valid(memory, place.root.value) {
         return place
     }
-    let Projection::Index(index) = projections[0] else {
-        return place
+    let index = match projections[0] {
+        Projection::Index(index) => index,
+        Projection::Array(view) => view.offset,
+        _ => return place,
     };
     let Value::Local(LocalValue::ByteBacking(elements)) = cell_value(memory, place.root.value) else {
         return place
     };
-    let address = byte_slice_address(elements, index);
-    if address == 0.to_u64() {
-        return place
+    Place {
+        root: place.root,
+        projections: place.projections,
+        byte_address: byte_slice_address(elements, index),
     }
-    if let Some(existing) = memory.byte_addresses.get(address) {
-        return existing
-    }
-    memory.byte_addresses.set(address, place);
-    place
 }
 
 fn slice_element_place(value: SliceValue, index: isize) -> Result[Place, string] {
