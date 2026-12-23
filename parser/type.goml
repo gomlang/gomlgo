@@ -83,7 +83,7 @@ fn parse_declared_type(parser: Parser) -> (Option[ast::Node], isize, ast::Node) 
             let saved_level = parser.expr_level.get();
             parser.expr_level.set(saved_level + 1);
             let left = parse_primary_expression(parser, name);
-            let expression = parse_binary_expression(parser, left, 1);
+            let expression = parse_binary_expression(parser, left, 1, false);
             parser.expr_level.set(saved_level);
             expression
         };

@@ -25,13 +25,15 @@ fn unary_first(kind: token::Kind) -> bool {
 }
 
 fn parse_expression_list(parser: Parser) -> Vec[ast::Node] {
-    parse_expression_list_after_first(parser, parse_expression(parser))
+    parse_expression_list_after_first(parser, parse_expression(parser), true)
 }
 
-fn parse_expression_list_after_first(parser: Parser, first: ast::Node) -> Vec[ast::Node] {
+fn parse_expression_list_after_first(parser: Parser, first: ast::Node, in_rhs: bool) -> Vec[
+    ast::Node,
+] {
     let values = Vec::from_array([first]);
     while eat(parser, token::Kind::Comma).is_some() {
-        values.push(parse_expression(parser))
+        values.push(parse_expression_in_context(parser, in_rhs))
     }
     values
 }
@@ -424,30 +426,41 @@ fn parse_unary_expression(parser: Parser) -> ast::Node {
     }
 }
 
-fn precedence(kind: token::Kind) -> isize {
+fn precedence(kind: token::Kind, in_rhs: bool) -> isize {
     match kind {
         Lor => 1,
         Land => 2,
         Eql | Neq | Lss | Leq | Gtr | Geq => 3,
+        Assign => if in_rhs {
+            3
+        } else {
+            0
+        },
         Add | Sub | Or | Xor => 4,
         Mul | Quo | Rem | Shl | Shr | And | AndNot => 5,
         _ => 0,
     }
 }
 
-fn parse_binary_expression(parser: Parser, initial: ast::Node, minimum: isize) -> ast::Node {
+fn parse_binary_expression(parser: Parser, initial: ast::Node, minimum: isize, in_rhs: bool) -> ast::Node {
     let mut left = initial;
     let mut continuing = true;
     while continuing {
-        let operator_precedence = precedence(peek(parser));
+        let operator_precedence = precedence(peek(parser), in_rhs);
         if operator_precedence < minimum || operator_precedence == 0 {
             continuing = false;
         } else {
             let operator = advance(parser);
+            let kind = if token::equal(operator.kind, token::Kind::Assign) {
+                report(parser, operator.start, "expected '==', found '='");
+                token::Kind::Eql
+            } else {
+                operator.kind
+            };
             let mut right = parse_unary_expression(parser);
-            let next_precedence = precedence(peek(parser));
+            let next_precedence = precedence(peek(parser), in_rhs);
             if operator_precedence < next_precedence {
-                right = parse_binary_expression(parser, right, operator_precedence + 1);
+                right = parse_binary_expression(parser, right, operator_precedence + 1, in_rhs);
             }
             left = ast::typed_node(
                 ast::Kind::BinaryExpr,
@@ -456,7 +469,7 @@ fn parse_binary_expression(parser: Parser, initial: ast::Node, minimum: isize) -
                 ast::Fields::BinaryExpr {
                     x: left,
                     op_pos: operator.start,
-                    op: token::name((operator).kind),
+                    op: token::name(kind),
                     y: right,
                 },
             );
@@ -466,11 +479,15 @@ fn parse_binary_expression(parser: Parser, initial: ast::Node, minimum: isize) -
 }
 
 fn parse_expression(parser: Parser) -> ast::Node {
+    parse_expression_in_context(parser, true)
+}
+
+fn parse_expression_in_context(parser: Parser, in_rhs: bool) -> ast::Node {
     if !enter_nesting(parser) {
         return bad_expr(current(parser).start, current(parser).start)
     }
     let left = parse_unary_expression(parser);
-    let result = parse_binary_expression(parser, left, 1);
+    let result = parse_binary_expression(parser, left, 1, in_rhs);
     leave_nesting(parser);
     result
 }

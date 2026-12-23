@@ -15,10 +15,10 @@ fn parse_simple_statement(parser: Parser) -> ast::Node {
 }
 
 fn parse_simple_statement_with_range(parser: Parser, allow_range: bool) -> ast::Node {
-    let first = parse_expression(parser);
+    let first = parse_expression_in_context(parser, false);
     let mut kind = peek(parser);
     if token::equal(kind, token::Kind::Comma) {
-        let left = parse_expression_list_after_first(parser, first);
+        let left = parse_expression_list_after_first(parser, first, false);
         kind = peek(parser);
         if assignment_kind(kind) {
             return parse_assignment(parser, left, allow_range)
