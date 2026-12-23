@@ -633,12 +633,17 @@ fn node_source_text(state: CheckState, node: syntax::NodeId) -> string {
     ""
 }
 
-fn struct_type_source_text(state: CheckState, fields: syntax::NodeId) -> string {
-    let mut result = "struct{";
+fn field_list_source_text(
+    state: CheckState,
+    fields: syntax::NodeId,
+    separator: string,
+    methods: bool,
+) -> string {
+    let mut result = "";
     let values = field_list_nodes(state, fields);
     for index in 0..values.len() {
         if index > 0 {
-            result += "; ";
+            result += separator;
         }
         match field_data(state, values[index]) {
             Some((names, type_node, tag)) => {
@@ -649,14 +654,22 @@ fn struct_type_source_text(state: CheckState, fields: syntax::NodeId) -> string 
                     result += expression_source_text(state, names[name_index]);
                 }
                 if !names.is_empty() {
+                    if methods {
+                        if let Some(syntax::SyntaxKind::FuncType {
+                            type_params,
+                            params,
+                            results,
+                            ..,
+                        }) = syntax::get_kind(state.syntax.arena, type_node) {
+                            result += signature_source_text(state, type_params, params, results);
+                            continue
+                        }
+                    }
                     result += " ";
                 }
                 result += expression_source_text(state, type_node);
-                match tag {
-                    Some(tag) => {
-                        result += " " + expression_source_text(state, tag);
-                    },
-                    None => {},
+                if let Some(tag) = tag {
+                    result += " " + expression_source_text(state, tag);
                 }
             },
             None => {
@@ -664,7 +677,34 @@ fn struct_type_source_text(state: CheckState, fields: syntax::NodeId) -> string 
             },
         }
     }
-    result + "}"
+    result
+}
+
+fn signature_source_text(
+    state: CheckState,
+    type_params: Option[syntax::NodeId],
+    params: syntax::NodeId,
+    results: Option[syntax::NodeId],
+) -> string {
+    let mut signature = "";
+    if let Some(list) = type_params {
+        signature += "[" + field_list_source_text(state, list, ", ", false) + "]";
+    }
+    signature += "(" + field_list_source_text(state, params, ", ", false) + ")";
+    if let Some(list) = results {
+        let values = field_list_nodes(state, list);
+        if values.len() == 1 {
+            if let Some((names, typ, _)) = field_data(state, values[0]) {
+                if names.is_empty() {
+                    return signature + " " + expression_source_text(state, typ)
+                }
+            }
+        }
+        if !values.is_empty() {
+            signature += " (" + field_list_source_text(state, list, ", ", false) + ")";
+        }
+    }
+    signature
 }
 
 fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
@@ -755,10 +795,27 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
                 None => "(ast: <nil>)",
             }
             + ")",
-        Some(syntax::SyntaxKind::StructType { struct_pos: _, fields, incomplete: _ }) => return struct_type_source_text(
-            state,
-            fields,
-        ),
+        Some(syntax::SyntaxKind::FuncLit { type_node, .. }) => return "("
+            + expression_source_text(state, type_node)
+            + " literal)",
+        Some(syntax::SyntaxKind::FuncType { type_params, params, results, .. }) => return "func"
+            + signature_source_text(state, type_params, params, results),
+        Some(syntax::SyntaxKind::StructType { fields, .. }) => return "struct{"
+            + field_list_source_text(state, fields, "; ", false)
+            + "}",
+        Some(syntax::SyntaxKind::InterfaceType { methods, .. }) => return "interface{"
+            + field_list_source_text(state, methods, "; ", true)
+            + "}",
+        Some(syntax::SyntaxKind::ArrayType { length, element, .. }) => return "["
+            + length.map(|node| expression_source_text(state, node)).unwrap_or("")
+            + "]"
+            + expression_source_text(state, element),
+        Some(syntax::SyntaxKind::MapType { key, value, .. }) => return "map["
+            + expression_source_text(state, key)
+            + "]"
+            + expression_source_text(state, value),
+        Some(syntax::SyntaxKind::Ellipsis { element, .. }) => return "..."
+            + element.map(|node| expression_source_text(state, node)).unwrap_or(""),
         Some(syntax::SyntaxKind::CompositeLit {
             type_node,
             lbrace: _,
@@ -850,31 +907,6 @@ fn expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
         }
     }
     result
-}
-
-fn void_expression_source_text(state: CheckState, node: syntax::NodeId) -> string {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::CallExpr { function, lparen: _, arguments, ellipsis, rparen: _ }) => match syntax::get_kind(
-            state.syntax.arena,
-            function,
-        ) {
-            Some(syntax::SyntaxKind::FuncLit { type_node, body: _ }) => {
-                let mut result = "(" + expression_source_text(state, type_node) + " literal)(";
-                for index in 0..arguments.len() {
-                    if index > 0 {
-                        result += ", ";
-                    }
-                    result += expression_source_text(state, arguments[index]);
-                    if ellipsis >= 0 && index + 1 == arguments.len() {
-                        result += "...";
-                    }
-                }
-                result + ")"
-            },
-            _ => expression_source_text(state, node),
-        },
-        _ => expression_source_text(state, node),
-    }
 }
 
 fn identifier(state: CheckState, node: syntax::NodeId) -> Option[string] {
@@ -3454,7 +3486,7 @@ fn resolve_imported_type(
     record_type_expression(state, node, object.type_id);
     if state.generic_type_origin_depth.get() == 0
         && generic_parameter_count(state, object.type_id) > 0 {
-        return uninstantiated_type_error(state, node, name, object.type_id)
+        return uninstantiated_type_error(state, node, qualifier + "." + name, object.type_id)
     }
     reject_constraint_type(state, node, name, object.type_id)
 }
@@ -3514,7 +3546,7 @@ fn resolve_array_length(state: CheckState, scope: go_types::ScopeId, length_node
         diagnostic(
             state,
             length_node,
-            void_expression_source_text(state, length_node) + " (no value) used as value",
+            expression_source_text(state, length_node) + " (no value) used as value",
             false,
         );
         return Option::None

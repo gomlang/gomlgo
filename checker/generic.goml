@@ -1536,24 +1536,6 @@ fn inference_argument_description(state: CheckState, node: syntax::NodeId, actua
         Some(syntax::SyntaxKind::FuncLit { type_node: _, body: _ }) => "("
             + diagnostic_type_string(state, actual)
             + " literal)",
-        Some(syntax::SyntaxKind::CompositeLit {
-            type_node: Some(type_node),
-            lbrace: _,
-            elements,
-            rbrace: _,
-            incomplete: _,
-        }) => match syntax::get_kind(state.syntax.arena, type_node) {
-            Some(syntax::SyntaxKind::StructType { struct_pos: _, fields, incomplete: _ }) => struct_type_source_text(
-                state,
-                fields,
-            )
-                + if elements.is_empty() {
-                    "{}"
-                } else {
-                    "{…}"
-                },
-            _ => expression_source_text(state, node),
-        },
         _ => expression_source_text(state, node),
     }
 }
