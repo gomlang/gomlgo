@@ -1242,28 +1242,8 @@ fn lower_place(builder: FunctionBuilder, node: syntax::NodeId) -> Result[Option[
                 return Result::Ok(Option::Some(variable_place(builder, node, object)?))
             }
             let selection = execution::require_selection(builder.index, node)?;
-            let expression_type = node_type(builder, expression)?;
-            let underlying = go_types::underlying(builder.world, expression_type);
-            let base = match go_types::get_type(builder.world, underlying) {
-                Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element: _ } }) => {
-                    let pointer = lower_single_expression(builder, expression)?;
-                    let place = new_place(builder);
-                    emit(
-                        builder,
-                        expression,
-                        InstructionKind::DereferencePlace { target: place, pointer },
-                    )?;
-                    place
-                },
-                _ => lower_place(builder, expression)?.ok_or("selector base is not addressable")?,
-            };
-            let target = new_place(builder);
-            emit(
-                builder,
-                node,
-                InstructionKind::FieldPlace { target, base, index: selection.index },
-            )?;
-            Result::Ok(Option::Some(target))
+            let place = lower_field_place(builder, node, expression, selection.index)?;
+            Result::Ok(Option::Some(place))
         },
         syntax::SyntaxKind::IndexExpr { expression, lbrack: _, index, rbrack: _ } => {
             let expression_type = node_type(builder, expression)?;
@@ -2092,9 +2072,7 @@ fn lower_method_receiver(
     }
     match (pointer_element(builder, expected), pointer_element(builder, actual)) {
         (Some(element), None) if go_types::identical(builder.world, element, actual) => {
-            let place = lower_receiver_place(builder, node, expression, fields)?.0.ok_or(
-                "pointer method receiver is not addressable",
-            )?;
+            let place = lower_field_place(builder, node, expression, fields)?;
             let target = new_register(builder, expected);
             emit(builder, node, InstructionKind::AddressOf { target, source: place })?;
             Result::Ok(target)
@@ -2113,23 +2091,30 @@ fn lower_method_receiver(
     }
 }
 
+fn field_type_at(builder: FunctionBuilder, source: go_types::TypeId, field: isize) -> Result[
+    go_types::TypeId,
+    string,
+] {
+    let receiver = pointer_element(builder, source).unwrap_or(source);
+    let go_types::TypeKind::Struct { fields } = go_types::type_data(
+        builder.world,
+        go_types::underlying(builder.world, receiver),
+    ).kind else {
+        return Result::Err("field path crosses a non-struct type")
+    };
+    if field < 0 || field >= fields.len() {
+        return Result::Err("field index is out of range")
+    }
+    Result::Ok(substitute_type(builder, fields[field].variable.type_id))
+}
+
 fn field_path_type(builder: FunctionBuilder, source: go_types::TypeId, fields: Vec[isize]) -> Result[
     go_types::TypeId,
     string,
 ] {
     let mut current = source;
     for field in fields {
-        current = pointer_element(builder, current).unwrap_or(current);
-        match go_types::get_type(builder.world, go_types::underlying(builder.world, current)) {
-            Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Struct { fields } }) => if field
-                < 0
-                || field >= fields.len() {
-                return Result::Err("method receiver field index is out of range")
-            } else {
-                current = substitute_type(builder, fields[field].variable.type_id);
-            },
-            _ => return Result::Err("method receiver path crosses a non-struct type"),
-        }
+        current = field_type_at(builder, current, field)?;
     }
     Result::Ok(current)
 }
@@ -2150,56 +2135,54 @@ fn lower_receiver_value(
     Result::Ok(target)
 }
 
-fn lower_receiver_place(
+fn lower_field_place(
     builder: FunctionBuilder,
     node: syntax::NodeId,
     expression: syntax::NodeId,
     fields: Vec[isize],
-) -> Result[(Option[PlaceId], go_types::TypeId), string] {
-    let mut current_type = node_type(builder, expression)?;
-    let mut current_place = match pointer_element(builder, current_type) {
-        Some(element) => {
-            let pointer = lower_single_expression(builder, expression)?;
-            let place = new_place(builder);
-            emit(builder, node, InstructionKind::DereferencePlace { target: place, pointer })?;
-            current_type = element;
-            Option::Some(place)
-        },
-        None => lower_place(builder, expression)?,
-    };
-    for field in fields {
-        match pointer_element(builder, current_type) {
-            Some(element) => {
-                let pointer_place = current_place.ok_or("method receiver is not addressable")?;
-                let pointer = emit_load(builder, node, pointer_place, current_type)?;
-                let place = new_place(builder);
-                emit(builder, node, InstructionKind::DereferencePlace { target: place, pointer })?;
-                current_place = Option::Some(place);
-                current_type = element;
-            },
-            None => {},
+) -> Result[PlaceId, string] {
+    let source = node_type(builder, expression)?;
+    let mut current = source;
+    let mut pointer_type = source;
+    let mut prefix = 0;
+    if fields.len() > 1 {
+        for position in 0..fields.len() - 1 {
+            current = field_type_at(builder, current, fields[position])?;
+            if pointer_element(builder, current).is_some() {
+                pointer_type = current;
+                prefix = position + 1;
+            }
         }
-        let fields = match go_types::get_type(
-            builder.world,
-            go_types::underlying(builder.world, current_type),
-        ) {
-            Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Struct { fields } }) => fields,
-            _ => return Result::Err("method receiver path crosses a non-struct type"),
-        };
-        if field < 0 || field >= fields.len() {
-            return Result::Err("method receiver field index is out of range")
-        }
-        let base = current_place.ok_or("method receiver is not addressable")?;
-        let place = new_place(builder);
-        emit(
-            builder,
-            node,
-            InstructionKind::FieldPlace { target: place, base, index: Vec::from_array([field]) },
-        )?;
-        current_place = Option::Some(place);
-        current_type = substitute_type(builder, fields[field].variable.type_id);
     }
-    Result::Ok((current_place, current_type))
+    let base = if pointer_element(builder, pointer_type).is_some() {
+        let pointer = if prefix == 0 {
+            lower_single_expression(builder, expression)?
+        } else {
+            lower_receiver_value(
+                builder,
+                node,
+                expression,
+                fields.slice(0, prefix).to_vec(),
+                pointer_type,
+            )?
+        };
+        let place = new_place(builder);
+        emit(builder, expression, InstructionKind::DereferencePlace { target: place, pointer })?;
+        place
+    } else {
+        lower_place(builder, expression)?.ok_or("selector base is not addressable")?
+    };
+    if fields.is_empty() {
+        return Result::Ok(base)
+    }
+    let index = if prefix == 0 {
+        fields
+    } else {
+        fields.slice(prefix, fields.len()).to_vec()
+    };
+    let target = new_place(builder);
+    emit(builder, node, InstructionKind::FieldPlace { target, base, index })?;
+    Result::Ok(target)
 }
 
 fn lower_conversion(builder: FunctionBuilder, node: syntax::NodeId, arguments: Vec[syntax::NodeId]) -> Result[

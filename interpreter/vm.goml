@@ -4115,6 +4115,9 @@ fn borrow_aggregate_element(state: VmState, value: Value, indices: Vec[isize], o
             let loaded = borrow_place(state.memory, place)?;
             borrow_aggregate_element(state, loaded, indices, offset)
         },
+        Value::Local(LocalValue::Pointer(None)) => Result::Err(
+            "invalid memory address or nil pointer dereference",
+        ),
         Value::Host { type_id, value } => {
             let index = indices[offset];
             let field_type = native_field_type(state.program.world, type_id, index)?;
