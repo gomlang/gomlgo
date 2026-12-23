@@ -393,3 +393,34 @@ fn clearing_signed_integer_bits_handles_borrows_across_zero_limbs() -> () {
         testing::assert_eq(constant_exact_string(y), right)
     }
 }
+
+#[test]
+fn word_sized_integer_arithmetic_matches_go_at_sign_and_carry_boundaries() -> () {
+    for (left, right) in[
+        ("4294967295", "4294967295"),
+        ("18446744073709551615", "1"),
+        ("18446744073709551615", "-4294967296"),
+        ("-9223372036854775808", "-1"),
+        ("-9223372036854775809", "-1"),
+        ("-18446744073709551615", "3"),
+        ("13", "-18446744073709551615"),
+        ("-18446744073709551616", "-7"),
+    ] {
+        let x = integer_constant(left);
+        let y = integer_constant(right);
+        for (operator, result) in[
+            ("+", constant_add(x, y)),
+            ("-", constant_sub(x, y)),
+            ("*", constant_mul(x, y)),
+            ("/", constant_div(x, y)),
+            ("%", constant_rem(x, y)),
+        ] {
+            testing::assert_eq(
+                constant_exact_string(result),
+                oracle_exact("(" + left + ") " + operator + " (" + right + ")"),
+            )
+        }
+        testing::assert_eq(constant_exact_string(x), left);
+        testing::assert_eq(constant_exact_string(y), right)
+    }
+}
