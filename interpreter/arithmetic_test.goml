@@ -1,5 +1,6 @@
 package interpreter;
 
+use gomlgo::bytecode;
 use gomlgo::types as go_types;
 use std::testing;
 
@@ -39,9 +40,30 @@ fn preserves_float_and_complex_arithmetic_in_loops() -> () {
     check_arithmetic_loop("floating_loop")
 }
 
+fn arithmetic_frame() -> Frame {
+    let program = load_bytecode("floating_loop");
+    let state = testing::expect_ok(
+        initialize_state(program, default_config()),
+        "VM initialization failed",
+    );
+    let call = frame_for_call(
+        state,
+        program.functions[program.main.value],
+        Vec::new(),
+        Vec::new(),
+        Option::None,
+        false,
+    );
+    testing::assert_eq(call.error, "");
+    testing::assert(!call.frame.scalar.is_empty());
+    call.frame
+}
+
 #[test]
 fn scalar_registers_preserve_signed_zero_and_signaling_nan_bits() -> () {
     let world = go_types::new_world();
+    let frame = arithmetic_frame();
+    let target = bytecode::register_id(0);
     let negative_zero = 1.to_u64() << 63;
     for (name, bits) in Vec::from_array(
         [
@@ -57,11 +79,15 @@ fn scalar_registers_preserve_signed_zero_and_signaling_nan_bits() -> () {
         let layout = scalar_layout(world, id);
         let code = scalar_layout_code(layout) | SCALAR_READY;
         let decoded = testing::expect_some(scalar_code_layout(code), "missing scalar layout");
-        let value = scalar_value(decoded, bits);
-        testing::assert_eq(
-            testing::expect_ok(scalar_value_bits(layout, value), "lost scalar bits"),
-            bits,
-        )
+        frame.scalar[frame.registers.len()] = scalar_layout_code(layout);
+        testing::assert_ok(set_register(frame, target, scalar_value(decoded, bits)));
+        testing::assert_eq(frame.scalar[frame.registers.len()], code);
+        testing::assert_eq(frame.scalar[0], bits);
+        let value = testing::expect_ok(register(frame, target), "missing register");
+        frame.scalar[0] = 0.to_u64();
+        testing::assert_ok(set_register(frame, target, value));
+        testing::assert_eq(frame.scalar[0], bits);
+        testing::assert(frame.registers[0].is_none())
     }
 }
 
@@ -110,4 +136,27 @@ fn reserves_extra_words_only_for_complex128_slots() -> () {
     let (real, imaginary) = scalar_complex_parts(slots, second, second_bits);
     testing::assert_eq(real, nan);
     testing::assert_eq(imaginary, sign)
+}
+
+#[test]
+fn boxed_and_scalar_writes_share_a_complex_register() -> () {
+    let frame = arithmetic_frame();
+    let target = bytecode::register_id(0);
+    let world = go_types::new_world();
+    let id = testing::expect_some(go_types::basic_type(world, "complex128"), "missing complex128");
+    let code = scalar_slot_code(frame.scalar, scalar_layout(world, id));
+    frame.scalar[frame.registers.len()] = code;
+    for index in 1..4 {
+        let real = index.to_u64() << 60;
+        let imaginary = 0x7ff0000000000000.to_u64() | index.to_u64();
+        let value = Value::Local(LocalValue::Complex { real, imaginary, width: 128 });
+        testing::assert_ok(set_register(frame, target, value));
+        testing::assert(frame.registers[0].is_none());
+        testing::assert_eq(frame.scalar[frame.registers.len()], code | SCALAR_READY);
+        testing::assert_eq(frame.scalar[imaginary_slot(code)], imaginary);
+        let other = Value::Local(LocalValue::Bool(true));
+        testing::assert_ok(set_register(frame, target, other));
+        testing::assert_eq(frame.scalar[frame.registers.len()], code);
+        testing::assert(testing::expect_ok(boolean_register(frame, target), "missing fallback"))
+    }
 }
