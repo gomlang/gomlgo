@@ -410,6 +410,33 @@ fn check_struct_literal(
     }
 }
 
+fn invalid_index_type(state: CheckState, node: syntax::NodeId, operand: Operand) -> bool {
+    if go_types::is_untyped(state.world, operand.type_id) {
+        if basic_kind(state, operand.type_id) == go_types::BasicKind::UntypedNil {
+            diagnostic(state, node, "cannot convert nil to type int", false);
+            return true
+        }
+    } else if !go_types::is_integer(state.world, operand.type_id) {
+        diagnostic(
+            state,
+            node,
+            "invalid argument: index " + operand_string(state, node, operand) + " must be integer",
+            false,
+        );
+        return true
+    }
+    false
+}
+
+fn index_overflow_message(state: CheckState, node: syntax::NodeId, operand: Operand) -> string {
+    let prefix = if go_types::is_untyped(state.world, operand.type_id) {
+        ""
+    } else {
+        "invalid argument: index "
+    };
+    prefix + operand_string(state, node, operand) + " overflows int"
+}
+
 fn constant_index(
     state: CheckState,
     scope: go_types::ScopeId,
@@ -417,7 +444,8 @@ fn constant_index(
     require_constant: bool,
 ) -> Option[isize] {
     let operand = check_expression(state, scope, node);
-    if operand.type_id.value == state.world.invalid.value {
+    if operand.type_id.value == state.world.invalid.value
+        || invalid_index_type(state, node, operand) {
         return Option::None
     }
     match operand.value {
@@ -441,7 +469,11 @@ fn constant_index(
                                     + operand_string(
                                         state,
                                         node,
-                                        operand_with_type(operand, int_type),
+                                        if go_types::is_untyped(state.world, operand.type_id) {
+                                            operand_with_type(operand, int_type)
+                                        } else {
+                                            operand
+                                        },
                                     )
                                     + " must not be negative",
                                 false,
@@ -454,7 +486,7 @@ fn constant_index(
                             diagnostic(
                                 state,
                                 node,
-                                operand_string(state, node, operand) + " overflows int",
+                                index_overflow_message(state, node, operand),
                                 false,
                             );
                             Option::None
@@ -484,14 +516,6 @@ fn constant_index(
                         false,
                     )
                 }
-            } else if !go_types::is_integer(state.world, operand.type_id) {
-                diagnostic(
-                    state,
-                    node,
-                    "invalid argument: index " + operand_string(state, node, operand)
-                        + " must be integer",
-                    false,
-                )
             } else if require_constant {
                 diagnostic(
                     state,
@@ -798,16 +822,8 @@ fn check_composite_literal(
 fn indexed_concrete_type(state: CheckState, value: go_types::TypeId) -> Option[
     (go_types::TypeId, bool, Option[i64], Option[go_types::TypeId]),
 ] {
-    let mut resolved = core_type_id(state, value);
-    match go_types::get_type(state.world, resolved) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => {
-            if go_types::is_type_parameter(state.world, element) {
-                return Option::None
-            }
-            resolved = core_type_id(state, element);
-        },
-        _ => {},
-    }
+    let base = core_type_id(state, value);
+    let resolved = pointer_array(state, base).unwrap_or(base);
     match go_types::get_type(state.world, resolved) {
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length, element } }) => Option::Some(
             (element, true, Option::Some(length), Option::None),
@@ -910,19 +926,19 @@ fn indexed_type(state: CheckState, value: go_types::TypeId) -> Option[
     element.map(|element| (element, addressable, length, map_key))
 }
 
-fn pointer_to_array_type(state: CheckState, value: go_types::TypeId) -> bool {
-    match go_types::get_type(state.world, core_type_id(state, value)) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => match go_types::get_type(
-            state.world,
-            core_type_id(state, element),
-        ) {
-            Some(go_types::TypeData {
-                id: _,
-                kind: go_types::TypeKind::Array { length: _, element: _ },
-            }) => true,
-            _ => false,
+fn pointer_array(state: CheckState, resolved: go_types::TypeId) -> Option[go_types::TypeId] {
+    match go_types::get_type(state.world, resolved) {
+        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => {
+            let base = go_types::underlying(state.world, element);
+            match go_types::get_type(state.world, base) {
+                Some(go_types::TypeData {
+                    id: _,
+                    kind: go_types::TypeKind::Array { length: _, element: _ },
+                }) => Option::Some(base),
+                _ => Option::None,
+            }
         },
-        _ => false,
+        _ => Option::None,
     }
 }
 
@@ -992,7 +1008,7 @@ fn check_index_expression(
         },
         _ => {},
     }
-    let pointer_to_array = pointer_to_array_type(state, base.type_id);
+    let pointer_to_array = pointer_array(state, core_type_id(state, base.type_id)).is_some();
     let indexed = indexed_type(state, base.type_id);
     let index_value = if recursive {
         let _ = check_expression(state, scope, index);
@@ -1118,19 +1134,9 @@ fn check_slice_bounds(
 }
 
 fn sliceable_type(state: CheckState, value: go_types::TypeId, slice3: bool) -> isize {
-    let mut resolved = core_type_id(state, value);
-    match go_types::get_type(state.world, resolved) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => {
-            resolved = core_type_id(state, element);
-            match go_types::get_type(state.world, resolved) {
-                Some(go_types::TypeData {
-                    id: _,
-                    kind: go_types::TypeKind::Array { length: _, element: _ },
-                }) => return 2,
-                _ => return 0,
-            }
-        },
-        _ => {},
+    let resolved = core_type_id(state, value);
+    if pointer_array(state, resolved).is_some() {
+        return 2
     }
     match go_types::get_type(state.world, resolved) {
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length: _, element: _ } }) => 1,
@@ -1244,15 +1250,10 @@ fn check_slice_expression(
     } else {
         Option::None
     };
-    let mut resolved = core_type_id(state, base.type_id);
-    let mut pointer_to_array = false;
-    match go_types::get_type(state.world, resolved) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => {
-            resolved = core_type_id(state, element);
-            pointer_to_array = true;
-        },
-        _ => {},
-    }
+    let base_type = core_type_id(state, base.type_id);
+    let array = pointer_array(state, base_type);
+    let resolved = array.unwrap_or(base_type);
+    let pointer_to_array = array.is_some();
     match go_types::get_type(state.world, resolved) {
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length, element } }) => if !base.addressable
             && !pointer_to_array {

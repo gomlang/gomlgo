@@ -1060,7 +1060,8 @@ fn check_make_builtin(
     let mut valid = true;
     for index in 1..arguments.len() {
         let operand = check_expression(state, scope, arguments[index]);
-        if operand.type_id.value == state.world.invalid.value {
+        if operand.type_id.value == state.world.invalid.value
+            || invalid_index_type(state, arguments[index], operand) {
             valid = false;
             let _ = state.invalid_builtin_parameter_nodes.insert(arguments[index].value);
         } else {
@@ -1072,7 +1073,11 @@ fn check_make_builtin(
                 ) {
                     Some(converted) => {
                         let converted_operand = Operand {
-                            type_id: basic_type_id(state, "int"),
+                            type_id: if go_types::is_untyped(state.world, operand.type_id) {
+                                basic_type_id(state, "int")
+                            } else {
+                                operand.type_id
+                            },
                             value: Option::Some(converted),
                             addressable: false,
                             assignable: false,
@@ -1109,12 +1114,12 @@ fn check_make_builtin(
                             diagnostic(
                                 state,
                                 arguments[index],
-                                operand_string(state, arguments[index], operand)
-                                    + if go_types::is_integer(state.world, operand.type_id) {
-                                        " overflows int"
-                                    } else {
-                                        " truncated to int"
-                                    },
+                                if go_types::is_integer(state.world, operand.type_id) {
+                                    index_overflow_message(state, arguments[index], operand)
+                                } else {
+                                    operand_string(state, arguments[index], operand)
+                                        + " truncated to int"
+                                },
                                 false,
                             )
                         } else {
@@ -1150,17 +1155,6 @@ fn check_make_builtin(
                     } else {
                         indices.push(contextual)
                     }
-                } else if !go_types::is_integer(state.world, operand.type_id) {
-                    diagnostic(
-                        state,
-                        arguments[index],
-                        "invalid argument: index "
-                            + operand_string(state, arguments[index], operand)
-                            + " must be integer",
-                        false,
-                    );
-                    valid = false;
-                    let _ = state.invalid_builtin_parameter_nodes.insert(arguments[index].value);
                 } else {
                     indices.push(operand)
                 },
