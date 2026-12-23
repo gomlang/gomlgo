@@ -75,20 +75,30 @@ func TestNativeUnhashableAndNonreflexiveValues(t *testing.T) {
 	type record struct {
 		Key any
 	}
-	for _, key := range []any{
-		[]int{1},
-		map[int]int(nil),
-		(func())(nil),
-		record{Key: []int(nil)},
-		[1]record{{Key: map[int]int{}}},
+	for _, test := range []struct {
+		key  any
+		name string
+	}{
+		{[]int{1}, "[]int"},
+		{map[int]int(nil), "map[int]int"},
+		{(func())(nil), "func()"},
+		{record{Key: []int(nil)}, "[]int"},
+		{[1]record{{Key: map[int]int{}}}, "map[int]int"},
 	} {
-		value := ValueOf(key)
-		if _, message := HashValue(value); message != "hash of unhashable type" {
-			t.Fatalf("hashing %T returned %q", key, message)
+		value := ValueOf(test.key)
+		if hash, message := HashValue(value); hash != 0 || message != "runtime error: hash of unhashable type "+test.name {
+			t.Fatalf("hashing %T returned %d, %q", test.key, hash, message)
 		}
-		if _, message := EqualValues(value, value); message != "comparing uncomparable type" {
-			t.Fatalf("comparing %T returned %q", key, message)
+		if equal, message := EqualValues(value, value); equal || message != "runtime error: comparing uncomparable type "+test.name {
+			t.Fatalf("comparing %T returned %v, %q", test.key, equal, message)
 		}
+	}
+	mixed := ValueOf([2]any{math.NaN(), []int{1}})
+	if _, message := HashValue(mixed); message != "runtime error: hash of unhashable type []int" {
+		t.Fatalf("hashing a NaN before an unhashable field returned %q", message)
+	}
+	if equal, message := EqualValues(mixed, mixed); equal || message != "" {
+		t.Fatalf("comparison reached an uncomparable field after NaN: %v, %q", equal, message)
 	}
 	for _, key := range []any{math.NaN(), complex(0, math.NaN()), record{Key: math.NaN()}} {
 		value := ValueOf(key)
@@ -228,5 +238,28 @@ func TestNativeInterfaceTypeInformation(t *testing.T) {
 	}
 	if ImplementsError(ValueOf("marker")) || ImplementsError(ValueOf(nil)) {
 		t.Fatal("non-error native value reported as error")
+	}
+}
+
+func BenchmarkNativeKeyHash(b *testing.B) {
+	stamp := time.Unix(123, 456)
+	for _, test := range []struct {
+		name string
+		key  any
+	}{
+		{"time", stamp},
+		{"addr", netip.MustParseAddr("::1")},
+		{"array", [8]time.Time{stamp}},
+		{"pointer", &stamp},
+	} {
+		value := Clone(ValueOf(test.key))
+		b.Run(test.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, message := HashValue(value); message != "" {
+					b.Fatal(message)
+				}
+			}
+		})
 	}
 }
