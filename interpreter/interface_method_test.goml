@@ -1,0 +1,39 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn dispatches_generic_methods_without_invalidating_bytecode_indices() -> () {
+    let name = "generic_interface_dispatch";
+    let program = load_bytecode(name);
+    testing::assert(!program_needs_scheduler(program));
+    testing::assert(interface_method_function(program, go_types::object_id(-1)).is_none());
+    testing::assert(
+        interface_method_function(program, go_types::object_id(program.world.objects.len())).is_none(),
+    );
+    assert_program_matches_go(name, program);
+    testing::assert(bytecode::verify(program).is_empty());
+    let sequential = run(program, default_config());
+    let state = testing::expect_ok(initialize_state(program, default_config()), "missing VM state");
+    let outcome = testing::expect_ok(execute_scheduled_program(state), "scheduled execution failed");
+    match outcome {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail("scheduled method call did not return"),
+    }
+    testing::assert(state.interface_methods.len() > 1);
+    testing::assert_eq(state.steps.get(), sequential.steps);
+    testing::assert_eq(
+        state.stderr.to_string_utf8().unwrap_or(""),
+        sequential.stderr.to_string_utf8().unwrap_or(""),
+    );
+    testing::assert(bytecode::verify(program).is_empty())
+}
+
+#[test]
+fn resolves_promoted_and_constrained_generic_methods() -> () {
+    assert_matches_go("generic_method_selection")
+}
