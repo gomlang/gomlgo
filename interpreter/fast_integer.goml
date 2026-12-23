@@ -240,7 +240,7 @@ fn execute_fast_integer_plan(state: VmState, function: FastIntegerFunction, capt
     let values = function.values;
     let mut first = 0;
     if let FastIntegerResult::Yield = function.result {
-        let cell = captures[0].value;
+        let cell = captures[0];
         if !cell_valid(state.memory, cell) {
             return Option::None
         }
@@ -253,10 +253,10 @@ fn execute_fast_integer_plan(state: VmState, function: FastIntegerFunction, capt
         first = 1;
     }
     for index in first..captures.len() {
-        let cell = captures[index].value;
+        let cell = captures[index];
         if !function.stores.is_empty() {
             for previous in first..index {
-                if captures[previous].value == cell {
+                if captures[previous] == cell {
                     return Option::None
                 }
             }
@@ -285,7 +285,7 @@ fn execute_fast_integer_plan(state: VmState, function: FastIntegerFunction, capt
     for store in function.stores {
         set_captured_integer(
             state.memory,
-            captures[store.capture].value,
+            captures[store.capture],
             values[store.source],
             function.inputs[store.capture],
         )

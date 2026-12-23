@@ -476,13 +476,20 @@ extern fn native_value_index(value: HostValueRef, index: isize) -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "ValueText")]
 extern fn native_value_text(value: HostValueRef) -> string;
 
-#[derive(PartialEq, Eq, ToString)]
+#[derive(PartialEq, Eq)]
 pub struct CellId {
     pub value: isize,
+    storage: Option[Ref[Value]],
+}
+
+impl ToString for CellId {
+    fn to_string(self: CellId) -> string {
+        "CellId { value: " + self.value.to_string() + " }"
+    }
 }
 
 pub fn cell_id(value: isize) -> CellId {
-    CellId { value }
+    CellId { value, storage: Option::None }
 }
 
 pub struct ArrayView {
@@ -499,7 +506,6 @@ pub enum Projection {
 
 pub struct Place {
     pub root: CellId,
-    storage: Option[Ref[Value]],
     pub projections: Option[Vec[Projection]],
     element_address: u64,
 }
@@ -714,8 +720,7 @@ pub fn places_equal(left: Place, right: Place) -> bool {
     if left.element_address != 0.to_u64() || right.element_address != 0.to_u64() {
         return left.element_address == right.element_address
     }
-    left.root.value == right.root.value && left.storage.is_some() == right.storage.is_some()
-        && projections_equal(left.projections, right.projections)
+    left.root == right.root && projections_equal(left.projections, right.projections)
 }
 
 fn float_bits_nan(bits: u64, width: isize) -> bool {

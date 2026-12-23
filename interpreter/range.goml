@@ -19,10 +19,10 @@ fn range_loop(state: VmState, frame: Frame, local: bytecode::LocalId) -> Result[
         return Result::Err("invalid range state local")
     }
     let cell = frame.locals[local.value];
-    if !cell_valid(state.memory, cell.value) {
+    if !cell_valid(state.memory, cell) {
         return Result::Err("invalid range state cell")
     }
-    match cell_value(state.memory, cell.value) {
+    match cell_value(state.memory, cell) {
         Value::Local(LocalValue::RangeLoop(active)) => Result::Ok(active),
         _ => Result::Err("inactive range state"),
     }
@@ -42,7 +42,7 @@ fn start_range(
         None => Option::Some(frame.deferred),
     };
     let active = RangeLoop { phase: Ref::new(RangePhase::Ready), deferred: Ref::new(deferred) };
-    frame.locals[local.value] = allocate_cell(
+    frame.locals[local.value] = allocate_heap_cell(
         state.memory,
         Value::Local(LocalValue::RangeLoop(active)),
     );
@@ -110,11 +110,8 @@ fn unwind_ranges(state: VmState, frame: Frame) -> () {
     let captured = state.program.functions[frame.function.value].captures.len();
     for index in captured..frame.locals.len() {
         let cell = frame.locals[index];
-        if cell_valid(state.memory, cell.value) {
-            if let Value::Local(LocalValue::RangeLoop(active)) = cell_value(
-                state.memory,
-                cell.value,
-            ) {
+        if cell_valid(state.memory, cell) {
+            if let Value::Local(LocalValue::RangeLoop(active)) = cell_value(state.memory, cell) {
                 active.deferred.set(Option::None)
             }
         }

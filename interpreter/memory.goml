@@ -33,6 +33,12 @@ pub fn allocate_cell(memory: Memory, value: Value) -> CellId {
     cell_id(index)
 }
 
+fn allocate_heap_cell(memory: Memory, value: Value) -> CellId {
+    let index = memory.heap_count.get();
+    memory.heap_count.set(index + 1);
+    CellId { value: index, storage: Option::Some(Ref::new(copy_value(value))) }
+}
+
 fn frame_cell_value(index: isize) -> isize {
     -index - 2
 }
@@ -50,16 +56,17 @@ fn allocate_frame_cell(memory: Memory, value: Value) -> CellId {
 fn allocate_reusable_cell(memory: Memory, value: Value) -> CellId {
     match memory.reusable_cells.pop() {
         Some(index) => {
-            set_cell_value(memory, index, copy_value(value));
-            cell_id(index)
+            let cell = cell_id(index);
+            set_cell_value(memory, cell, copy_value(value));
+            cell
         },
         None => allocate_cell(memory, value),
     }
 }
 
 fn release_reusable_cell(memory: Memory, cell: CellId) -> () {
-    if cell.value >= 0 && cell.value < memory.length.get() {
-        set_cell_value(memory, cell.value, Value::Local(LocalValue::Unit));
+    if cell.storage.is_none() && cell.value >= 0 && cell.value < memory.length.get() {
+        set_cell_value(memory, cell, Value::Local(LocalValue::Unit));
         memory.reusable_cells.push(cell.value)
     }
 }
@@ -72,8 +79,11 @@ fn release_frame_cells(memory: Memory, checkpoint: isize) -> () {
     memory.frame_cells.truncate(checkpoint)
 }
 
-fn cell_valid(memory: Memory, value: isize) -> bool {
-    if value >= 0 {
+fn cell_valid(memory: Memory, cell: CellId) -> bool {
+    let value = cell.value;
+    if cell.storage.is_some() {
+        true
+    } else if value >= 0 {
         value < memory.length.get()
     } else if value <= -2 {
         frame_cell_index(value) < memory.frame_cells.len()
@@ -82,16 +92,19 @@ fn cell_valid(memory: Memory, value: isize) -> bool {
     }
 }
 
-fn stored_cell(memory: Memory, index: isize) -> Value {
-    if index >= 0 {
+fn stored_cell(memory: Memory, cell: CellId) -> Value {
+    let index = cell.value;
+    if let Some(storage) = cell.storage {
+        storage.get()
+    } else if index >= 0 {
         memory.cells[index / memory_cell_block_size][index % memory_cell_block_size]
     } else {
         memory.frame_cells[frame_cell_index(index)]
     }
 }
 
-fn cell_value(memory: Memory, index: isize) -> Value {
-    match stored_cell(memory, index) {
+fn cell_value(memory: Memory, cell: CellId) -> Value {
+    match stored_cell(memory, cell) {
         Value::Local(LocalValue::CapturedInteger { bits, width, signed, snapshot }) => match snapshot.get() {
             Some(value) => value,
             None => {
@@ -104,11 +117,11 @@ fn cell_value(memory: Memory, index: isize) -> Value {
     }
 }
 
-fn captured_integer(memory: Memory, index: isize, layout: ScalarLayout) -> Option[u64] {
+fn captured_integer(memory: Memory, cell: CellId, layout: ScalarLayout) -> Option[u64] {
     if layout.kind != ScalarKind::Integer {
         return Option::None
     }
-    match stored_cell(memory, index) {
+    match stored_cell(memory, cell) {
         Value::Local(LocalValue::CapturedInteger { bits, width, signed, .. }) if width
             == layout.width
             && signed == layout.signed => Option::Some(bits.get()),
@@ -118,9 +131,9 @@ fn captured_integer(memory: Memory, index: isize, layout: ScalarLayout) -> Optio
     }
 }
 
-fn set_captured_integer(memory: Memory, index: isize, value: u64, layout: ScalarLayout) -> () {
+fn set_captured_integer(memory: Memory, cell: CellId, value: u64, layout: ScalarLayout) -> () {
     let value = normalize_integer(value, layout.width);
-    match stored_cell(memory, index) {
+    match stored_cell(memory, cell) {
         Value::Local(LocalValue::CapturedInteger { bits, width, signed, snapshot }) if width
             == layout.width
             && signed == layout.signed => {
@@ -129,7 +142,7 @@ fn set_captured_integer(memory: Memory, index: isize, value: u64, layout: Scalar
         },
         _ => set_cell_value(
             memory,
-            index,
+            cell,
             Value::Local(
                 LocalValue::CapturedInteger {
                     bits: Ref::new(value),
@@ -142,8 +155,11 @@ fn set_captured_integer(memory: Memory, index: isize, value: u64, layout: Scalar
     }
 }
 
-fn set_cell_value(memory: Memory, index: isize, value: Value) -> () {
-    if index >= 0 {
+fn set_cell_value(memory: Memory, cell: CellId, value: Value) -> () {
+    let index = cell.value;
+    if let Some(storage) = cell.storage {
+        storage.set(value)
+    } else if index >= 0 {
         memory.cells[index / memory_cell_block_size][index % memory_cell_block_size] = value;
     } else {
         memory.frame_cells[frame_cell_index(index)] = value;
@@ -223,63 +239,42 @@ fn assigned_value(current: Value, incoming: Value) -> Value {
     }
 }
 
-fn assign_cell(memory: Memory, index: isize, value: Value) -> () {
+fn assign_cell(memory: Memory, cell: CellId, value: Value) -> () {
     let copied = match value {
         Value::Host { .. } | Value::Local(LocalValue::Aggregate { host: true, .. }) => {
-            assigned_value(cell_value(memory, index), value)
+            assigned_value(cell_value(memory, cell), value)
         },
         _ => copy_value(value),
     };
-    set_cell_value(memory, index, copied)
+    set_cell_value(memory, cell, copied)
 }
 
 fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] {
-    if !cell_valid(memory, cell.value) {
+    if !cell_valid(memory, cell) {
         Result::Err(f"invalid cell {cell.value}")
     } else {
-        assign_cell(memory, cell.value, value);
+        assign_cell(memory, cell, value);
         Result::Ok(())
     }
 }
 
 pub fn root_place(cell: CellId) -> Place {
-    Place {
-        root: cell,
-        storage: Option::None,
-        projections: Option::None,
-        element_address: 0.to_u64(),
-    }
+    Place { root: cell, projections: Option::None, element_address: 0.to_u64() }
 }
 
 fn heap_place(memory: Memory, value: Value) -> Place {
-    let index = memory.heap_count.get();
-    memory.heap_count.set(index + 1);
-    Place {
-        root: cell_id(index),
-        storage: Option::Some(Ref::new(copy_value(value))),
-        projections: Option::None,
-        element_address: 0.to_u64(),
-    }
+    root_place(allocate_heap_cell(memory, value))
 }
 
 fn projected_place(base: Place, projections: Option[Vec[Projection]]) -> Place {
-    Place { root: base.root, storage: base.storage, projections, element_address: 0.to_u64() }
+    Place { root: base.root, projections, element_address: 0.to_u64() }
 }
 
 fn root_value(memory: Memory, place: Place) -> Option[Value] {
-    match place.storage {
-        Some(storage) => Option::Some(storage.get()),
-        None if cell_valid(memory, place.root.value) => Option::Some(
-            cell_value(memory, place.root.value),
-        ),
-        None => Option::None,
-    }
-}
-
-fn update_root(memory: Memory, place: Place, value: Value) -> () {
-    match place.storage {
-        Some(storage) => storage.set(value),
-        None => set_cell_value(memory, place.root.value, value),
+    if cell_valid(memory, place.root) {
+        Option::Some(cell_value(memory, place.root))
+    } else {
+        Option::None
     }
 }
 
@@ -340,7 +335,6 @@ fn canonical_address(memory: Memory, place: Place) -> Place {
     };
     Place {
         root: place.root,
-        storage: place.storage,
         projections: place.projections,
         element_address: element_address(elements, index),
     }
@@ -573,17 +567,13 @@ fn store_projection(
 }
 
 pub fn store_place(memory: Memory, place: Place, value: Value) -> Result[(), string] {
+    let Some(projections) = place.projections else {
+        return store_cell(memory, place.root, value);
+    };
     let Some(current) = root_value(memory, place) else {
         return Result::Err(f"invalid cell {place.root.value}")
     };
-    let updated = match place.projections {
-        Some(projections) => store_projection(memory, current, projections, 0, value)?,
-        None if place.storage.is_none() => {
-            assign_cell(memory, place.root.value, value);
-            return Result::Ok(())
-        },
-        None => assigned_value(current, value),
-    };
-    update_root(memory, place, updated);
+    let updated = store_projection(memory, current, projections, 0, value)?;
+    set_cell_value(memory, place.root, updated);
     Result::Ok(())
 }

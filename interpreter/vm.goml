@@ -111,7 +111,7 @@ struct Frame {
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
     element_places: Vec[Option[ElementPlace]],
-    place_roots: Vec[isize],
+    place_roots: Vec[CellId],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
     block_arguments: Vec[Value],
@@ -127,7 +127,7 @@ struct FrameSlots {
     scalar: Vec[u64],
     places: Vec[Option[RuntimePlace]],
     element_places: Vec[Option[ElementPlace]],
-    place_roots: Vec[isize],
+    place_roots: Vec[CellId],
     locals: Vec[CellId],
     owned_cells: Vec[CellId],
     block_arguments: Vec[Value],
@@ -404,7 +404,7 @@ fn prepared_slots[T](slots: Vec[Option[T]], count: isize) -> Vec[Option[T]] {
     slots
 }
 
-fn prepared_place_roots(slots: Vec[isize], count: isize) -> Vec[isize] {
+fn prepared_place_roots(slots: Vec[CellId], count: isize) -> Vec[CellId] {
     if slots.len() == count {
         return slots
     }
@@ -413,7 +413,7 @@ fn prepared_place_roots(slots: Vec[isize], count: isize) -> Vec[isize] {
         slots.reserve(count)
     }
     for _ in 0..count {
-        slots.push(-1)
+        slots.push(cell_id(-1))
     }
     slots
 }
@@ -424,9 +424,9 @@ fn reset_slots[T](slots: Vec[Option[T]]) -> () {
     }
 }
 
-fn reset_place_roots(slots: Vec[isize]) -> () {
+fn reset_place_roots(slots: Vec[CellId]) -> () {
     for index in 0..slots.len() {
-        slots[index] = -1;
+        slots[index] = cell_id(-1);
     }
 }
 
@@ -503,7 +503,7 @@ fn allocate_local_cell(
     value: Value,
 ) -> CellId {
     if !recyclable {
-        allocate_cell(state.memory, value)
+        allocate_heap_cell(state.memory, value)
     } else if checkpoint >= 0 {
         allocate_frame_cell(state.memory, value)
     } else {
@@ -516,9 +516,9 @@ fn allocate_local_cell(
 fn replace_local_cell(state: VmState, frame: Frame, local: isize, value: Value) -> () {
     if state.recyclable_locals[frame.function.value][local] {
         let current = frame.locals[local];
-        set_cell_value(state.memory, current.value, copy_value(value))
+        set_cell_value(state.memory, current, copy_value(value))
     } else {
-        frame.locals[local] = allocate_cell(state.memory, value);
+        frame.locals[local] = allocate_heap_cell(state.memory, value);
     }
 }
 
@@ -2226,7 +2226,7 @@ fn replace_scalar_local(frame: Frame, local: isize, value: u64) -> Result[(), st
 
 fn scalar_place_local(frame: Frame, place: bytecode::PlaceId) -> Option[isize] {
     if frame.scalar.is_empty() || place.value < 0 || place.value >= frame.place_roots.len()
-        || frame.place_roots[place.value] == -1 {
+        || frame.place_roots[place.value].value == -1 {
         return Option::None
     }
     let value = frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place.value];
@@ -2680,10 +2680,10 @@ fn load_cell_register(memory: Memory, frame: Frame, cell: CellId, target: byteco
     (),
     string,
 ] {
-    if !cell_valid(memory, cell.value) {
+    if !cell_valid(memory, cell) {
         Result::Err(f"invalid cell {cell.value}")
     } else {
-        set_register(frame, target, cell_value(memory, cell.value))
+        set_register(frame, target, cell_value(memory, cell))
     }
 }
 
@@ -2706,8 +2706,8 @@ fn place(frame: Frame, id: bytecode::PlaceId) -> Result[RuntimePlace, string] {
 fn root_frame_place(frame: Frame, id: bytecode::PlaceId) -> Result[Option[CellId], string] {
     if id.value < 0 || id.value >= frame.places.len() {
         Result::Err(f"invalid place {id.value}")
-    } else if frame.place_roots[id.value] != -1 {
-        Result::Ok(Option::Some(cell_id(frame.place_roots[id.value])))
+    } else if frame.place_roots[id.value].value != -1 {
+        Result::Ok(Option::Some(frame.place_roots[id.value]))
     } else {
         match frame.places[id.value] {
             Some(_) => Result::Ok(Option::None),
@@ -2723,7 +2723,7 @@ fn set_root_place(frame: Frame, id: bytecode::PlaceId, value: CellId) -> Result[
     if id.value < 0 || id.value >= frame.places.len() {
         Result::Err(f"invalid place {id.value}")
     } else {
-        frame.place_roots[id.value] = value.value;
+        frame.place_roots[id.value] = value;
         frame.places[id.value] = Option::None;
         frame.element_places[id.value] = Option::None;
         replace_scalar_place_local(frame, id, -1);
@@ -2746,7 +2746,7 @@ fn set_place(frame: Frame, id: bytecode::PlaceId, value: RuntimePlace) -> Result
     if id.value < 0 || id.value >= frame.places.len() {
         Result::Err(f"invalid place {id.value}")
     } else {
-        frame.place_roots[id.value] = -1;
+        frame.place_roots[id.value] = cell_id(-1);
         frame.places[id.value] = Option::Some(value);
         frame.element_places[id.value] = Option::None;
         Result::Ok(())
@@ -2763,7 +2763,7 @@ fn set_element_place(
     if id.value < 0 || id.value >= frame.places.len() {
         Result::Err(f"invalid place {id.value}")
     } else {
-        frame.place_roots[id.value] = -1;
+        frame.place_roots[id.value] = cell_id(-1);
         frame.places[id.value] = Option::None;
         frame.element_places[id.value] = Option::Some(ElementPlace { backing, storage, index });
         Result::Ok(())
@@ -3329,7 +3329,7 @@ fn hash_place(value: Place) -> u64 {
         return hash_mix(2.to_u64(), value.element_address)
     }
     let mut result = hash_mix(0x14650fb0739d0383.to_u64(), value.root.value.to_u64());
-    if value.storage.is_some() {
+    if value.root.storage.is_some() {
         result = hash_mix(result, 4.to_u64());
     }
     if let Some(projections) = value.projections {
@@ -5627,7 +5627,7 @@ fn dynamic_native_prepared(
 }
 
 fn pointer_projection_key(value: Place) -> string {
-    let mut result = if value.storage.is_some() {
+    let mut result = if value.root.storage.is_some() {
         "h"
     } else {
         ""
@@ -6320,7 +6320,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             pointer,
         )? {
             Value::Local(LocalValue::Pointer(Some(place))) => {
-                if place.storage.is_none() && place.projections.is_none() {
+                if place.projections.is_none() {
                     set_root_place(frame, target, place.root)
                 } else {
                     set_place(frame, target, RuntimePlace::Local(place))
@@ -7150,7 +7150,7 @@ fn count_sequential_branch_steps(
 }
 
 fn install_sequential_local_place(frame: Frame, place: isize, local: isize) -> () {
-    frame.place_roots[place] = frame.locals[local].value;
+    frame.place_roots[place] = frame.locals[local];
     frame.places[place] = Option::None;
     frame.element_places[place] = Option::None;
     frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
@@ -7750,7 +7750,7 @@ fn execute_sequential_index_place(
         match sequential_integer_register_index(frame, index) {
             Ok(index) => {
                 let root = frame.place_roots[base];
-                if root != -1 && cell_valid(state.memory, root) {
+                if root.value != -1 && cell_valid(state.memory, root) {
                     match cell_value(state.memory, root) {
                         Value::Local(LocalValue::Slice(slice)) if index >= 0 && index < slice.length => {
                             match slice.backing {
@@ -7758,7 +7758,7 @@ fn execute_sequential_index_place(
                                     state.memory,
                                     backing,
                                 ) {
-                                    frame.place_roots[target] = -1;
+                                    frame.place_roots[target] = cell_id(-1);
                                     frame.places[target] = Option::None;
                                     frame.element_places[target] = Option::Some(
                                         ElementPlace {
@@ -7831,7 +7831,7 @@ fn execute_sequential_store(
     if !count_step(state) {
         return sequential_limit_error(state, frame, block, instruction_index)
     }
-    if !frame.scalar.is_empty() && frame.place_roots[target] != -1 {
+    if !frame.scalar.is_empty() && frame.place_roots[target].value != -1 {
         let local_value = frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + target];
         if local_value > 0.to_u64() && local_value <= frame.locals.len().to_u64() {
             let local = local_value.to_isize() - 1;
@@ -7871,7 +7871,7 @@ fn execute_sequential_local_place(
     if !count_step(state) {
         return sequential_limit_error(state, frame, block, instruction_index)
     }
-    frame.place_roots[target] = frame.locals[local].value;
+    frame.place_roots[target] = frame.locals[local];
     frame.places[target] = Option::None;
     frame.element_places[target] = Option::None;
     if !frame.scalar.is_empty() {
@@ -8071,7 +8071,7 @@ fn execute_sequential_bool_slice_index(
             "invalid scalar index register",
         )
     }
-    let slice_value = cell_value(state.memory, frame.locals[slice_local].value);
+    let slice_value = cell_value(state.memory, frame.locals[slice_local]);
     if set_register(frame, bytecode::register_id(slice_register), slice_value).is_err() {
         return sequential_error_at(
             state,
@@ -8249,10 +8249,7 @@ fn execute_fast_bool_slice_index(
             message,
         ),
     };
-    let Value::Local(LocalValue::Slice(slice)) = cell_value(
-        state.memory,
-        frame.locals[slice_local].value,
-    ) else {
+    let Value::Local(LocalValue::Slice(slice)) = cell_value(state.memory, frame.locals[slice_local]) else {
         return sequential_error_at(
             state,
             frame,
@@ -8304,10 +8301,7 @@ fn execute_fast_bool_slice_store(
             message,
         ),
     };
-    let Value::Local(LocalValue::Slice(slice)) = cell_value(
-        state.memory,
-        frame.locals[slice_local].value,
-    ) else {
+    let Value::Local(LocalValue::Slice(slice)) = cell_value(state.memory, frame.locals[slice_local]) else {
         return sequential_error_at(
             state,
             frame,
@@ -8350,10 +8344,7 @@ fn execute_bool_slice_update_effect(
             message,
         ),
     };
-    let Value::Local(LocalValue::Slice(slice)) = cell_value(
-        state.memory,
-        frame.locals[slice_local].value,
-    ) else {
+    let Value::Local(LocalValue::Slice(slice)) = cell_value(state.memory, frame.locals[slice_local]) else {
         return sequential_error_at(
             state,
             frame,
@@ -8501,10 +8492,7 @@ fn execute_fast_bool_slice_branch(
             message,
         ),
     };
-    let Value::Local(LocalValue::Slice(slice)) = cell_value(
-        state.memory,
-        frame.locals[slice_local].value,
-    ) else {
+    let Value::Local(LocalValue::Slice(slice)) = cell_value(state.memory, frame.locals[slice_local]) else {
         return sequential_error_at(
             state,
             frame,
@@ -8606,7 +8594,7 @@ fn execute_sequential_root_load(
                     "instruction limit exceeded",
                 )
             }
-            frame.place_roots[place] = cell.value;
+            frame.place_roots[place] = cell;
             frame.places[place] = Option::None;
             frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
@@ -8619,7 +8607,7 @@ fn execute_sequential_root_load(
             return ""
         }
     }
-    frame.place_roots[place] = cell.value;
+    frame.place_roots[place] = cell;
     frame.places[place] = Option::None;
     frame.element_places[place] = Option::None;
     replace_scalar_place_local(
@@ -8645,13 +8633,11 @@ fn execute_sequential_root_load(
         let target_code = frame.scalar[frame.registers.len() + target];
         if local_code & 0x7f.to_u64() == 0.to_u64() {
             if target_code & 0x7f.to_u64() == 0.to_u64() {
-                frame.registers[target] = Option::Some(
-                    copy_value(cell_value(state.memory, cell.value)),
-                );
+                frame.registers[target] = Option::Some(copy_value(cell_value(state.memory, cell)));
                 return ""
             }
             if let Some(layout) = scalar_code_layout(target_code) {
-                if let Some(bits) = captured_integer(state.memory, cell.value, layout) {
+                if let Some(bits) = captured_integer(state.memory, cell, layout) {
                     frame.scalar[target] = normalize_integer(bits, layout.width);
                     frame.scalar[frame.registers.len() + target] = target_code | SCALAR_READY;
                     frame.registers[target] = Option::None;
@@ -8661,7 +8647,7 @@ fn execute_sequential_root_load(
         }
     }
     if frame.scalar.is_empty() {
-        frame.registers[target] = Option::Some(copy_value(cell_value(state.memory, cell.value)));
+        frame.registers[target] = Option::Some(copy_value(cell_value(state.memory, cell)));
         return ""
     }
     match scalar_local_layout(frame, local) {
@@ -8677,7 +8663,7 @@ fn execute_sequential_root_load(
         None => match set_register(
             frame,
             bytecode::register_id(target),
-            cell_value(state.memory, cell.value),
+            cell_value(state.memory, cell),
         ) {
             Ok(()) => "",
             Err(message) => sequential_error_at(
@@ -8721,7 +8707,7 @@ fn execute_sequential_root_store(
                     "instruction limit exceeded",
                 )
             }
-            frame.place_roots[place] = cell.value;
+            frame.place_roots[place] = cell;
             frame.places[place] = Option::None;
             frame.element_places[place] = Option::None;
             frame.scalar[frame.registers.len() * 2 + frame.locals.len() * 2 + place] = (local + 1).to_u64();
@@ -8730,7 +8716,7 @@ fn execute_sequential_root_store(
             return ""
         }
     }
-    frame.place_roots[place] = cell.value;
+    frame.place_roots[place] = cell;
     frame.places[place] = Option::None;
     frame.element_places[place] = Option::None;
     replace_scalar_place_local(
@@ -8753,7 +8739,7 @@ fn execute_sequential_root_store(
     if frame.scalar.is_empty() {
         return match frame.registers[value] {
             Some(value) => {
-                assign_cell(state.memory, cell.value, value);
+                assign_cell(state.memory, cell, value);
                 ""
             },
             None => sequential_error_at(
@@ -8776,7 +8762,7 @@ fn execute_sequential_root_store(
         },
         None => match register(frame, bytecode::register_id(value)) {
             Ok(value) => {
-                assign_cell(state.memory, cell.value, value);
+                assign_cell(state.memory, cell, value);
                 ""
             },
             Err(_) => sequential_error_at(
@@ -9201,7 +9187,7 @@ fn frame_for_call(
                 match store_scalar_value(
                     scalar,
                     code,
-                    cell_value(state.memory, locals[local_index].value),
+                    cell_value(state.memory, locals[local_index]),
                 ) {
                     Ok(bits) => {
                         scalar[scalar_register_layouts.len() * 2 + local_index] = bits;
