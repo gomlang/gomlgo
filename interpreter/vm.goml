@@ -7191,12 +7191,7 @@ fn execute_sequential_local_binary(
     kind: isize,
     store: bool,
 ) -> string {
-    let count = if store {
-        6
-    } else {
-        5
-    };
-    let step_error = count_sequential_steps(state, frame, block, index, count);
+    let step_error = count_sequential_steps(state, frame, block, index, 5);
     if step_error != "" {
         return step_error
     }
@@ -7271,6 +7266,9 @@ fn execute_sequential_local_binary(
         return sequential_error_at(state, frame, block.instructions[index + 4].location, message)
     }
     if store {
+        if !count_step(state) {
+            return sequential_limit_error(state, frame, block, index + 5)
+        }
         frame.scalar[frame.registers.len() * 2 + left_local] = normalize_integer(
             frame.scalar[target],
             (left_code & 0x7f.to_u64()).to_isize(),
