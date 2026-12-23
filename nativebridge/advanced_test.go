@@ -819,3 +819,22 @@ func TestNativeChannelDirectionsAndSizes(t *testing.T) {
 		t.Fatal("invalid channel conversion accepted")
 	}
 }
+
+func TestChannelInvocationCanWake(t *testing.T) {
+	invocation := NewChannelInvocation()
+	nilChannel := ValueOf((chan int)(nil))
+	if !ChannelInvocationAppendReceive(invocation, nilChannel) ||
+		!ChannelInvocationAppendSend(invocation, nilChannel, ValueOf(3)) ||
+		ChannelInvocationCanWake(invocation) {
+		t.Fatal("nil channels can never become ready")
+	}
+	if !ChannelInvocationAppendReceive(invocation, ValueOf(make(chan int))) || !ChannelInvocationCanWake(invocation) {
+		t.Fatal("a live channel can wake the scheduler")
+	}
+	other := NewChannelInvocation()
+	if !ChannelInvocationAppendReceive(other, nilChannel) ||
+		!ChannelInvocationAppendDefault(other) ||
+		!ChannelInvocationCanWake(other) {
+		t.Fatal("default can commit even when all channels are nil")
+	}
+}

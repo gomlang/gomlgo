@@ -508,6 +508,22 @@ fn reports_scheduler_deadlocks() -> () {
 }
 
 #[test]
+fn nil_native_channels_do_not_prevent_deadlock_diagnostics() -> () {
+    let program = load_bytecode("mixed_select_probe");
+    testing::assert(
+        native::install_catalog(
+            testing::expect_ok(bytecode::native_manifest(program), "manifest failed"),
+        ),
+    );
+    let result = run(program, default_config());
+    testing::assert_eq(result.exit_code, 1);
+    let error = testing::expect_some(result.error, "missing deadlock diagnostic");
+    testing::assert_eq(error.kind, "runtime");
+    testing::assert_eq(error.message, "fatal error: all goroutines are asleep - deadlock!");
+    testing::assert(error.location.is_some())
+}
+
+#[test]
 fn unwinds_channel_runtime_faults_through_recover() -> () {
     let result = run(load_bytecode("channel_panic_recover"), default_config());
     testing::assert_eq(result.exit_code, 0);
