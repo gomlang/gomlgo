@@ -1,6 +1,8 @@
 package execution;
 
 use gomlgo::checker;
+use gomlgo::scanner;
+use gomlgo::token;
 use gomlgo::types as go_types;
 use std::fs;
 use std::collections;
@@ -86,10 +88,10 @@ fn execution_mode(config: ExecutionConfig, package_value: GoListPackage, root_pa
     }
 }
 
-fn package_sources(package_value: GoListPackage) -> Result[Vec[checker::SourceFile], string] {
-    let result: Vec[checker::SourceFile] = Vec::with_capacity(package_value.go_files.len());
-    for name in package_value.go_files {
-        let file = path::join(package_value.directory, name);
+fn read_sources(directory: string, names: Vec[string]) -> Result[Vec[checker::SourceFile], string] {
+    let result: Vec[checker::SourceFile] = Vec::with_capacity(names.len());
+    for name in names {
+        let file = path::join(directory, name);
         result.push(
             checker::SourceFile {
                 name: file,
@@ -97,10 +99,14 @@ fn package_sources(package_value: GoListPackage) -> Result[Vec[checker::SourceFi
             },
         )
     }
-    if result.is_empty() {
+    Result::Ok(result)
+}
+
+fn package_sources(package_value: GoListPackage) -> Result[Vec[checker::SourceFile], string] {
+    if package_value.go_files.is_empty() {
         Result::Err("package " + package_value.import_path + " has no Go source files")
     } else {
-        Result::Ok(result)
+        read_sources(package_value.directory, package_value.go_files)
     }
 }
 
@@ -170,10 +176,11 @@ fn linker_diagnostic(package_path: string, message: string) -> ExecutionDiagnost
     }
 }
 
-fn load_checked_packages(config: ExecutionConfig, listed: GoListResult) -> Result[
-    ExecutionLoadResult,
-    string,
-] {
+fn load_checked_packages(
+    config: ExecutionConfig,
+    listed: GoListResult,
+    entry_sources: Option[Vec[checker::SourceFile]],
+) -> Result[ExecutionLoadResult, string] {
     let order = package_order(listed)?;
     let sizes = go_types::gc_sizes(config.goarch).ok_or("unsupported GOARCH " + config.goarch)?;
     let mut world = go_types::new_world();
@@ -212,7 +219,10 @@ fn load_checked_packages(config: ExecutionConfig, listed: GoListResult) -> Resul
                 checker_config,
                 checker::PackageInput {
                     path: package_value.import_path,
-                    files: package_sources(package_value)?,
+                    files: match entry_sources {
+                        Some(files) if package_path == listed.root_path => files,
+                        _ => package_sources(package_value)?,
+                    },
                 },
                 world,
             );
@@ -312,7 +322,94 @@ pub fn load_program(config: ExecutionConfig, directory: string) -> Result[
     let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
     let toolchain = discover_toolchain(config.go_binary)?;
     let listed = list_go_packages(config, toolchain, directory)?;
-    load_checked_packages(config, listed)
+    load_checked_packages(config, listed, Option::None)
+}
+
+fn header_token(cursor: scanner::Scanner) -> token::Kind {
+    let mut kind = scanner::next_token(cursor).kind;
+    while token::equal(kind, token::Kind::Comment) {
+        kind = scanner::next_token(cursor).kind;
+    }
+    kind
+}
+
+fn import_free_sources(files: Vec[checker::SourceFile]) -> bool {
+    for file in files {
+        let cursor = scanner::new_cursor(file.source);
+        if !token::equal(header_token(cursor), token::Kind::Package)
+            || !token::equal(header_token(cursor), token::Kind::Ident)
+            || !token::equal(header_token(cursor), token::Kind::Semicolon) {
+            return false
+        }
+        match header_token(cursor) {
+            token::Kind::Func | token::Kind::Var | token::Kind::Type | token::Kind::Const | token::Kind::Eof => {},
+            _ => return false,
+        }
+        if !scanner::cursor_diagnostics(cursor).is_empty() {
+            return false
+        }
+    }
+    true
+}
+
+fn load_import_free_entry(
+    config: ExecutionConfig,
+    toolchain: GoToolchain,
+    directory: string,
+    patterns: Vec[string],
+    workspace: Option[string],
+) -> Option[ExecutionLoadResult] {
+    let explicit = if workspace.is_none() {
+        let Ok(files) = read_sources(directory, patterns) else {
+            return Option::None
+        };
+        if !import_free_sources(files) {
+            return Option::None
+        }
+        Option::Some(files)
+    } else {
+        Option::None
+    };
+    let Ok(listed) = list_go_package_patterns(
+        config,
+        toolchain,
+        directory,
+        patterns,
+        workspace,
+        "-find",
+    ) else {
+        return Option::None
+    };
+    if listed.packages.len() != 1 || listed.packages[0].standard {
+        return Option::None
+    }
+    let entry = listed.packages[0];
+    let files = match explicit {
+        Some(files) => {
+            if entry.directory != directory || entry.go_files.len() != patterns.len() {
+                return Option::None
+            }
+            for index in 0..patterns.len() {
+                if entry.go_files[index] != patterns[index] {
+                    return Option::None
+                }
+            }
+            files
+        },
+        None => {
+            let Ok(files) = package_sources(entry) else {
+                return Option::None
+            };
+            if !import_free_sources(files) {
+                return Option::None
+            }
+            files
+        },
+    };
+    match load_checked_packages(config, listed, Option::Some(files)) {
+        Ok(result) if result.program.is_some() => Option::Some(result),
+        _ => Option::None,
+    }
 }
 
 pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
@@ -341,7 +438,18 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
         seen[canonical] = true;
         names.push(name)
     }
-    let toolchain = discover_toolchain(config.go_binary)?;
+    let (toolchain, _, flags_empty) = discover_toolchain_in(config.go_binary, ".", true)?;
+    if flags_empty {
+        if let Some(result) = load_import_free_entry(
+            config,
+            toolchain,
+            directory,
+            names,
+            Option::None,
+        ) {
+            return Result::Ok(result)
+        }
+    }
     let listed = list_go_files(config, toolchain, directory, names)?;
     load_standard_imports(config, listed, "explicit-file")
 }
@@ -365,7 +473,7 @@ fn load_standard_imports(config: ExecutionConfig, listed: GoListResult, mode: st
     if !diagnostics.is_empty() {
         return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
     }
-    load_checked_packages(config, listed)
+    load_checked_packages(config, listed, Option::None)
 }
 
 pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
@@ -402,17 +510,28 @@ fn load_directory_packages(
     if !fs::is_dir(directory) {
         return Result::Err("directory execution requires a directory")
     }
-    let (toolchain, workspace) = discover_toolchain_in(config.go_binary, directory)?;
+    let (toolchain, workspace, _) = discover_toolchain_in(config.go_binary, directory, false)?;
     if host_target {
         config.goos = toolchain.host_goos;
         config.goarch = toolchain.host_goarch;
+    }
+    let patterns = Vec::from_array(["."]);
+    if let Some(result) = load_import_free_entry(
+        config,
+        toolchain,
+        directory,
+        patterns,
+        Option::Some(workspace),
+    ) {
+        return Result::Ok(result)
     }
     let listed = list_go_package_patterns(
         config,
         toolchain,
         directory,
-        Vec::from_array(["."]),
+        patterns,
         Option::Some(workspace),
+        "-deps",
     )?;
     let root = listed_package(listed.packages, listed.root_path).ok_or(
         "entry package was not listed",
@@ -459,5 +578,5 @@ fn load_directory_packages(
     if !diagnostics.is_empty() {
         return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
     }
-    load_checked_packages(config, listed)
+    load_checked_packages(config, listed, Option::None)
 }

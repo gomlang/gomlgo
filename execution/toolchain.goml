@@ -120,21 +120,28 @@ fn parse_json_stream(input: string) -> Result[Vec[json::Value], string] {
     Result::Ok(values)
 }
 
-fn toolchain_environment(binary: string, directory: string) -> Result[json::Value, string] {
-    let output = process::Command::new(binary).arg("env").arg("-json").args(
+fn toolchain_environment(binary: string, directory: string, inherit_flags: bool) -> Result[
+    json::Value,
+    string,
+] {
+    let command = process::Command::new(binary).arg("env").arg("-json").args(
         Vec::from_array(["GOROOT", "GOVERSION", "GOOS", "GOARCH", "CGO_ENABLED", "GOWORK"]),
-    ).current_dir(directory).env("GOTOOLCHAIN", "local").env("GOFLAGS", "-buildvcs=false").output_structured().map_err(
-        |error| error.to_string(),
-    )?;
+    ).current_dir(directory).env("GOTOOLCHAIN", "local");
+    if inherit_flags {
+        let _ = command.arg("GOFLAGS");
+    } else {
+        let _ = command.env("GOFLAGS", "-buildvcs=false");
+    }
+    let output = command.output_structured().map_err(|error| error.to_string())?;
     json::parse(successful_output(output, "go env")?)
 }
 
-fn discover_toolchain_in(go_binary: string, directory: string) -> Result[
-    (GoToolchain, string),
+fn discover_toolchain_in(go_binary: string, directory: string, inherit_flags: bool) -> Result[
+    (GoToolchain, string, bool),
     string,
 ] {
     let binary = process::look_path_structured(go_binary).map_err(|error| error.to_string())?;
-    let root = toolchain_environment(binary, directory)?;
+    let root = toolchain_environment(binary, directory, inherit_flags)?;
     let version = required_json_string(root, "GOVERSION")?;
     if !toolchain::compatible_version(version) {
         return Result::Err("gomlgo execution requires Go 1.26.x, found " + version)
@@ -147,11 +154,15 @@ fn discover_toolchain_in(go_binary: string, directory: string) -> Result[
         host_goarch: required_json_string(root, "GOARCH")?,
         host_cgo: required_json_string(root, "CGO_ENABLED")? == "1",
     };
-    Result::Ok((toolchain, required_json_string(root, "GOWORK")?))
+    let flags_empty = match required_json_string(root, "GOFLAGS") {
+        Ok(flags) => flags == "",
+        Err(_) => false,
+    };
+    Result::Ok((toolchain, required_json_string(root, "GOWORK")?, flags_empty))
 }
 
 pub fn discover_toolchain(go_binary: string) -> Result[GoToolchain, string] {
-    let (toolchain, _) = discover_toolchain_in(go_binary, ".")?;
+    let (toolchain, _, _) = discover_toolchain_in(go_binary, ".", false)?;
     Result::Ok(toolchain)
 }
 
@@ -234,8 +245,9 @@ fn list_go_package_patterns(
     directory: string,
     patterns: Vec[string],
     workspace: Option[string],
+    listing: string,
 ) -> Result[GoListResult, string] {
-    let command = process::Command::new(toolchain.binary).arg("list").arg("-deps").arg(
+    let command = process::Command::new(toolchain.binary).arg("list").arg(listing).arg(
         "-json=Dir,ImportPath,Name,Standard,DepOnly,Module,GoFiles,Imports,CgoFiles,SFiles,SysoFiles,EmbedPatterns,Error",
     );
     let command = match workspace {
@@ -288,7 +300,14 @@ pub fn list_go_packages(config: ExecutionConfig, toolchain: GoToolchain, directo
     GoListResult,
     string,
 ] {
-    list_go_package_patterns(config, toolchain, directory, Vec::from_array(["."]), Option::None)
+    list_go_package_patterns(
+        config,
+        toolchain,
+        directory,
+        Vec::from_array(["."]),
+        Option::None,
+        "-deps",
+    )
 }
 
 pub fn list_go_files(
@@ -297,7 +316,7 @@ pub fn list_go_files(
     directory: string,
     files: Vec[string],
 ) -> Result[GoListResult, string] {
-    list_go_package_patterns(config, toolchain, directory, files, Option::None)
+    list_go_package_patterns(config, toolchain, directory, files, Option::None, "-deps")
 }
 
 pub fn list_go_directory(config: ExecutionConfig, toolchain: GoToolchain, directory: string) -> Result[
@@ -305,7 +324,7 @@ pub fn list_go_directory(config: ExecutionConfig, toolchain: GoToolchain, direct
     string,
 ] {
     let workspace = required_json_string(
-        toolchain_environment(toolchain.binary, directory)?,
+        toolchain_environment(toolchain.binary, directory, false)?,
         "GOWORK",
     )?;
     list_go_package_patterns(
@@ -314,5 +333,6 @@ pub fn list_go_directory(config: ExecutionConfig, toolchain: GoToolchain, direct
         directory,
         Vec::from_array(["."]),
         Option::Some(workspace),
+        "-deps",
     )
 }
