@@ -13,6 +13,7 @@ struct ChannelValue {
     values: collections::Deque[Value],
     zero_count: Option[Ref[isize]],
     closed: Ref[bool],
+    waiters: Ref[Option[ChannelWaitQueues]],
 }
 
 fn new_channel_value(world: go_types::World, element_type: go_types::TypeId, requested: Value) -> Result[
@@ -43,6 +44,7 @@ fn new_channel_value(world: go_types::World, element_type: go_types::TypeId, req
             values: collections::Deque::new(),
             zero_count,
             closed: Ref::new(false),
+            waiters: Ref::new(Option::None),
         },
     )
 }

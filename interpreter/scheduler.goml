@@ -13,6 +13,7 @@ struct ScheduledFrame {
     frame: Frame,
     instruction: Ref[isize],
     waiting: Ref[bool],
+    wait_queues: Vec[ChannelWaitQueue],
     results: Vec[bytecode::RegisterId],
     finishing: Ref[bool],
     panic: Ref[Option[PanicState]],
@@ -165,6 +166,7 @@ fn scheduled_frame(
             frame: frame_result.frame,
             instruction: Ref::new(0),
             waiting: Ref::new(false),
+            wait_queues: Vec::new(),
             results,
             finishing: Ref::new(false),
             panic: Ref::new(Option::None),
@@ -433,27 +435,16 @@ fn check_channel_id(state: VmState, id: isize) -> Result[(), string] {
     }
 }
 
-fn instruction_channel_matches(
+fn waiting_channel_case(
     scheduler: Scheduler,
-    goroutine: ScheduledGoroutine,
+    scheduled: ScheduledFrame,
     target: isize,
     receive: bool,
-    choose: bool,
 ) -> Result[isize, string] {
-    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
     match scheduled_current_operation(scheduled)? {
-        Some(bytecode::InstructionKind::Send { channel, value: _ }) => if !receive
-            && scheduled_channel_matches(scheduled.frame, channel, target)? {
-            Result::Ok(-1)
-        } else {
-            Result::Ok(-2)
-        },
-        Some(bytecode::InstructionKind::Receive { value: _, ok: _, channel }) => if receive
-            && scheduled_channel_matches(scheduled.frame, channel, target)? {
-            Result::Ok(-1)
-        } else {
-            Result::Ok(-2)
-        },
+        Some(bytecode::InstructionKind::Send { .. }) | Some(bytecode::InstructionKind::Receive {
+            ..,
+        }) => Result::Ok(-1),
         Some(bytecode::InstructionKind::Select { chosen: _, cases }) => {
             let matches: Vec[isize] = Vec::new();
             for index in 0..cases.len() {
@@ -469,14 +460,12 @@ fn instruction_channel_matches(
                 }
             }
             if matches.is_empty() {
-                Result::Ok(-2)
-            } else if choose {
-                Result::Ok(select_choice(scheduler, matches))
+                Result::Err("waiting select has no matching channel operation")
             } else {
-                Result::Ok(matches[0])
+                Result::Ok(select_choice(scheduler, matches))
             }
         },
-        _ => Result::Ok(-2),
+        _ => Result::Err("channel waiter is not at a channel instruction"),
     }
 }
 
@@ -501,36 +490,31 @@ fn find_waiting_operation(scheduler: Scheduler, current: isize, channel: isize, 
     Option[WaitingOperation],
     string,
 ] {
-    for index in 0..scheduler.goroutines.len() {
+    let value = scheduler.state.channels[channel];
+    loop {
+        let index = match next_channel_waiter(value, current, receive) {
+            Some(index) => index,
+            None => return Result::Ok(Option::None),
+        };
         let goroutine = scheduler.goroutines[index];
-        if index != current && scheduled_channel_waiter(goroutine) {
-            let case_index = instruction_channel_matches(
-                scheduler,
-                goroutine,
-                channel,
-                receive,
-                true,
-            )?;
-            if case_index >= -1 {
-                match goroutine.native_channel.get() {
-                    Some(pending) => {
-                        cancel_scheduled_native_channel(scheduler, index, pending)?;
-                        if native_channel_invocation_index_value(pending.invocation.value) == -1
-                            && !native_channel_invocation_panicked_value(pending.invocation.value) {
-                            goroutine.state.set(1);
-                            return Result::Ok(
-                                Option::Some(WaitingOperation { goroutine: index, case_index }),
-                            )
-                        }
-                    },
-                    None => return Result::Ok(
-                        Option::Some(WaitingOperation { goroutine: index, case_index }),
-                    ),
-                }
-            }
+        if !scheduled_channel_waiter(goroutine) {
+            return Result::Err("channel queue contains a goroutine that is not waiting")
         }
+        let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
+        let case_index = waiting_channel_case(scheduler, scheduled, channel, receive)?;
+        match goroutine.native_channel.get() {
+            Some(pending) => {
+                cancel_scheduled_native_channel(scheduler, index, pending)?;
+                if native_channel_invocation_index_value(pending.invocation.value) != -1
+                    || native_channel_invocation_panicked_value(pending.invocation.value) {
+                    continue
+                }
+                goroutine.state.set(1);
+            },
+            None => dequeue_channel_waiter(scheduled, index),
+        }
+        return Result::Ok(Option::Some(WaitingOperation { goroutine: index, case_index }))
     }
-    Result::Ok(Option::None)
 }
 
 fn select_case_enter(
@@ -692,14 +676,23 @@ fn attempt_receive(scheduler: Scheduler, current: isize, channel_id: isize) -> R
 }
 
 fn wake_channel(scheduler: Scheduler, channel: isize) -> Result[(), string] {
-    for index in 0..scheduler.goroutines.len() {
-        let goroutine = scheduler.goroutines[index];
-        if scheduled_channel_waiter(goroutine)
-            && (instruction_channel_matches(scheduler, goroutine, channel, true, false)? >= -1
-                || instruction_channel_matches(scheduler, goroutine, channel, false, false)? >= -1) {
+    let value = scheduler.state.channels[channel];
+    for receive in[true, false] {
+        loop {
+            let index = match next_channel_waiter(value, -1, receive) {
+                Some(index) => index,
+                None => break,
+            };
+            let goroutine = scheduler.goroutines[index];
+            if !scheduled_channel_waiter(goroutine) {
+                return Result::Err("channel queue contains a goroutine that is not waiting")
+            }
             match goroutine.native_channel.get() {
                 Some(pending) => cancel_scheduled_native_channel(scheduler, index, pending)?,
-                None => goroutine.state.set(0),
+                None => {
+                    dequeue_channel_waiter(goroutine.frames[scheduled_top_index(goroutine)?], index);
+                    goroutine.state.set(0)
+                },
             }
         }
     }
@@ -712,14 +705,8 @@ fn has_waiting_channel_operation(
     channel: isize,
     receive: bool,
 ) -> Result[bool, string] {
-    for index in 0..scheduler.goroutines.len() {
-        let goroutine = scheduler.goroutines[index];
-        if index != current && scheduled_channel_waiter(goroutine)
-            && instruction_channel_matches(scheduler, goroutine, channel, receive, false)? >= -1 {
-            return Result::Ok(true)
-        }
-    }
-    Result::Ok(false)
+    check_channel_id(scheduler.state, channel)?;
+    Result::Ok(next_channel_waiter(scheduler.state.channels[channel], current, receive).is_some())
 }
 
 fn select_case_ready(
@@ -1139,6 +1126,7 @@ fn complete_native_channel(
 ) -> Result[(), string] {
     let goroutine = scheduler.goroutines[goroutine_index];
     goroutine.native_channel.set(Option::None);
+    dequeue_channel_waiter(pending.owner, goroutine_index);
     let _ = take_native_completion(scheduler.native_completions);
     pending.owner.waiting.set(false);
     goroutine.state.set(0);
@@ -1618,6 +1606,9 @@ fn execute_scheduled_select(
             bytecode::SelectOperation::Default => {},
         }
     }
+    if ready.is_empty() && (default_index < 0 || !native_channels.is_empty()) {
+        enqueue_select_waiters(scheduler.state, goroutine_index, scheduled, cases)?
+    }
     if ready.is_empty() && !native_channels.is_empty() {
         if default_index >= 0 {
             native_indices.push(default_index)
@@ -1920,6 +1911,13 @@ fn execute_scheduled_instruction(
                     Result::Ok(Option::None)
                 },
                 SendAttempt::Blocked => {
+                    enqueue_channel_waiter(
+                        scheduler.state,
+                        goroutine_index,
+                        scheduled,
+                        channel_id,
+                        false,
+                    );
                     block_scheduled(goroutine, scheduled);
                     Result::Ok(Option::None)
                 },
@@ -1970,6 +1968,13 @@ fn execute_scheduled_instruction(
                     Result::Ok(Option::None)
                 },
                 ReceiveAttempt::Blocked => {
+                    enqueue_channel_waiter(
+                        scheduler.state,
+                        goroutine_index,
+                        scheduled,
+                        channel_id,
+                        true,
+                    );
                     block_scheduled(goroutine, scheduled);
                     Result::Ok(Option::None)
                 },

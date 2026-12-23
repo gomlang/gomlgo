@@ -1,0 +1,103 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use std::collections;
+
+type ChannelWaitQueue = collections::Deque[isize];
+
+struct ChannelWaitQueues {
+    senders: ChannelWaitQueue,
+    receivers: ChannelWaitQueue,
+}
+
+fn channel_wait_queue(queues: ChannelWaitQueues, receive: bool) -> ChannelWaitQueue {
+    if receive {
+        queues.receivers
+    } else {
+        queues.senders
+    }
+}
+
+fn next_channel_waiter(channel: ChannelValue, current: isize, receive: bool) -> Option[isize] {
+    match channel.waiters.get() {
+        None => Option::None,
+        Some(queues) => {
+            let queue = channel_wait_queue(queues, receive);
+            match queue.front() {
+                Some(index) => if index == current {
+                    queue.get(1)
+                } else {
+                    Option::Some(index)
+                },
+                None => Option::None,
+            }
+        },
+    }
+}
+
+fn enqueue_channel_waiter(
+    state: VmState,
+    index: isize,
+    scheduled: ScheduledFrame,
+    channel_id: isize,
+    receive: bool,
+) -> () {
+    if channel_id < 0 {
+        return
+    }
+    let channel = state.channels[channel_id];
+    let queues = match channel.waiters.get() {
+        Some(queues) => queues,
+        None => {
+            let queues = ChannelWaitQueues {
+                senders: collections::Deque::new(),
+                receivers: collections::Deque::new(),
+            };
+            channel.waiters.set(Option::Some(queues));
+            queues
+        },
+    };
+    let queue = channel_wait_queue(queues, receive);
+    if queue.back().unwrap_or(-1) != index {
+        queue.push_back(index);
+        scheduled.wait_queues.push(queue)
+    }
+}
+
+fn enqueue_select_waiters(
+    state: VmState,
+    index: isize,
+    scheduled: ScheduledFrame,
+    cases: Vec[bytecode::SelectCase],
+) -> Result[(), string] {
+    for selected in cases {
+        let (channel, receive) = match selected.operation {
+            bytecode::SelectOperation::Send { channel, value: _ } => (channel, false),
+            bytecode::SelectOperation::Receive { channel, value: _, ok: _ } => (channel, true),
+            bytecode::SelectOperation::Default => continue,
+        };
+        if let Value::Local(LocalValue::Channel(channel_id)) = register(scheduled.frame, channel)? {
+            enqueue_channel_waiter(state, index, scheduled, channel_id, receive)
+        }
+    }
+    Result::Ok(())
+}
+
+fn dequeue_channel_waiter(scheduled: ScheduledFrame, index: isize) -> () {
+    for queue in scheduled.wait_queues {
+        if queue.front().unwrap_or(-1) == index {
+            let _ = queue.pop_front();
+        } else if queue.back().unwrap_or(-1) == index {
+            let _ = queue.pop_back();
+        } else {
+            for _ in 0..queue.len() {
+                if let Some(candidate) = queue.pop_front() {
+                    if candidate != index {
+                        queue.push_back(candidate)
+                    }
+                }
+            }
+        }
+    }
+    scheduled.wait_queues.clear()
+}
