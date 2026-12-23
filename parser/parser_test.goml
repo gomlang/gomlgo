@@ -508,3 +508,27 @@ fn reports_ambiguous_channel_arrows_at_the_arrow() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+fn assert_parser_diagnostics(source: string) -> () {
+    let expected = match differential::run_oracle("parse-file", bytes::Bytes::from_string(source)) {
+        Ok(value) => value,
+        Err(message) => {
+            testing::fail(message);
+            return
+        },
+    };
+    let actual = parse_file(source);
+    testing::assert(!expected.ok);
+    testing::assert_eq(actual.diagnostics.len(), expected.diagnostics.len());
+    for index in 0..expected.diagnostics.len() {
+        testing::assert_eq(actual.diagnostics[index].offset, expected.diagnostics[index].offset);
+        testing::assert_eq(actual.diagnostics[index].message, expected.diagnostics[index].message)
+    }
+}
+
+#[test]
+fn reports_unexpected_channel_tokens_and_inserted_newlines() -> () {
+    assert_parser_diagnostics("package p\ntype T <-chan<-T\n");
+    assert_parser_diagnostics("package p\nvar _ = <-chan<-T\n");
+    assert_parser_diagnostics("package p\nvar _ = <- <-chan T\n")
+}
