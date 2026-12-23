@@ -214,10 +214,6 @@ pub fn to_json(value: Node) -> json::Value {
     )
 }
 
-pub fn encode(value: Node) -> string {
-    json::encode(to_json(value))
-}
-
 pub fn typed_node(kind: Kind, start: isize, end: isize, fields: Fields) -> Node {
     Node { kind, span: span(start, end), fields }
 }

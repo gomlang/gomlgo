@@ -110,7 +110,10 @@ fn scan_file(file: string) -> () {
 
 fn print_parse_result(result: parser::ParseResult) -> () {
     match result.root {
-        Some(root) => println(ast::encode(root)),
+        Some(root) => {
+            ast::encode_to(root, write_output);
+            println("")
+        },
         None => println("null"),
     }
     print_diagnostics(result);

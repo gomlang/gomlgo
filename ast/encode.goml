@@ -1,0 +1,140 @@
+package ast;
+
+use gomlgo::token;
+use std::bytes;
+use std::text;
+
+const JSON_CHUNK_SIZE: isize = 65536;
+
+struct JsonWriter {
+    buffer: text::StringBuilder,
+    emit: Option[(bytes::Bytes) -> ()],
+}
+
+fn flush_json(writer: JsonWriter) -> () {
+    if let Some(emit) = writer.emit {
+        emit(bytes::Bytes::from_vec(writer.buffer.values));
+        writer.buffer.clear()
+    }
+}
+
+fn quoted(writer: JsonWriter, value: string) -> () {
+    let buffer = writer.buffer;
+    buffer.values.push(b'"');
+    for index in 0..value.byte_len() {
+        let byte = value.byte_get(index);
+        if byte == b'"' || byte == b'\\' {
+            buffer.values.push(b'\\');
+            buffer.values.push(byte)
+        } else if byte < b' ' {
+            match byte {
+                b'\b' => buffer.write_string("\\b"),
+                b'\t' => buffer.write_string("\\t"),
+                b'\n' => buffer.write_string("\\n"),
+                b'\f' => buffer.write_string("\\f"),
+                b'\r' => buffer.write_string("\\r"),
+                _ => {
+                    let digits = "0123456789abcdef";
+                    buffer.write_string("\\u00");
+                    buffer.values.push(digits.byte_get((byte / 16).to_isize()));
+                    buffer.values.push(digits.byte_get((byte % 16).to_isize()))
+                },
+            }
+        } else {
+            buffer.values.push(byte)
+        }
+        if buffer.len() >= JSON_CHUNK_SIZE && writer.emit.is_some() {
+            flush_json(writer)
+        }
+    }
+    buffer.values.push(b'"')
+}
+
+fn write_value(writer: JsonWriter, value: Value) -> () {
+    let buffer = writer.buffer;
+    match value {
+        Null => buffer.write_string("null"),
+        Node(node) => write_node(writer, node),
+        Nodes(nodes) => {
+            buffer.values.push(b'[');
+            for index in 0..nodes.len() {
+                if index > 0 {
+                    buffer.values.push(b',')
+                }
+                write_node(writer, nodes[index])
+            }
+            buffer.values.push(b']')
+        },
+        String(value) => quoted(writer, value),
+        Int(number) => token::append_offset(buffer, number),
+        Bool(value) => buffer.write_string(
+            if value {
+                "true"
+            } else {
+                "false"
+            },
+        ),
+    }
+}
+
+fn write_node(writer: JsonWriter, value: Node) -> () {
+    let buffer = writer.buffer;
+    if buffer.len() >= JSON_CHUNK_SIZE {
+        flush_json(writer)
+    }
+    buffer.write_string("{\"kind\":\"");
+    buffer.write_string(kind_name(value.kind));
+    buffer.write_string("\",\"start\":");
+    token::append_offset(buffer, value.span.start);
+    buffer.write_string(",\"end\":");
+    token::append_offset(buffer, value.span.end);
+    buffer.write_string(",\"fields\":{");
+    match value.fields {
+        Ident(name) => {
+            buffer.write_string("\"name_pos\":");
+            token::append_offset(buffer, value.span.start);
+            buffer.write_string(",\"name\":");
+            quoted(writer, name)
+        },
+        Literal { token: kind, value: literal } => {
+            buffer.write_string("\"value_pos\":");
+            token::append_offset(buffer, value.span.start);
+            buffer.write_string(",\"value_end\":");
+            token::append_offset(buffer, value.span.end);
+            buffer.write_string(",\"token\":");
+            quoted(writer, kind);
+            buffer.write_string(",\"value\":");
+            quoted(writer, literal)
+        },
+        _ => {
+            let entries = field_entries(value);
+            for index in 0..entries.len() {
+                if index > 0 {
+                    buffer.values.push(b',')
+                }
+                let entry = entries[index];
+                quoted(writer, entry.0);
+                buffer.values.push(b':');
+                write_value(writer, entry.1)
+            }
+        },
+    }
+    buffer.write_string("}}");
+    if buffer.len() >= JSON_CHUNK_SIZE {
+        flush_json(writer)
+    }
+}
+
+pub fn encode(value: Node) -> string {
+    let buffer = text::StringBuilder::new();
+    write_node(JsonWriter { buffer, emit: Option::None }, value);
+    buffer.finish()
+}
+
+pub fn encode_to(value: Node, emit: (bytes::Bytes) -> ()) -> () {
+    let buffer = text::StringBuilder::with_capacity(JSON_CHUNK_SIZE);
+    write_node(JsonWriter { buffer, emit: Option::Some(emit) }, value);
+    if !buffer.is_empty() {
+        emit(bytes::Bytes::from_vec(buffer.values))
+    }
+}
