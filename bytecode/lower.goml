@@ -1031,6 +1031,28 @@ fn coerce_register(
     }
 }
 
+fn equality_operands(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    left: RegisterId,
+    right: RegisterId,
+) -> Result[(RegisterId, RegisterId), string] {
+    let left_type = builder.register_types[left.value];
+    let right_type = builder.register_types[right.value];
+    if left_type.value == right_type.value {
+        return Result::Ok((left, right))
+    }
+    let left_interface = go_types::is_interface(builder.world, left_type);
+    let right_interface = go_types::is_interface(builder.world, right_type);
+    if left_interface && !right_interface {
+        Result::Ok((left, coerce_register(builder, node, right, left_type)?))
+    } else if right_interface && !left_interface {
+        Result::Ok((coerce_register(builder, node, left, right_type)?, right))
+    } else {
+        Result::Ok((left, right))
+    }
+}
+
 fn unary_operator(value: string) -> Result[UnaryOp, string] {
     match value {
         "+" => Result::Ok(UnaryOp::Positive),
@@ -2715,6 +2737,11 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
         } else {
             let left = lower_single_expression(builder, left)?;
             let right = lower_single_expression(builder, right)?;
+            let (left, right) = if op == "==" || op == "!=" {
+                equality_operands(builder, node, left, right)?
+            } else {
+                (left, right)
+            };
             let target = new_register(builder, node_type(builder, node)?);
             emit(
                 builder,
@@ -4223,16 +4250,12 @@ fn lower_switch(
     for clause in clauses {
         for expression in clause.expressions {
             let comparison = lower_single_expression(builder, expression)?;
+            let (left, right) = equality_operands(builder, expression, tag_value, comparison)?;
             let condition = new_register(builder, bool_type);
             emit(
                 builder,
                 expression,
-                InstructionKind::Binary {
-                    target: condition,
-                    op: BinaryOp::Equal,
-                    left: tag_value,
-                    right: comparison,
-                },
+                InstructionKind::Binary { target: condition, op: BinaryOp::Equal, left, right },
             )?;
             let next = new_block(builder);
             terminate(
