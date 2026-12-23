@@ -10,7 +10,7 @@ fn map_mutation_and_range_match_go() -> () {
     assert_matches_go("map_sparse")
 }
 
-fn new_test_int_map() -> (VmState, isize, Value) {
+fn new_test_int_map() -> (VmState, MapHandle, Value) {
     let program = load_bytecode("maps");
     let int_type = testing::expect_some(go_types::basic_type(program.world, "int"), "missing int");
     let map_type = go_types::add_type(
@@ -21,60 +21,85 @@ fn new_test_int_map() -> (VmState, isize, Value) {
         initialize_state(program, default_config()),
         "VM initialization failed",
     );
-    let id = state.maps.len();
     let map = testing::expect_ok(new_map(state, map_type, 0), "map creation failed");
-    (state, id, map)
+    let handle = match map {
+        Value::Local(LocalValue::Map(handle)) => handle,
+        _ => Option::None,
+    };
+    testing::assert(handle.is_some());
+    (state, handle, map)
+}
+
+#[test]
+fn map_references_survive_copy_and_scheduled_calls() -> () {
+    assert_matches_go("map_lifetimes");
+    assert_matches_go("map_lifetimes_scheduled")
+}
+
+#[test]
+fn map_handles_preserve_identity_across_copies() -> () {
+    let (state, _, map) = new_test_int_map();
+    let world = state.program.world;
+    let (_, _, other) = new_test_int_map();
+    let empty = Value::Local(LocalValue::Map(Option::None));
+    let nil = Value::Local(LocalValue::Pointer(Option::None));
+    testing::assert(testing::expect_ok(values_equal(world, map, copy_value(map)), "map copy"));
+    testing::assert(!testing::expect_ok(values_equal(world, map, other), "distinct maps"));
+    testing::assert(!testing::expect_ok(values_equal(world, map, nil), "allocated map"));
+    testing::assert(testing::expect_ok(values_equal(world, empty, nil), "nil map"));
+    testing::assert(testing::expect_ok(values_equal(world, nil, empty), "nil map"))
 }
 
 #[test]
 fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
-    let (state, id, map) = new_test_int_map();
+    let (state, handle, map) = new_test_int_map();
+    let storage = testing::expect_some(handle, "missing map");
     let key = integer_value(42.to_u64(), 64, true);
     for index in 0..1000 {
         let value = integer_value(index.to_u64(), 64, true);
-        testing::assert_ok(map_set(state, id, key, value));
-        testing::assert_ok(map_set(state, id, key, value));
+        testing::assert_ok(map_set(state, handle, key, value));
+        testing::assert_ok(map_set(state, handle, key, value));
         testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 1);
-        testing::assert_ok(map_delete(state, id, key));
-        testing::assert_ok(map_delete(state, id, key));
+        testing::assert_ok(map_delete(state, handle, key));
+        testing::assert_ok(map_delete(state, handle, key));
     }
-    testing::assert_eq(state.maps[id].entries.len(), 1);
-    testing::assert_eq(state.maps[id].buckets.len(), 0);
+    testing::assert_eq(storage.get().entries.len(), 1);
+    testing::assert_eq(storage.get().buckets.len(), 0);
     for index in 0..1000 {
         let item = integer_value(index.to_u64(), 64, true);
-        testing::assert_ok(map_set(state, id, item, key));
-        testing::assert_ok(map_delete(state, id, item));
+        testing::assert_ok(map_set(state, handle, item, key));
+        testing::assert_ok(map_delete(state, handle, item));
     }
-    testing::assert_eq(state.maps[id].entries.len(), 1);
-    testing::assert_eq(state.maps[id].buckets.len(), 0);
+    testing::assert_eq(storage.get().entries.len(), 1);
+    testing::assert_eq(storage.get().buckets.len(), 0);
     testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 0);
     for index in 0..257 {
         let item = integer_value(index.to_u64(), 64, true);
-        testing::assert_ok(map_set(state, id, item, key))
+        testing::assert_ok(map_set(state, handle, item, key))
     }
-    let slots = state.maps[id].buckets.len();
+    let slots = storage.get().buckets.len();
     testing::assert(slots >= 257);
     for index in 0..257 {
         let item = integer_value((256 - index).to_u64(), 64, true);
-        testing::assert_ok(map_delete(state, id, item))
+        testing::assert_ok(map_delete(state, handle, item))
     }
-    for head in state.maps[id].buckets {
+    for head in storage.get().buckets {
         testing::assert_eq(head, -1)
     }
-    testing::assert_eq(state.maps[id].deleted.len(), 5);
+    testing::assert_eq(storage.get().deleted.len(), 5);
     for index in 0..257 {
         let item = integer_value((index + 1000).to_u64(), 64, true);
-        testing::assert_ok(map_set(state, id, item, key))
+        testing::assert_ok(map_set(state, handle, item, key))
     }
-    testing::assert_eq(state.maps[id].entries.len(), 257);
-    testing::assert_eq(state.maps[id].buckets.len(), slots);
-    for word in state.maps[id].deleted {
+    testing::assert_eq(storage.get().entries.len(), 257);
+    testing::assert_eq(storage.get().buckets.len(), slots);
+    for word in storage.get().deleted {
         testing::assert_eq(word, 0.to_u64())
     }
-    testing::assert_ok(clear_map(state, id));
-    testing::assert_eq(state.maps[id].entries.len(), 0);
-    testing::assert_eq(state.maps[id].deleted.len(), 0);
-    testing::assert_eq(state.maps[id].buckets.len(), 0)
+    testing::assert_ok(clear_map(state, handle));
+    testing::assert_eq(storage.get().entries.len(), 0);
+    testing::assert_eq(storage.get().deleted.len(), 0);
+    testing::assert_eq(storage.get().buckets.len(), 0)
 }
 
 #[test]
@@ -114,7 +139,7 @@ fn scheduled_map_range_matches_go() -> () {
 
 #[test]
 fn map_iterator_skips_replacements_after_delete_and_clear() -> () {
-    let (state, id, _) = new_test_int_map();
+    let (state, handle, _) = new_test_int_map();
     let call = frame_for_call(
         state,
         state.program.functions[state.program.main.value],
@@ -127,48 +152,86 @@ fn map_iterator_skips_replacements_after_delete_and_clear() -> () {
     let frame = call.frame;
     let a = integer_value(11.to_u64(), 64, true);
     let b = integer_value(5.to_u64(), 64, true);
-    testing::assert_ok(map_set(state, id, a, b));
-    testing::assert_ok(map_set(state, id, b, a));
-    let first = testing::expect_ok(new_map_iterator(state, frame, 0, id), "iterator failed");
+    testing::assert_ok(map_set(state, handle, a, b));
+    testing::assert_ok(map_set(state, handle, b, a));
+    let first = testing::expect_ok(new_map_iterator(state, frame, 0, handle), "iterator failed");
     let entry = testing::expect_some(
         testing::expect_ok(map_iterator_next(state, frame, first), "first entry failed"),
         "missing first entry",
     );
-    testing::assert_ok(map_delete(state, id, entry.0));
-    testing::assert_ok(map_delete(state, id, entry.1));
-    testing::assert_ok(map_set(state, id, entry.0, entry.1));
+    testing::assert_ok(map_delete(state, handle, entry.0));
+    testing::assert_ok(map_delete(state, handle, entry.1));
+    testing::assert_ok(map_set(state, handle, entry.0, entry.1));
     testing::assert(
         testing::expect_ok(map_iterator_next(state, frame, first), "next failed").is_none(),
     );
-    let second = testing::expect_ok(new_map_iterator(state, frame, 0, id), "iterator failed");
-    testing::assert_ok(clear_map(state, id));
-    testing::assert_ok(map_set(state, id, entry.0, entry.1));
+    testing::assert(frame.map_iterators[first].map.is_none());
+    let second = testing::expect_ok(new_map_iterator(state, frame, 0, handle), "iterator failed");
+    testing::assert_ok(clear_map(state, handle));
+    testing::assert_ok(map_set(state, handle, entry.0, entry.1));
     testing::assert(
         testing::expect_ok(map_iterator_next(state, frame, second), "next failed").is_none(),
     );
-    testing::assert_eq(frame.map_iterators.len(), 1)
+    testing::assert(frame.map_iterators[second].map.is_none());
+    let third = testing::expect_ok(new_map_iterator(state, frame, 0, handle), "iterator failed");
+    testing::assert_eq(frame.map_iterators.len(), 1);
+    testing::assert(frame.map_iterators[third].map.is_some());
+    release_frame_slots(state, frame);
+    testing::assert(state.frame_slots[0].map_iterators.is_empty())
 }
 
 #[test]
 fn invalid_map_handles_return_errors() -> () {
-    let (state, _, _) = new_test_int_map();
-    let id = state.maps.len();
+    let (source, handle, map) = new_test_int_map();
+    let state = testing::expect_ok(
+        initialize_state(source.program, default_config()),
+        "second VM initialization failed",
+    );
+    testing::assert_eq(
+        testing::expect_err(value_length(state, map), "invalid length"),
+        "invalid map",
+    );
     let key = integer_value(1.to_u64(), 64, true);
     let int_type = testing::expect_some(
         go_types::basic_type(state.program.world, "int"),
         "missing int",
     );
     testing::assert_eq(
-        testing::expect_err(map_lookup(state, id, key, int_type), "invalid read"),
+        testing::expect_err(map_lookup(state, handle, key, int_type), "invalid read"),
         "invalid map",
     );
     testing::assert_eq(
-        testing::expect_err(map_set(state, id, key, key), "invalid write"),
+        testing::expect_err(map_set(state, handle, key, key), "invalid write"),
         "invalid map",
     );
     testing::assert_eq(
-        testing::expect_err(map_delete(state, id, key), "invalid delete"),
+        testing::expect_err(map_delete(state, handle, key), "invalid delete"),
         "invalid map",
     );
-    testing::assert_eq(testing::expect_err(clear_map(state, id), "invalid clear"), "invalid map")
+    testing::assert_eq(
+        testing::expect_err(clear_map(state, handle), "invalid clear"),
+        "invalid map",
+    );
+    let call = frame_for_call(
+        source,
+        source.program.functions[source.program.main.value],
+        Vec::new(),
+        Vec::new(),
+        Option::None,
+        false,
+    );
+    testing::assert_eq(call.error, "");
+    let frame = call.frame;
+    testing::assert_eq(
+        testing::expect_err(new_map_iterator(state, frame, 0, handle), "invalid map iterator"),
+        "invalid map",
+    );
+    testing::assert_ok(map_set(source, handle, key, key));
+    let index = testing::expect_ok(new_map_iterator(source, frame, 0, handle), "iterator failed");
+    testing::assert_eq(
+        testing::expect_err(map_iterator_next(state, frame, index), "invalid iterator map"),
+        "invalid map",
+    );
+    testing::assert_ok(map_iterator_next(source, frame, index));
+    testing::assert(frame.map_iterators[index].map.is_none())
 }
