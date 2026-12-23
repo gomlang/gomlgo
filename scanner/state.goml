@@ -2,6 +2,7 @@ package scanner;
 
 use gomlgo::diagnostic;
 use std::bytes;
+use std::num;
 use std::text;
 use std::unicode;
 
@@ -109,6 +110,22 @@ fn codepoint_text(value: i32) -> string {
         Some(character) => character.to_string(),
         None => "",
     }
+}
+
+fn illegal_character(value: i32) -> string {
+    let digits = num::format_int(value.to_i64(), 16).unwrap_or("0").to_ascii_uppercase();
+    let padding = if digits.byte_len() < 4 {
+        "0".repeat(4 - digits.byte_len())
+    } else {
+        ""
+    };
+    let message = "illegal character U+" + padding + digits;
+    if let Some(character) = codepoint_char(value) {
+        if unicode::is_printable(character) {
+            return message + " '" + character.to_string() + "'"
+        }
+    }
+    message
 }
 
 fn utf8_text(values: Slice[byte]) -> Option[string] {

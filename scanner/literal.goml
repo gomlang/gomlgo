@@ -60,7 +60,7 @@ fn scan_escape(scanner: Scanner, quote: i32) -> bool {
                 if scanner.current.get() < 0 {
                     "escape sequence not terminated"
                 } else {
-                    "illegal character in escape sequence"
+                    illegal_character(scanner.current.get()) + " in escape sequence"
                 },
             );
             return false

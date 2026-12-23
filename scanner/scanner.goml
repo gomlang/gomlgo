@@ -175,12 +175,18 @@ fn scan_one(scanner: Scanner) -> token::Token {
         } else if current == b'~'.to_i32() {
             kind = token::Kind::Tilde;
         } else {
-            if current != BOM {
-                report(scanner, start, "illegal character")
+            let character = codepoint_text(current);
+            if current == 0x201c || current == 0x201d {
+                report(
+                    scanner,
+                    start,
+                    "curly quotation mark '" + character + "' (use neutral '\"')",
+                )
+            } else if current != BOM {
+                report(scanner, start, illegal_character(current))
             }
-            kind = token::Kind::Illegal;
-            literal = codepoint_text(current);
-            insert_semi = scanner.insert_semi.get();
+            let width = decode_rune(scanner.source, start).1;
+            return scanned_token(token::Kind::Illegal, character, start, start + width, false)
         }
     }
     if !synthetic {

@@ -142,9 +142,18 @@ fn scan_number(scanner: Scanner) -> (token::Kind, string) {
     let exponent = ascii_lower(scanner.current.get());
     if exponent == b'e'.to_i32() || exponent == b'p'.to_i32() {
         if exponent == b'e'.to_i32() && prefix != 0 && prefix != b'0'.to_i32() {
-            report(scanner, scanner.offset.get(), "exponent requires decimal mantissa")
+            report(
+                scanner,
+                scanner.offset.get(),
+                "'" + codepoint_text(scanner.current.get()) + "' exponent requires decimal mantissa",
+            )
         } else if exponent == b'p'.to_i32() && prefix != b'x'.to_i32() {
-            report(scanner, scanner.offset.get(), "exponent requires hexadecimal mantissa")
+            report(
+                scanner,
+                scanner.offset.get(),
+                "'" + codepoint_text(scanner.current.get())
+                    + "' exponent requires hexadecimal mantissa",
+            )
         }
         next(scanner);
         kind = token::Kind::Float;
@@ -166,7 +175,8 @@ fn scan_number(scanner: Scanner) -> (token::Kind, string) {
     }
     let literal = scanner_text(scanner, start, scanner.offset.get());
     if token::equal(kind, token::Kind::Int) && invalid.get() >= 0 {
-        report(scanner, invalid.get(), "invalid digit in " + literal_name(prefix))
+        let digit = codepoint_text(scanner.source[invalid.get()].to_i32());
+        report(scanner, invalid.get(), "invalid digit '" + digit + "' in " + literal_name(prefix))
     }
     if digit_separator & 2 != 0 {
         let invalid_offset = invalid_separator(literal);
