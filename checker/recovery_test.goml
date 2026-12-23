@@ -1,0 +1,59 @@
+package checker;
+
+use gomlgo::constant;
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn invalid_composite_literals_check_values_without_binding_unknown_field_names() -> () {
+    let source = "package p\ntype S struct{X int}\ntype P *S\nvar A = int{key: missing}\nvar B = P{X: 1}\nvar C = []int{{missing}}\nvar D = map[int]int{{1}:bad}\n";
+    check_source_diagnostics(source);
+    let result = check_source(source);
+    testing::assert_eq(package_object(result, "A").type_id.value, result.world.invalid.value);
+    testing::assert_eq(package_object(result, "B").type_id.value, result.world.invalid.value)
+}
+
+#[test]
+fn parenthesized_constants_keep_exact_inner_values_at_the_assigned_type() -> () {
+    let result = check_source("package p\nvar A any = ((0.1))\n");
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let mut exact = 0;
+    for fact in result.info.types {
+        if let Some(value) = type_fact_value(fact) {
+            if constant::constant_exact_string(value) == "1/10" {
+                testing::assert_eq(go_types::format_type(result.world, fact.type_id), "float64");
+                exact += 1;
+            }
+        }
+    }
+    testing::assert_eq(exact, 2)
+}
+
+#[test]
+fn a_failed_inherited_initializer_preserves_the_previous_constant_fact() -> () {
+    let source = "package p\nfunc f(){ const (A = 1/(iota-2); B; C); _,_,_ = A,B,C }\n";
+    check_source_diagnostics(source);
+    let result = check_source(source);
+    let mut found = false;
+    for fact in result.info.types {
+        if let Some(syntax::SyntaxKind::BinaryExpr { op, .. }) = syntax::get_kind(
+            result.syntax.arena,
+            fact.node,
+        ) {
+            if op == DIVIDE_OPERATOR {
+                let value = type_fact_value(fact).unwrap_or(constant::ConstValue::Unknown);
+                testing::assert_eq(constant::constant_exact_string(value), "-1");
+                found = true;
+            }
+        }
+    }
+    testing::assert(found)
+}
+
+#[test]
+fn assignments_to_blank_identifiers_require_representable_default_values() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(){ const (A = 1 << (iota + 511); B; C); _,_,_ = A,B,C; _ = 1e500; _ = 1e500i }\n",
+    )
+}
