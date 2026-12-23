@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn evaluates_calls_and_receives_once_before_loading_operands() -> () {
+    assert_matches_go("expression_order")
+}
