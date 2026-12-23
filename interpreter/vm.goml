@@ -3375,7 +3375,7 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         } else {
             7.to_u64()
         },
-        Value::Local(LocalValue::Integer { bits, .. }) => hash_mix(11.to_u64(), bits),
+        Value::Local(LocalValue::Integer { bits, .. }) => return Result::Ok(integer_map_hash(bits)),
         Value::Local(LocalValue::Float { bits, width }) => {
             if float_bits_nan(bits, width) {
                 return Result::Ok(UNMATCHABLE_MAP_HASH)
@@ -3445,11 +3445,7 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         },
         _ => return Result::Err("hash of unhashable type"),
     };
-    if hash == UNMATCHABLE_MAP_HASH {
-        Result::Ok(1.to_u64())
-    } else {
-        Result::Ok(hash)
-    }
+    Result::Ok(matchable_map_hash(hash))
 }
 
 fn map_bucket(buckets: Vec[isize], hash: u64) -> isize {
@@ -3478,7 +3474,7 @@ fn grow_map_buckets(entries: Vec[MapEntry], buckets: Vec[isize]) -> () {
     }
 }
 
-fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Result[
+fn map_entry_index[K: MapKey](state: VmState, map: MapValue, key: K, hash: u64) -> Result[
     (isize, isize),
     string,
 ] {
@@ -3488,7 +3484,7 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Resu
     let Some(buckets) = map.buckets else {
         for index in 0..map.entries.len() {
             let entry = map.entries[index];
-            if entry.hash == hash && values_equal(state.program.world, entry.key, key)? {
+            if entry.hash == hash && key.matches_entry(state.program.world, entry.key)? {
                 return Result::Ok((index, -1))
             }
         }
@@ -3502,7 +3498,7 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Resu
             return Result::Err("invalid map bucket chain")
         }
         let entry = map.entries[index];
-        if entry.hash == hash && values_equal(state.program.world, entry.key, key)? {
+        if entry.hash == hash && key.matches_entry(state.program.world, entry.key)? {
             return Result::Ok((index, previous))
         }
         previous = index;
@@ -3533,11 +3529,11 @@ fn map_access_hash(state: VmState, handle: MapHandle, key: Value) -> Result[u64,
     }
 }
 
-fn map_lookup(state: VmState, handle: MapHandle, key: Value, value_type: go_types::TypeId) -> Result[
+fn map_lookup[K: MapKey](state: VmState, handle: MapHandle, key: K, value_type: go_types::TypeId) -> Result[
     (Value, bool),
     string,
 ] {
-    let hash = map_access_hash(state, handle, key)?;
+    let hash = key.access_hash(state, handle)?;
     if let Some(storage) = handle {
         let map = storage.get();
         check_map_owner(state, map)?;
@@ -3606,8 +3602,8 @@ fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Resul
     Result::Ok(())
 }
 
-fn map_delete(state: VmState, handle: MapHandle, key: Value) -> Result[(), string] {
-    let hash = map_access_hash(state, handle, key)?;
+fn map_delete[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[(), string] {
+    let hash = key.access_hash(state, handle)?;
     let Some(storage) = handle else {
         return Result::Ok(());
     };
@@ -4118,16 +4114,6 @@ fn borrow_aggregate_element(state: VmState, value: Value, indices: Vec[isize], o
             }
         },
         _ => Result::Err("field selection on non-aggregate value"),
-    }
-}
-
-fn indexed_value(state: VmState, value: Value, index: Value, result_type: go_types::TypeId) -> Result[
-    (Value, bool),
-    string,
-] {
-    match value {
-        Value::Local(LocalValue::Map(handle)) => map_lookup(state, handle, index, result_type),
-        _ => indexed_integer_value(state, value, integer_index(index)?),
     }
 }
 
@@ -6526,35 +6512,33 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             aggregate_element(state, register(frame, base)?, index, 0)?,
         ),
         bytecode::InstructionKind::IndexValue { target, base, index, ok } => {
-            let base_value = register(frame, base)?;
-            let value = if frame.scalar.is_empty() {
-                indexed_value(
+            let found = match register(frame, base)? {
+                Value::Local(LocalValue::Map(handle)) => load_map_register(
                     state,
-                    base_value,
-                    register(frame, index)?,
-                    state.program.functions[frame.function.value].register_types[target.value],
-                )?
-            } else {
-                match base_value {
-                    Value::Local(LocalValue::Map(_)) => indexed_value(
+                    frame,
+                    target,
+                    handle,
+                    index,
+                )?,
+                value => {
+                    let (element, found) = indexed_integer_value(
                         state,
-                        base_value,
-                        register(frame, index)?,
-                        state.program.functions[frame.function.value].register_types[target.value],
-                    )?,
-                    _ => indexed_integer_value(
-                        state,
-                        base_value,
+                        value,
                         integer_register_index(frame, index)?,
-                    )?,
-                }
+                    )?;
+                    set_register(frame, target, element)?;
+                    found
+                },
             };
-            set_register(frame, target, value.0)?;
             match ok {
                 Some(register) => set_register(
                     frame,
                     register,
-                    Value::Local(LocalValue::Bool(value.1)),
+                    if found {
+                        state.true_value
+                    } else {
+                        state.false_value
+                    },
                 ),
                 None => Result::Ok(()),
             }
@@ -6798,11 +6782,10 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             _ => Result::Err("map assignment target is not a map"),
         },
         bytecode::InstructionKind::MapDelete { map, key } => match register(frame, map)? {
-            Value::Local(LocalValue::Map(handle)) => map_delete(
-                state,
-                handle,
-                register(frame, key)?,
-            ),
+            Value::Local(LocalValue::Map(handle)) => match register_map_key(frame, key) {
+                Some(integer) => map_delete(state, handle, integer),
+                None => map_delete(state, handle, register(frame, key)?),
+            },
             _ => Result::Err("map delete target is not a map"),
         },
         bytecode::InstructionKind::MapIterInit { target, map } => match register(frame, map)? {
@@ -7953,6 +7936,18 @@ fn execute_sequential_scalar_index(
                     instruction.location,
                     message,
                 ),
+            },
+            Some(Value::Local(LocalValue::Map(handle))) => {
+                return match load_map_register(
+                    state,
+                    frame,
+                    bytecode::register_id(target),
+                    handle,
+                    bytecode::register_id(index),
+                ) {
+                    Ok(_) => "",
+                    Err(message) => sequential_error_at(state, frame, instruction.location, message),
+                }
             },
             Some(Value::Local(LocalValue::String(text))) => {
                 if let Ok(index) = sequential_integer_register_index(frame, index) {

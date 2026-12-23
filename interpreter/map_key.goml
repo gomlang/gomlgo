@@ -1,0 +1,78 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+trait MapKey {
+    fn access_hash(self: Self, state: VmState, handle: MapHandle) -> Result[u64, string];
+    fn matches_entry(self: Self, world: go_types::World, candidate: Value) -> Result[bool, string];
+}
+
+impl MapKey for Value {
+    fn access_hash(self: Value, state: VmState, handle: MapHandle) -> Result[u64, string] {
+        map_access_hash(state, handle, self)
+    }
+
+    fn matches_entry(self: Value, world: go_types::World, candidate: Value) -> Result[bool, string] {
+        values_equal(world, candidate, self)
+    }
+}
+
+struct IntegerMapKey {
+    bits: u64,
+}
+
+fn matchable_map_hash(hash: u64) -> u64 {
+    if hash == UNMATCHABLE_MAP_HASH {
+        1.to_u64()
+    } else {
+        hash
+    }
+}
+
+fn integer_map_hash(bits: u64) -> u64 {
+    matchable_map_hash(hash_mix(11.to_u64(), bits))
+}
+
+impl MapKey for IntegerMapKey {
+    fn access_hash(self: IntegerMapKey, state: VmState, handle: MapHandle) -> Result[u64, string] {
+        Result::Ok(integer_map_hash(self.bits))
+    }
+
+    fn matches_entry(self: IntegerMapKey, world: go_types::World, candidate: Value) -> Result[
+        bool,
+        string,
+    ] {
+        match candidate {
+            Value::Local(LocalValue::Integer { bits, .. }) => Result::Ok(bits == self.bits),
+            _ => values_equal(world, candidate, integer_value(self.bits, 64, false)),
+        }
+    }
+}
+
+fn register_map_key(frame: Frame, index: bytecode::RegisterId) -> Option[IntegerMapKey] {
+    if !frame.scalar.is_empty() && index.value >= 0 && index.value < frame.registers.len() {
+        let code = frame.scalar[frame.registers.len() + index.value];
+        if code & (SCALAR_READY | SCALAR_FLOAT | SCALAR_COMPLEX) == SCALAR_READY
+            && code & 0x7f.to_u64() > 1.to_u64() {
+            return Option::Some(IntegerMapKey { bits: frame.scalar[index.value] })
+        }
+    }
+    Option::None
+}
+
+fn load_map_register(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::RegisterId,
+    handle: MapHandle,
+    index: bytecode::RegisterId,
+) -> Result[bool, string] {
+    let type_id = state.program.functions[frame.function.value].register_types[target.value];
+    let (value, found) = match register_map_key(frame, index) {
+        Some(integer) => map_lookup(state, handle, integer, type_id)?,
+        None => map_lookup(state, handle, register(frame, index)?, type_id)?,
+    };
+    set_register(frame, target, value)?;
+    Result::Ok(found)
+}
