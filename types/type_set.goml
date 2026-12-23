@@ -1,5 +1,7 @@
 package types;
 
+use std::collections;
+
 struct TypeTerms {
     all: bool,
     terms: Vec[UnionTerm],
@@ -33,7 +35,14 @@ pub fn mark_invalid_type_set(world: World, value: TypeId) -> () {
 }
 
 pub fn type_set_is_invalid(world: World, value: TypeId) -> bool {
-    type_set_contains_invalid(world, value, Vec::new())
+    match get_type(world, value) {
+        None => true,
+        Some(TypeData { kind: TypeKind::Invalid | TypeKind::Basic { .. }, .. }) => type_in_list(
+            world.invalid_type_sets,
+            value,
+        ),
+        _ => type_set_contains_invalid(world, value, collections::HashSet::new()),
+    }
 }
 
 fn copied_type_ids(values: Vec[TypeId]) -> Vec[TypeId] {
@@ -327,14 +336,13 @@ fn union_terms_comparable(world: World, terms: Vec[UnionTerm], visited: Vec[Type
     found
 }
 
-fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) -> bool {
+fn type_set_contains_invalid(world: World, value: TypeId, visited: collections::HashSet[isize]) -> bool {
     if type_in_list(world.invalid_type_sets, value) {
         return true
     }
-    if type_in_list(visited, value) {
+    if !visited.insert(value.value) {
         return false
     }
-    visited.push(value);
     match get_type(world, value) {
         Some(TypeData { id: _, kind: TypeKind::Invalid }) => false,
         None => true,
@@ -361,16 +369,12 @@ fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) 
         Some(TypeData { id: _, kind: TypeKind::Map { key, value } }) => type_set_contains_invalid(
             world,
             key,
-            copied_type_ids(visited),
+            visited,
         )
             || type_set_contains_invalid(world, value, visited),
         Some(TypeData { id: _, kind: TypeKind::Struct { fields } }) => {
             for field in fields {
-                if type_set_contains_invalid(
-                    world,
-                    field.variable.type_id,
-                    copied_type_ids(visited),
-                ) {
+                if type_set_contains_invalid(world, field.variable.type_id, visited) {
                     return true
                 }
             }
@@ -378,7 +382,7 @@ fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) 
         },
         Some(TypeData { id: _, kind: TypeKind::Tuple { variables } }) => {
             for variable in variables {
-                if type_set_contains_invalid(world, variable.type_id, copied_type_ids(visited)) {
+                if type_set_contains_invalid(world, variable.type_id, visited) {
                     return true
                 }
             }
@@ -394,7 +398,7 @@ fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) 
                 results,
                 variadic: _,
             },
-        }) => type_set_contains_invalid(world, params, copied_type_ids(visited))
+        }) => type_set_contains_invalid(world, params, visited)
             || type_set_contains_invalid(world, results, visited),
         Some(TypeData {
             id: _,
@@ -402,18 +406,14 @@ fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) 
         }) => {
             for method in methods {
                 match get_object(world, method) {
-                    Some(object) => if type_set_contains_invalid(
-                        world,
-                        object.type_id,
-                        copied_type_ids(visited),
-                    ) {
+                    Some(object) => if type_set_contains_invalid(world, object.type_id, visited) {
                         return true
                     },
                     None => return true,
                 }
             }
             for embedded in embeddeds {
-                if type_set_contains_invalid(world, embedded, copied_type_ids(visited)) {
+                if type_set_contains_invalid(world, embedded, visited) {
                     return true
                 }
             }
@@ -421,7 +421,7 @@ fn type_set_contains_invalid(world: World, value: TypeId, visited: Vec[TypeId]) 
         },
         Some(TypeData { id: _, kind: TypeKind::Union { terms } }) => {
             for term in terms {
-                if type_set_contains_invalid(world, term.type_id, copied_type_ids(visited)) {
+                if type_set_contains_invalid(world, term.type_id, visited) {
                     return true
                 }
             }
@@ -526,7 +526,7 @@ fn has_direct_union_type_set(world: World, value: TypeId) -> bool {
 fn type_set_comparable_inner(world: World, value: TypeId, visited: Vec[TypeId]) -> bool {
     if type_set_is_empty(world, value) {
         return false
-    } else if type_set_contains_invalid(world, value, Vec::new()) {
+    } else if type_set_is_invalid(world, value) {
         return has_direct_union_type_set(world, value)
             && structural_type_set_comparable_inner(world, value, visited)
     }
@@ -599,7 +599,7 @@ fn strictly_comparable_type(world: World, value: TypeId) -> bool {
 }
 
 fn type_set_strictly_comparable_inner(world: World, value: TypeId, visited: Vec[TypeId]) -> bool {
-    if type_set_contains_invalid(world, value, Vec::new()) {
+    if type_set_is_invalid(world, value) {
         return false
     }
     let terms = constraint_type_terms(world, value, Vec::new());
