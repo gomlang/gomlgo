@@ -3,6 +3,7 @@ package main;
 use gomlgo::ast;
 use gomlgo::bytecode;
 use gomlgo::checker;
+use gomlgo::diagnostic;
 use gomlgo::execution;
 use gomlgo::interpreter;
 use gomlgo::loader;
@@ -25,8 +26,6 @@ const CHECK_COMMAND: string = "check";
 const CHECK_PACKAGE_COMMAND: string = "check-package";
 
 const SCAN_COMMAND: string = "scan";
-
-const SCAN_BUFFER_SIZE: isize = 65536;
 
 const PARSE_COMMAND: string = "parse";
 
@@ -71,9 +70,13 @@ fn read_source(file: string) -> bytes::Bytes {
     }
 }
 
-fn print_diagnostics(result: parser::ParseResult) -> () {
-    for value in result.diagnostics {
-        println(f"{value.offset}\t{value.message}")
+fn print_diagnostics(output: token::LineWriter, diagnostics: Vec[diagnostic::Diagnostic]) -> () {
+    for value in diagnostics {
+        output.write_diagnostic(value.offset, value.message)
+    }
+    output.flush();
+    if !diagnostics.is_empty() {
+        process::exit(1)
     }
 }
 
@@ -86,26 +89,15 @@ fn write_output(data: bytes::Bytes) -> () {
 
 fn scan_file(file: string) -> () {
     let cursor = scanner::new_cursor(read_source(file));
-    let buffer = text::StringBuilder::with_capacity(SCAN_BUFFER_SIZE);
+    let output = token::LineWriter::new(write_output);
     loop {
         let value = scanner::next_token(cursor);
-        token::append_scan_line(buffer, value);
-        let finished = token::equal(value.kind, token::Kind::Eof);
-        if finished || buffer.len() >= SCAN_BUFFER_SIZE {
-            write_output(bytes::Bytes::from_vec(buffer.values));
-            buffer.clear()
-        }
-        if finished {
+        output.write_token(value);
+        if token::equal(value.kind, token::Kind::Eof) {
             break
         }
     }
-    let diagnostics = scanner::cursor_diagnostics(cursor);
-    for value in diagnostics {
-        println(f"{value.offset}\t{value.message}")
-    }
-    if !diagnostics.is_empty() {
-        process::exit(1)
-    }
+    print_diagnostics(output, scanner::cursor_diagnostics(cursor))
 }
 
 fn print_parse_result(result: parser::ParseResult) -> () {
@@ -116,9 +108,8 @@ fn print_parse_result(result: parser::ParseResult) -> () {
         },
         None => println("null"),
     }
-    print_diagnostics(result);
     if !result.diagnostics.is_empty() {
-        process::exit(1)
+        print_diagnostics(token::LineWriter::new(write_output), result.diagnostics)
     }
 }
 

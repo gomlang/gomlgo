@@ -1,6 +1,9 @@
 package token;
 
+use std::bytes;
 use std::text;
+
+const LINE_CHUNK_SIZE: isize = 65536;
 
 pub fn append_offset(buffer: text::StringBuilder, offset: isize) -> () {
     let mut number = if offset < 0 {
@@ -27,19 +30,74 @@ pub fn append_offset(buffer: text::StringBuilder, offset: isize) -> () {
     }
 }
 
+pub struct LineWriter {
+    buffer: text::StringBuilder,
+    emit: Option[(bytes::Bytes) -> ()],
+}
+
+impl LineWriter {
+    pub fn new(emit: (bytes::Bytes) -> ()) -> LineWriter {
+        LineWriter {
+            buffer: text::StringBuilder::with_capacity(LINE_CHUNK_SIZE),
+            emit: Option::Some(emit),
+        }
+    }
+
+    pub fn flush(self: LineWriter) -> () {
+        if let Some(emit) = self.emit {
+            if !self.buffer.is_empty() {
+                emit(bytes::Bytes::from_vec(self.buffer.values));
+                self.buffer.clear()
+            }
+        }
+    }
+
+    fn append_text(self: LineWriter, value: string) -> () {
+        if value.byte_len() + self.buffer.len() < LINE_CHUNK_SIZE || self.emit.is_none() {
+            self.buffer.write_string(value);
+            return
+        }
+        for index in 0..value.byte_len() {
+            self.buffer.values.push(value.byte_get(index));
+            if self.buffer.len() >= LINE_CHUNK_SIZE {
+                self.flush()
+            }
+        }
+    }
+
+    pub fn write_token(self: LineWriter, value: Token) -> () {
+        let buffer = self.buffer;
+        buffer.write_string(name(value.kind));
+        buffer.values.push(b'\t');
+        self.append_text(value.literal);
+        buffer.values.push(b'\t');
+        append_offset(buffer, value.start);
+        buffer.values.push(b'\t');
+        append_offset(buffer, value.end);
+        buffer.write_string(
+            if value.synthetic {
+                "\ttrue\n"
+            } else {
+                "\tfalse\n"
+            },
+        );
+        if buffer.len() >= LINE_CHUNK_SIZE {
+            self.flush()
+        }
+    }
+
+    pub fn write_diagnostic(self: LineWriter, offset: isize, message: string) -> () {
+        append_offset(self.buffer, offset);
+        self.buffer.values.push(b'\t');
+        self.append_text(message);
+        self.buffer.values.push(b'\n');
+        if self.buffer.len() >= LINE_CHUNK_SIZE {
+            self.flush()
+        }
+    }
+}
+
 pub fn append_scan_line(buffer: text::StringBuilder, value: Token) -> () {
-    buffer.write_string(name(value.kind));
-    buffer.values.push(b'\t');
-    buffer.write_string(value.literal);
-    buffer.values.push(b'\t');
-    append_offset(buffer, value.start);
-    buffer.values.push(b'\t');
-    append_offset(buffer, value.end);
-    buffer.write_string(
-        if value.synthetic {
-            "\ttrue\n"
-        } else {
-            "\tfalse\n"
-        },
-    )
+    let writer = LineWriter { buffer, emit: Option::None };
+    writer.write_token(value)
 }
