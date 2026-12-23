@@ -123,14 +123,17 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
     };
     for index in first..block.instructions.len() {
         match block.instructions[index].kind {
-            bytecode::InstructionKind::LocalPlace { target, local } if target.value >= 0
-                && target.value < places.len()
-                && local.value >= first
-                && local.value < locals.len() => {
+            bytecode::InstructionKind::LocalPlace { target, local } => {
+                if target.value < 0 || target.value >= places.len() || local.value < first
+                    || local.value >= locals.len() {
+                    return Option::None
+                }
                 places[target.value] = local.value;
             },
-            bytecode::InstructionKind::Load { target, source } if target.value >= 0
-                && target.value < registers.len() => {
+            bytecode::InstructionKind::Load { target, source } => {
+                if target.value < 0 || target.value >= registers.len() {
+                    return Option::None
+                }
                 let local = fast_integer_slot(places, source.value)?;
                 registers[target.value] = fast_integer_slot(locals, local)?;
             },
@@ -138,13 +141,16 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
                 let local = fast_integer_slot(places, target.value)?;
                 locals[local] = fast_integer_slot(registers, value.value)?;
             },
-            bytecode::InstructionKind::RenewLocal { local } if local.value >= inputs.len()
-                && local.value < locals.len() => {
+            bytecode::InstructionKind::RenewLocal { local } => {
+                if local.value < inputs.len() || local.value >= locals.len() {
+                    return Option::None
+                }
                 locals[local.value] = -1;
             },
-            bytecode::InstructionKind::Constant { target, type_id, constant_kind, exact } if target.value
-                >= 0
-                && target.value < registers.len() => {
+            bytecode::InstructionKind::Constant { target, type_id, constant_kind, exact } => {
+                if target.value < 0 || target.value >= registers.len() {
+                    return Option::None
+                }
                 let Ok(Value::Local(LocalValue::Integer { bits, .. })) = constant_value(
                     world,
                     type_id,
@@ -156,8 +162,10 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
                 registers[target.value] = values.len();
                 values.push(bits)
             },
-            bytecode::InstructionKind::Binary { target, op, left, right } if target.value >= 0
-                && target.value < registers.len() => {
+            bytecode::InstructionKind::Binary { target, op, left, right } => {
+                if target.value < 0 || target.value >= registers.len() {
+                    return Option::None
+                }
                 match op {
                     bytecode::BinaryOp::Add | bytecode::BinaryOp::Subtract | bytecode::BinaryOp::Multiply | bytecode::BinaryOp::BitAnd | bytecode::BinaryOp::BitOr | bytecode::BinaryOp::BitXor | bytecode::BinaryOp::AndNot => {},
                     _ => return Option::None,
