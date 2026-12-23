@@ -246,6 +246,7 @@ fn native_image(
     program: bytecode::BytecodeProgram,
     manifest: native::Manifest,
     files: Vec[string],
+    embedded: Vec[native::EmbeddedFileSet],
     toolchain: execution::GoToolchain,
 ) -> Result[string, string] {
     let (generated, toolchain_artifact) = artifact_source()?;
@@ -257,7 +258,7 @@ fn native_image(
             content: native::read_image_source(path::join(module_root, "rawstring/rawstring.go"))?,
         },
     );
-    let plan = native::build_plan(
+    let plan = native::build_embedded_plan(
         native::BuildRequest {
             go_binary: toolchain.binary,
             cache_root: env::var_structured(CACHE_ROOT_ENV).unwrap_or(
@@ -278,6 +279,7 @@ fn native_image(
             image_sources,
         },
         manifest,
+        embedded,
     )?;
     native::build_execution_image(plan)
 }
@@ -295,7 +297,13 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
         return
     };
     let sources: Vec[string] = Vec::new();
+    let embedded: Vec[native::EmbeddedFileSet] = Vec::new();
     for package_value in program.packages {
+        for variable in package_value.embedded {
+            if let execution::EmbeddedValue::Files(files) = variable.value {
+                embedded.push(native::EmbeddedFileSet { object_id: variable.object.value, files })
+            }
+        }
         if let Some(syntax) = package_value.syntax {
             for file in syntax.files {
                 sources.push(file.name)
@@ -311,9 +319,23 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
         process::exit(1);
         return
     };
-    let needs_native_link = !program.native_calls.is_empty() || !program.native_types.is_empty()
+    let image = env::var_structured(EXECUTION_IMAGE_ENV);
+    let image_token = if embedded.is_empty() {
+        "1"
+    } else {
+        let digest = native::embedded_files_hash(embedded);
+        if let Ok(active) = image {
+            if active != digest {
+                fail("embedded files changed while linking the execution image");
+                return
+            }
+        }
+        digest
+    };
+    let needs_native_link = !embedded.is_empty() || !program.native_calls.is_empty()
+        || !program.native_types.is_empty()
         || !program.native_initialization_packages.is_empty();
-    if needs_native_link && env::var_structured(EXECUTION_IMAGE_ENV).is_err() {
+    if needs_native_link && image.is_err() {
         let manifest = match bytecode::native_manifest(program) {
             Ok(value) => value,
             Err(message) => {
@@ -323,8 +345,8 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
         };
         let needs_bindings = !manifest.calls.is_empty() || !manifest.types.is_empty()
             || !manifest.globals.is_empty();
-        if needs_bindings && !native::install_catalog(manifest) {
-            let image = match native_image(program, manifest, sources, toolchain) {
+        if !embedded.is_empty() || (needs_bindings && !native::install_catalog(manifest)) {
+            let image = match native_image(program, manifest, sources, embedded, toolchain) {
                 Ok(value) => value,
                 Err(message) => {
                     fail("native link failed: " + message);
@@ -342,7 +364,7 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
                     image,
                     replacement_arguments.slice(0, replacement_arguments.len()),
                     EXECUTION_IMAGE_ENV,
-                    "1",
+                    image_token,
                 ),
             );
             return

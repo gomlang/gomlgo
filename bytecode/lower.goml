@@ -5443,6 +5443,15 @@ fn lower_embedded_variable(builder: FunctionBuilder, variable: execution::Embedd
         "embedded variable has no global",
     )?;
     let place = global_place(builder, variable.node, global)?;
+    let execution::EmbeddedValue::Content(content) = variable.value else {
+        let value = new_register(builder, object.type_id);
+        emit(
+            builder,
+            variable.node,
+            InstructionKind::NativeGlobalLoad { target: value, object: variable.object },
+        )?;
+        return emit(builder, variable.node, InstructionKind::Store { target: place, value })
+    };
     let as_string = go_types::basic_kind(builder.world, object.type_id)
         == Option::Some(go_types::BasicKind::String);
     let type_id = if as_string {
@@ -5451,7 +5460,7 @@ fn lower_embedded_variable(builder: FunctionBuilder, variable: execution::Embedd
         go_types::basic_type(builder.world, "string").ok_or("missing string type")?
     };
     let source = new_register(builder, type_id);
-    let content = constant::ConstValue::String(variable.content);
+    let content = constant::ConstValue::String(content);
     emit(
         builder,
         variable.node,

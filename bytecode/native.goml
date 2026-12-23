@@ -1252,7 +1252,8 @@ pub fn native_manifest(program: BytecodeProgram) -> Result[native_api::Manifest,
                     },
                     InstructionKind::NativeGlobalLoad { target: _, object } => if !selected.contains(
                         object.value,
-                    ) {
+                    )
+                        && program.object_globals[object.value].is_none() {
                         let _ = selected.insert(object.value);
                         let value = program.world.objects[object.value];
                         let owner = value.owner.ok_or("native global has no package owner")?;

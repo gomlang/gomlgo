@@ -1,0 +1,140 @@
+package native;
+
+use std::json;
+use std::path;
+use std::text;
+
+pub struct EmbeddedFileSet {
+    pub object_id: isize,
+    pub files: Vec[(string, string)],
+}
+
+pub fn embedded_files_hash(sets: Vec[EmbeddedFileSet]) -> string {
+    let fields: Vec[string] = Vec::new();
+    for set in sets {
+        fields.push(set.object_id.to_string());
+        fields.push(set.files.len().to_string());
+        for (name, data) in set.files {
+            fields.push(name);
+            fields.push(data)
+        }
+    }
+    image_cache_fields_hash(fields.slice(0, fields.len()))
+}
+
+fn valid_embedded_name(name: string) -> bool {
+    if !valid_relative_path(name) || name.contains("\\") || name.contains(":") {
+        return false
+    }
+    let parts = text::split(name, "/");
+    for part in parts {
+        match text::to_ascii_lowercase(part) {
+            "go.mod" | "go.work" | "go.sum" | "go.work.sum" => return false,
+            _ => {},
+        }
+    }
+    let root = text::to_ascii_lowercase(parts[0]);
+    root != "vendor" && !root.starts_with("gomlgo_generated_")
+}
+
+fn embedded_pattern(name: string) -> string {
+    let pattern = text::replace(name, "[", "[[]");
+    let pattern = text::replace(pattern, "?", "[?]");
+    let pattern = text::replace(pattern, "*", "[*]");
+    json::encode(json::Value::String(pattern))
+}
+
+fn embedded_image_files(sets: Vec[EmbeddedFileSet]) -> Result[Vec[GeneratedFile], string] {
+    let source = text::StringBuilder::new();
+    source.write_string("package main\n\nimport (\n\t\"embed\"\n\t\"gomlgo/nativebridge\"\n)\n");
+    let contents: HashMap[string, isize] = HashMap::new();
+    let replacements: Vec[(string, json::Value)] = Vec::new();
+    let result: Vec[GeneratedFile] = Vec::new();
+    for set in sets {
+        if set.object_id < 0 || set.files.is_empty() {
+            return Result::Err("invalid embedded filesystem")
+        }
+        let id = set.object_id.to_string();
+        source.write_string("\n");
+        for (name, data) in set.files {
+            if !valid_embedded_name(name) {
+                return Result::Err("embedded filesystem has a reserved or invalid path: " + name)
+            }
+            source.write_string("//go:embed " + embedded_pattern(name) + "\n");
+            match contents[name] {
+                Some(index) => if result[index].content != data {
+                    return Result::Err("conflicting embedded filesystem contents for " + name)
+                },
+                None => {
+                    let relative_path = "payload/" + result.len().to_string() + ".bin";
+                    contents[name] = result.len();
+                    result.push(GeneratedFile { relative_path, content: data });
+                    replacements.push(("runner/" + name, json::Value::String(relative_path)))
+                },
+            }
+        }
+        source.write_string("var gomlgoEmbedded" + id + " embed.FS\n");
+        source.write_string(
+            "\nfunc init() {\n\tif err := nativebridge.RegisterNativeGlobalAddress(",
+        );
+        source.write_string(
+            id + ", &gomlgoEmbedded" + id + "); err != nil {\n\t\tpanic(err)\n\t}\n}\n",
+        )
+    }
+    result.push(
+        GeneratedFile {
+            relative_path: "gomlgo-overlay.json",
+            content: json::encode(
+                json::object(Vec::from_array([("Replace", json::object(replacements))])),
+            ),
+        },
+    );
+    result.push(
+        GeneratedFile {
+            relative_path: "runner/gomlgo_generated_assets.go",
+            content: source.finish(),
+        },
+    );
+    Result::Ok(result)
+}
+
+pub fn build_embedded_plan(request: BuildRequest, value: Manifest, sets: Vec[EmbeddedFileSet]) -> Result[
+    BuildPlan,
+    string,
+] {
+    if sets.is_empty() {
+        return build_plan(request, value)
+    }
+    if !valid_hash(request.cache.source_hash) {
+        return Result::Err("native cache source hash must be lowercase SHA-256")
+    }
+    let resources = embedded_image_files(sets)?;
+    let fields = Vec::from_array([request.cache.source_hash, generated_files_hash(resources)]);
+    request.cache.source_hash = image_cache_fields_hash(fields.slice(0, fields.len()));
+    let plan = build_plan(request, value)?;
+    if plan.arguments.pop() != Option::Some(".") {
+        return Result::Err("unexpected native build target")
+    }
+    let module_cache = path::absolute_structured(path::join(request.cache_root, ".go-mod")).map_err(
+        |error| error.to_string(),
+    )?;
+    plan.environment.push(("GOMODCACHE", module_cache));
+    plan.environment.push(("GOPROXY", "off"));
+    plan.environment.push(("GONOPROXY", "none"));
+    plan.environment.push(("GOSUMDB", "off"));
+    plan.arguments.push("-mod=readonly");
+    plan.arguments.push("-overlay=gomlgo-overlay.json");
+    for index in 0..plan.files.len() {
+        let name = plan.files[index].relative_path;
+        if name.ends_with(".go") && !name.contains("/") {
+            let target = "runner/gomlgo_generated_" + index.to_string() + ".go";
+            plan.files[index].relative_path = target;
+            plan.arguments.push(target)
+        }
+    }
+    plan.arguments.push("runner/gomlgo_generated_assets.go");
+    for file in resources {
+        plan.files.push(file)
+    }
+    Result::Ok(plan)
+}

@@ -89,6 +89,20 @@ fn valid_embed_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
     }
 }
 
+fn embed_filesystem_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
+    let go_types::TypeKind::Named { object, .. } = go_types::type_data(
+        world,
+        go_types::unalias(world, type_id),
+    ).kind else {
+        return false
+    };
+    let name = world.objects[object.value];
+    let Some(owner) = name.owner else {
+        return false
+    };
+    name.name == "FS" && world.packages[owner.value].path == "embed"
+}
+
 fn resolve_embed(
     package_value: GoListPackage,
     checked: checker::CheckResult,
@@ -138,14 +152,14 @@ fn resolve_embed(
     let node = names[0];
     let type_id = require_node_type(index, type_node)?.type_id;
     let world = checked.world;
-    if !valid_embed_type(world, type_id) {
+    let filesystem = embed_filesystem_type(world, type_id);
+    if !filesystem && !valid_embed_type(world, type_id) {
         return Result::Err(
-            "go:embed cannot apply to var of type " + go_types::format_type(world, type_id)
-                + " (gomlgo supports string and []byte)",
+            "go:embed cannot apply to var of type " + go_types::format_type(world, type_id),
         )
     }
     let files = matched_embed_files(package_value, patterns)?;
-    if files.len() != 1 {
+    if !filesystem && files.len() != 1 {
         return Result::Err(
             "invalid go:embed: multiple files for type " + go_types::format_type(world, type_id),
         )
@@ -158,8 +172,16 @@ fn resolve_embed(
     }
     let definition = require_definition_index(index, node)?;
     let object = index.definitions[definition].object.ok_or("go:embed variable has no object")?;
-    let content = embedded_content(package_value, files[0])?;
-    Result::Ok(Option::Some(EmbeddedVariable { node, object, content }))
+    let value = if filesystem {
+        let assets: Vec[(string, string)] = Vec::with_capacity(files.len());
+        for name in files {
+            assets.push((name, embedded_content(package_value, name)?))
+        }
+        EmbeddedValue::Files(assets)
+    } else {
+        EmbeddedValue::Content(embedded_content(package_value, files[0])?)
+    };
+    Result::Ok(Option::Some(EmbeddedVariable { node, object, value }))
 }
 
 fn embedded_variables(

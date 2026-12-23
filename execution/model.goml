@@ -51,10 +51,15 @@ pub struct GoListResult {
     pub root_path: string,
 }
 
+pub enum EmbeddedValue {
+    Content(string),
+    Files(Vec[(string, string)]),
+}
+
 pub struct EmbeddedVariable {
     pub node: syntax::NodeId,
     pub object: go_types::ObjectId,
-    pub content: string,
+    pub value: EmbeddedValue,
 }
 
 pub struct ExecutionPackage {
