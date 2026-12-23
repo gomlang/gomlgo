@@ -2028,20 +2028,15 @@ fn report_assignment_failure(
         }
     }
     let suffix = if go_types::is_untyped(state.world, source.type_id) {
-        match source.value {
-            Some(value) => if !go_types::is_type_parameter(state.world, expected)
-                && go_types::is_numeric(state.world, source.type_id)
-                && go_types::is_numeric(state.world, expected) {
-                if go_types::is_integer(state.world, expected)
-                    && constant::constant_to_integer(value).is_none() {
-                    " (truncated)"
-                } else {
-                    " (overflows)"
-                }
-            } else {
-                ""
-            },
-            None => "",
+        if source.value.is_none() || go_types::is_type_parameter(state.world, expected)
+            || !go_types::is_numeric(state.world, source.type_id)
+            || !go_types::is_numeric(state.world, expected) {
+            ""
+        } else if go_types::is_integer(state.world, expected)
+            && !go_types::is_integer(state.world, source.type_id) {
+            " (truncated)"
+        } else {
+            " (overflows)"
         }
     } else {
         let detail = assignment_failure_cause(state, source.type_id, expected);

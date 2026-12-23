@@ -1412,70 +1412,6 @@ fn operand_type_description(state: CheckState, value: go_types::TypeId) -> strin
     }
 }
 
-fn diagnostic_constant_string(state: CheckState, node: syntax::NodeId, value: constant::ConstValue) -> string {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::BasicLit {
-            value_pos: _,
-            value_end: _,
-            token: literal_token,
-            value: literal,
-        }) => {
-            let exact = constant::constant_exact_string(value);
-            if literal_token == FLOAT_LITERAL_TOKEN && exact.byte_len() > 128 {
-                for index in 0..literal.byte_len() {
-                    let byte = literal.byte_get(index);
-                    if byte == b'e' || byte == b'E' || byte == b'p' || byte == b'P' {
-                        if index + 1 < literal.byte_len() && literal.byte_get(index + 1) != b'+'
-                            && literal.byte_get(index + 1) != b'-' {
-                            return literal.byte_slice(0, index + 1) + "+"
-                                + literal.byte_slice(index + 1, literal.byte_len())
-                        } else {
-                            return literal
-                        }
-                    }
-                }
-            }
-            return if literal_token == IMAG_LITERAL_TOKEN {
-                constant::constant_string(value)
-            } else if exact.contains("/") {
-                expression_source_text(state, node)
-            } else {
-                exact
-            }
-        },
-        Some(syntax::SyntaxKind::CallExpr { function, lparen: _, arguments, ellipsis: _, rparen: _ }) => if identifier(
-            state,
-            function,
-        ).unwrap_or("")
-            == COMPLEX_BUILTIN
-            && arguments.len() == 2 {
-            let real = expression_source_text(state, arguments[0]);
-            let imaginary = expression_source_text(state, arguments[1]);
-            if imaginary.starts_with("-") {
-                return "(" + real + " - " + imaginary.byte_slice(1, imaginary.byte_len()) + "i)"
-            } else {
-                return "(" + real + " + " + imaginary + "i)"
-            }
-        } else if identifier(state, function).unwrap_or("") == MIN_BUILTIN
-            || identifier(state, function).unwrap_or("") == MAX_BUILTIN {
-            let exact = constant::constant_exact_string(value);
-            for argument in arguments {
-                match recorded_type_fact(state, argument) {
-                    Some(fact) => match type_fact_constant(fact) {
-                        Some(candidate) => if candidate == exact {
-                            return expression_source_text(state, argument)
-                        },
-                        None => {},
-                    },
-                    None => {},
-                }
-            }
-        },
-        _ => {},
-    }
-    constant::constant_string(value)
-}
-
 fn operand_string(state: CheckState, node: syntax::NodeId, operand: Operand) -> string {
     let expression = expression_source_text(state, node);
     if basic_kind(state, operand.type_id) == go_types::BasicKind::UntypedNil {
@@ -1483,14 +1419,14 @@ fn operand_string(state: CheckState, node: syntax::NodeId, operand: Operand) -> 
     }
     match operand.value {
         Some(value) => {
-            let exact = diagnostic_constant_string(state, node, value);
+            let displayed = constant::constant_string(value);
             let mut detail = if go_types::is_untyped(state.world, operand.type_id) {
                 go_types::format_type(state.world, operand.type_id) + " constant"
             } else {
                 "constant"
             };
-            if exact != expression {
-                detail += " " + exact;
+            if displayed != expression {
+                detail += " " + displayed;
             }
             if !go_types::is_untyped(state.world, operand.type_id) {
                 detail += " of " + operand_type_description(state, operand.type_id);
