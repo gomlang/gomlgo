@@ -2660,3 +2660,9 @@ fn preserves_indirect_dependencies_across_an_initializer_cycle() -> () {
     testing::assert_eq(result.world.objects[group.left[1].value].name, "Second");
     testing::assert_eq(result.world.objects[result.info.init_order[1].left[0].value].name, "Via")
 }
+
+#[test]
+fn reports_simple_cycles_at_the_earliest_member() -> () {
+    check_source_diagnostics("package p\nvar Probe = Y\nvar X = Y\nvar Y = X\n");
+    check_source_diagnostics("package p\nconst Probe = Y\nconst X = Y\nconst Y = X\n")
+}
