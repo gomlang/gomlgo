@@ -60,11 +60,14 @@ fn parse_operand(parser: Parser) -> ast::Node {
     } else if token::equal(kind, token::Kind::Func) {
         let function_type = parse_func_type(parser);
         if at(parser, token::Kind::Lbrace) {
+            let saved_level = parser.expr_level.get();
+            parser.expr_level.set(saved_level + 1);
             let body = if parser.skip_function_bodies {
                 skip_block_statement(parser)
             } else {
                 parse_block_statement(parser)
             };
+            parser.expr_level.set(saved_level);
             ast::typed_node(
                 ast::Kind::FuncLit,
                 function_type.span.start,
