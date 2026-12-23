@@ -215,6 +215,19 @@ fn check_local_value_spec(
             };
             let operands = if operand_values.is_empty() {
                 Vec::new()
+            } else if names.len() == 1 {
+                Vec::from_array(
+                    [
+                        assignment_expression(
+                            state,
+                            scope,
+                            operand_values[0],
+                            explicit_type,
+                            identifier(state, names[0]),
+                            false,
+                        ),
+                    ],
+                )
             } else {
                 assignment_operands(
                     state,
@@ -241,14 +254,24 @@ fn check_local_value_spec(
                     },
                 )
             };
-            if !arity_reported && !effective_values.is_empty() && operands.len() != names.len() {
-                diagnostic(state, node, "assignment count mismatch", false)
+            let assignment_mismatch = !arity_reported && !effective_values.is_empty()
+                && operands.len() != names.len();
+            if assignment_mismatch {
+                if operands.is_empty() || operands[0].type_id.value != state.world.invalid.value {
+                    report_assignment_count(
+                        state,
+                        node,
+                        names.len(),
+                        effective_values,
+                        operands.len(),
+                    )
+                }
             } else if !arity_reported && effective_values.is_empty()
                 && (constant_declaration || explicit_type.is_none()) {
                 diagnostic(state, node, "missing initializer", false)
             }
             for index in 0..names.len() {
-                let checked = if index < operands.len() {
+                let checked = if !assignment_mismatch && index < operands.len() {
                     declaration_operand(
                         state,
                         if effective_values.len() == 1 {
@@ -666,6 +689,7 @@ fn assignment_expression(
     node: syntax::NodeId,
     target: Option[go_types::TypeId],
     description: Option[string],
+    allow_multiple: bool,
 ) -> Operand {
     let previous = state.target_inference_description.get();
     if let Some(description) = description {
@@ -684,6 +708,15 @@ fn assignment_expression(
         None => check_expression(state, scope, node),
     };
     state.target_inference_description.set(previous);
+    if !allow_multiple && tuple_arity(state, operand.type_id) > 1 {
+        diagnostic(
+            state,
+            node,
+            "multiple-value " + operand_string(state, node, operand) + " in single-value context",
+            false,
+        );
+        return invalid_operand(state)
+    }
     if node_is_void(state, node) {
         diagnostic(
             state,
@@ -718,7 +751,7 @@ fn assignment_operands(
             state,
             scope,
             node,
-            if node_index < targets.len() {
+            if node_index < targets.len() && !(allow_comma_ok && nodes.len() == 1 && expected > 1) {
                 Option::Some(targets[node_index])
             } else {
                 Option::None
@@ -728,6 +761,7 @@ fn assignment_operands(
             } else {
                 Option::None
             },
+            nodes.len() == 1,
         );
         if nodes.len() == 1 {
             let variables = tuple_variables(state, operand.type_id);
@@ -1019,7 +1053,14 @@ fn check_short_declaration(
                 right_nodes[0]
             };
             let source = if paired {
-                assignment_expression(state, scope, source_node, target, Option::Some(names[index]))
+                assignment_expression(
+                    state,
+                    scope,
+                    source_node,
+                    target,
+                    Option::Some(names[index]),
+                    false,
+                )
             } else {
                 right[index]
             };
@@ -1195,6 +1236,7 @@ fn check_assignment(
                 },
             ),
             Option::Some(expression_source_text(state, left[index])),
+            right_nodes.len() == 1,
         );
         if right_nodes.len() == 1 {
             let result_count = tuple_variables(state, source.type_id).len();

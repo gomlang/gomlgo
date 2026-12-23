@@ -201,6 +201,7 @@ struct CheckState {
     declared_objects: HashMap[isize, go_types::ObjectId],
     pending_values: Vec[PendingValue],
     pending_value_indices: HashMap[isize, isize],
+    shared_initializers: HashMap[isize, (Option[go_types::TypeId], Vec[Operand])],
     active_value_objects: Vec[go_types::ObjectId],
     active_initialization_objects: Vec[go_types::ObjectId],
     initialization_dependencies: InitializationDependencies,
@@ -5154,9 +5155,19 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
             |object| object.node,
         );
     }
-    let explicit_type = pending.type_node.map(
-        |node| declaration_type(state, pending.file_scope, node, pending.constant_declaration),
-    );
+    let shared = !pending.constant_declaration && pending.value_nodes.len() == 1
+        && pending.value_count > 1;
+    let cached = if shared {
+        state.shared_initializers[pending.declaration_node.value]
+    } else {
+        Option::None
+    };
+    let explicit_type = match cached {
+        Some(entry) => entry.0,
+        None => pending.type_node.map(
+            |node| declaration_type(state, pending.file_scope, node, pending.constant_declaration),
+        ),
+    };
     state.pending_values[index].invalid_constant_type = pending.constant_declaration
         && match explicit_type {
             Some(type_id) => !valid_constant_declaration_type(state, type_id),
@@ -5197,110 +5208,69 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
     }
     if !pending.value_nodes.is_empty() {
         state.initialization_depth += 1;
-        let direct_value = pending.value_nodes.len() == pending.value_count
-            && pending.value_nodes.len() > 1;
-        let operand_nodes = if direct_value {
-            Vec::from_array([pending.value_nodes[pending.value_index]])
-        } else if pending.value_nodes.len() > pending.value_count && pending.value_nodes.len() != 1 {
-            let result: Vec[syntax::NodeId] = Vec::new();
-            for index in 0..pending.value_count {
-                result.push(pending.value_nodes[index])
-            }
-            result
-        } else {
-            pending.value_nodes
+        let direct_value = pending.value_nodes.len() > 1;
+        let description = match go_types::get_object(state.world, pending.object) {
+            Some(object) => object.name,
+            None => "_",
         };
-        let operands = assignment_operands(
-            state,
-            pending.file_scope,
-            operand_nodes,
-            if direct_value {
-                1
+        let operands = if direct_value || pending.value_count == 1 {
+            if pending.value_index < pending.value_nodes.len() {
+                Vec::from_array(
+                    [
+                        assignment_expression(
+                            state,
+                            pending.file_scope,
+                            pending.value_nodes[pending.value_index],
+                            explicit_type,
+                            Option::Some(description),
+                            false,
+                        ),
+                    ],
+                )
             } else {
-                pending.value_count
-            },
-            !pending.constant_declaration,
-            match explicit_type {
-                Some(type_id) => if pending.value_nodes.len() == 1 && pending.value_count > 1 {
-                    Vec::new()
-                } else {
-                    let result: Vec[go_types::TypeId] = Vec::new();
-                    for _ in operand_nodes {
-                        result.push(type_id)
+                Vec::new()
+            }
+        } else {
+            match cached {
+                Some(entry) => entry.1,
+                None => {
+                    let operands = assignment_operands(
+                        state,
+                        pending.file_scope,
+                        pending.value_nodes,
+                        pending.value_count,
+                        !pending.constant_declaration,
+                        match explicit_type {
+                            Some(target) if pending.value_count == 2 => Vec::from_array(
+                                [target, target],
+                            ),
+                            _ => Vec::new(),
+                        },
+                        Vec::from_array([description]),
+                    );
+                    if shared {
+                        state.shared_initializers[pending.declaration_node.value] = (
+                            explicit_type,
+                            operands,
+                        );
                     }
-                    result
+                    operands
                 },
-                None => Vec::new(),
-            },
-            {
-                let result: Vec[string] = Vec::new();
-                let description = match go_types::get_object(state.world, pending.object) {
-                    Some(object) => object.name,
-                    None => "_",
-                };
-                for _ in operand_nodes {
-                    result.push(description)
-                }
-                result
-            },
-        );
+            }
+        };
         let assignment_arity_mismatch = !pending.constant_declaration
             && operands.len() != pending.value_count
             && pending.value_nodes.len() == 1;
         if assignment_arity_mismatch && !operands.is_empty()
             && operands[0].type_id.value != state.world.invalid.value
-            && (pending.value_index == 0 || state.active_initialization_objects.len() > 1) {
-            let source = pending.value_nodes[0];
-            if pending.value_count == 1 {
-                let types: Vec[string] = Vec::new();
-                for operand in operands {
-                    types.push(diagnostic_type_string(state, operand.type_id))
-                }
-                let value_type = match recorded_type_fact(state, source) {
-                    Some(fact) => match go_types::get_type(
-                        state.world,
-                        go_types::unalias(state.world, fact.type_id),
-                    ) {
-                        Some(go_types::TypeData {
-                            id: _,
-                            kind: go_types::TypeKind::Tuple { variables: _ },
-                        }) => diagnostic_type_string(state, fact.type_id),
-                        _ => "(" + text::join(types, ", ") + ")",
-                    },
-                    None => "(" + text::join(types, ", ") + ")",
-                };
-                diagnostic(
-                    state,
-                    source,
-                    "multiple-value " + expression_source_text(state, source) + " (value of type "
-                        + value_type
-                        + ") in single-value context",
-                    false,
-                )
-            } else {
-                let value_count = operands.len().to_string()
-                    + if operands.len() == 1 {
-                        " value"
-                    } else {
-                        " values"
-                    };
-                let value_description = match syntax::get_kind(state.syntax.arena, source) {
-                    Some(syntax::SyntaxKind::CallExpr {
-                        function,
-                        lparen: _,
-                        arguments: _,
-                        ellipsis: _,
-                        rparen: _,
-                    }) => expression_source_text(state, function) + " returns " + value_count,
-                    _ => value_count,
-                };
-                diagnostic(
-                    state,
-                    source,
-                    f"assignment mismatch: {pending.value_count} variables but {value_description}",
-                    false,
-                )
-            }
+            && cached.is_none() {
+            report_assignment_count(
+                state,
+                pending.declaration_node,
+                pending.value_count,
+                pending.value_nodes,
+                operands.len(),
+            )
         }
         state.initialization_depth -= 1;
         let operand_index = if direct_value {
@@ -5316,28 +5286,19 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
             } else {
                 pending.value_nodes[pending.value_index]
             };
-            let checked = declaration_operand(
-                state,
-                node,
-                operands[operand_index],
-                explicit_type,
-                pending.constant_declaration,
-                pending.value_nodes.len() == 1 && pending.value_count > 1,
-            );
-            if assignment_arity_mismatch && explicit_type.is_none()
-                && go_types::is_untyped(state.world, operands[operand_index].type_id) {
-                update_operand_fact(
+            let checked = if assignment_arity_mismatch {
+                (explicit_type.unwrap_or(state.world.invalid), Option::None)
+            } else {
+                declaration_operand(
                     state,
                     node,
-                    operands[operand_index].type_id,
-                    operands[operand_index].value,
+                    operands[operand_index],
+                    explicit_type,
+                    pending.constant_declaration,
+                    pending.value_nodes.len() == 1 && pending.value_count > 1,
                 )
-            }
-            let declared_type = if assignment_arity_mismatch && explicit_type.is_none() {
-                state.world.invalid
-            } else {
-                checked.0
             };
+            let declared_type = checked.0;
             let _ = go_types::set_object_type(state.world, pending.object, declared_type);
             if pending.constant_declaration {
                 match checked.1 {
@@ -6209,6 +6170,7 @@ fn check_prepared_package(
         declared_objects: HashMap::new(),
         pending_values: Vec::new(),
         pending_value_indices: HashMap::new(),
+        shared_initializers: HashMap::new(),
         active_value_objects: Vec::new(),
         active_initialization_objects: Vec::new(),
         initialization_dependencies: HashMap::new(),
