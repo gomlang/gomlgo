@@ -84,7 +84,7 @@ _artifact/gomlgo-build/bin/cmd/gomlgo/gomlgo run [--allow-deps] [--tags TAGS] DI
 
 ## Execution benchmarks
 
-Run `just bench` for end-to-end CLI timings or `just bench 'BenchmarkRun/slice' 5x` for five runs of each slice workload. Each iteration starts a fresh interpreter process, including loading, checking and lowering. The harness compares both output streams against Go 1.26.x. Reference execution and the build are outside the timer. Set `GOMLGO_BENCH_BINARY` to the absolute path of a previously built CLI to measure the same workloads on another revision.
+Run `just bench` for end-to-end CLI timings or `just bench 'BenchmarkRun/slice' 5x` for five runs of each slice workload. Use `just bench 'BenchmarkRun/startup_' 5x` to measure short programs with no imports, `fmt`, or `strings`. Each iteration starts a fresh interpreter process, including loading, checking and lowering. The harness compares both output streams against Go 1.26.x. Reference execution and the build are outside the timer. Set `GOMLGO_BENCH_BINARY` to the absolute path of a previously built CLI to measure the same workloads on another revision.
 
 ## Interpreter
 
