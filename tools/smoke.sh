@@ -63,3 +63,23 @@ diff -u "$output/pure-native_calls.expected.stderr" "$output/directory-native.ac
 "$binary" run ./testdata/execute/localimports > "$output/localimports.actual" 2> "$output/localimports.actual.stderr"
 diff -u "$output/localimports.expected" "$output/localimports.actual"
 diff -u "$output/localimports.expected.stderr" "$output/localimports.actual.stderr"
+
+modules="$repository_root/testdata/execute/moduledeps"
+for work in off "$modules/go.work"; do
+    label="modules-${work##*/}"
+    if GOWORK="$work" "$binary" run "$modules/app" > "$output/$label.denied" 2>&1; then
+        exit 1
+    fi
+    grep -Fq 'only supports imports from the entry module' "$output/$label.denied"
+    (cd "$modules/app" && GOWORK="$work" GOPROXY=off GONOPROXY=none bash "$repository_root/toolchain/go.sh" run -mod=readonly .) > "$output/$label.expected" 2> "$output/$label.expected.stderr"
+    GOWORK="$work" "$binary" run --allow-deps "$modules/app" > "$output/$label.actual" 2> "$output/$label.actual.stderr"
+    diff -u "$output/$label.expected" "$output/$label.actual"
+    diff -u "$output/$label.expected.stderr" "$output/$label.actual.stderr"
+done
+
+if "$binary" run --allow-deps "$modules/app/main.go" > "$output/modules-files.stdout" 2>&1; then
+    exit 1
+fi
+grep -Fq -- '--allow-deps requires a package directory' "$output/modules-files.stdout"
+
+GOWORK=off GOMLGO_TEST_CLI="$binary" bash toolchain/go.sh test -count=1 ./testdata/execute/moduledeps

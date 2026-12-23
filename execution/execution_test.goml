@@ -544,3 +544,70 @@ fn directory_execution_rejects_replaced_modules_and_dependency_assembly() -> () 
     );
     testing::assert_ok(fs::remove_dir_all(directory))
 }
+
+#[test]
+fn module_dependencies_require_supported_sources_and_language_versions() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/module-dependency-errors",
+    );
+    let dependency = path::join(directory, "dependency");
+    let module = path::join(dependency, "go.mod");
+    let source = path::join(dependency, "dep.go");
+    testing::assert_ok(fs::create_dir_all(dependency));
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "go.mod"),
+            "module example.org/main\n\ngo 1.26\nrequire example.org/dep v0.0.0\nreplace example.org/dep => ./dependency\n",
+        ),
+    );
+    testing::assert_ok(
+        fs::write_file_structured(
+            path::join(directory, "main.go"),
+            "package main\nimport _ \"example.org/dep\"\nfunc main() {}\n",
+        ),
+    );
+    let config = default_config();
+    config.interpret_dependencies = false;
+    testing::assert(load_directory_with_dependencies(config, directory).is_err());
+    testing::assert_ok(
+        fs::write_file_structured(source, "package dep\nfunc Identity[T any](v T) T { return v }\n"),
+    );
+    for version in Vec::from_array(["", "go 1.17\n"]) {
+        testing::assert_ok(fs::write_file_structured(module, "module example.org/dep\n" + version));
+        let loaded = testing::expect_ok(
+            load_directory_with_dependencies(default_config(), directory),
+            "module version check failed",
+        );
+        testing::assert(loaded.program.is_none());
+        testing::assert(has_diagnostic(loaded, "requires go1.18 or later"))
+    }
+    testing::assert_ok(fs::write_file_structured(module, "module example.org/dep\ngo 1.18\n"));
+    let loaded = testing::expect_ok(
+        load_directory_with_dependencies(default_config(), directory),
+        "replaced dependency failed",
+    );
+    let program = testing::expect_some(loaded.program, "missing program");
+    let dep = testing::expect_some(
+        execution_package_named(program.packages, "example.org/dep"),
+        "missing dependency",
+    );
+    testing::assert(dep.mode == ExecutionMode::Interpreted);
+    testing::assert(dep.syntax.is_some());
+    for name in Vec::from_array(["stub.s", "stub.syso"]) {
+        let file = path::join(dependency, name);
+        testing::assert_ok(fs::write_file_structured(file, ""));
+        testing::assert(load_directory_with_dependencies(default_config(), directory).is_err());
+        testing::assert_ok(fs::remove_file(file))
+    }
+    testing::assert_ok(fs::write_file_structured(source, "package dep\nimport _ \"unsafe\"\n"));
+    let loaded = testing::expect_ok(
+        load_directory_with_dependencies(default_config(), directory),
+        "unsafe dependency listing failed",
+    );
+    testing::assert(loaded.program.is_none());
+    testing::assert(has_diagnostic(loaded, "unsafe imports in example.org/dep"));
+    testing::assert_ok(fs::write_file_structured(source, "package dep\nimport \"C\"\n"));
+    testing::assert(load_directory_with_dependencies(default_config(), directory).is_err());
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
