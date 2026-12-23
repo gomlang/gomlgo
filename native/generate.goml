@@ -172,10 +172,21 @@ fn write_type_registrations(
         builder.write_string("\tif err := _gomlgo_nativebridge.RegisterNativeType(\"");
         builder.write_string(type_value.key);
         builder.write_string("\", ");
+        let scalar = type_value.key.starts_with("scalar:");
+        if scalar {
+            builder.write_string("*new(")
+        }
         builder.write_string(package_alias(function_paths, type_value.import_path));
         builder.write_string(".");
         builder.write_string(type_value.name);
-        builder.write_string("{}); err != nil {\n\t\treturn nil, err\n\t}\n")
+        builder.write_string(
+            if scalar {
+                ")"
+            } else {
+                "{}"
+            },
+        );
+        builder.write_string("); err != nil {\n\t\treturn nil, err\n\t}\n")
     }
 }
 

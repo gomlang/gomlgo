@@ -1326,6 +1326,29 @@ func RegisterNativeType(key string, prototype any) error {
 	return nil
 }
 
+func convertScalarValue(source reflect.Value, target reflect.Type) reflect.Value {
+	if source.Type() == target {
+		return source
+	}
+	if source.Kind() == reflect.Complex64 && target.Kind() == reflect.Complex64 {
+		copy := reflect.New(source.Type())
+		copy.Elem().Set(source)
+		return copy.Convert(reflect.PointerTo(target)).Elem()
+	}
+	return source.Convert(target)
+}
+
+func NativeScalarValue(value any, key string) any {
+	ref, ok := reflectedValue(value)
+	nativeTypes.RLock()
+	target := nativeTypes.values[key]
+	nativeTypes.RUnlock()
+	if !ok || !ref.CanInterface() || target == nil || ref.Kind() != target.Kind() || !ref.Type().ConvertibleTo(target) {
+		return reflect.Value{}
+	}
+	return convertScalarValue(ref, target)
+}
+
 func NewNativeValue(key string) any {
 	nativeTypes.RLock()
 	typeValue := nativeTypes.values[key]

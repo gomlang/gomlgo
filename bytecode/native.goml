@@ -1104,6 +1104,44 @@ fn link_native_calls(program: execution::ExecutionProgram) -> NativeLinkResult {
     }
 }
 
+pub fn native_scalar_spec(program: BytecodeProgram, type_id: go_types::TypeId) -> Option[
+    native_api::NativeTypeSpec,
+] {
+    let world = program.world;
+    let resolved = go_types::unalias(world, type_id);
+    let go_types::TypeKind::Named { object, underlying, type_args, type_params, .. } = go_types::type_data(
+        world,
+        resolved,
+    ).kind else {
+        return Option::None;
+    };
+    let value = world.objects[object.value];
+    if !value.exported || !type_args.is_empty() || !type_params.is_empty()
+        || go_types::basic_kind(world, underlying).is_none() {
+        return Option::None
+    }
+    let Some(owner) = value.owner else {
+        return Option::None;
+    };
+    let import_path = world.packages[owner.value].path;
+    if import_path == "unsafe" || import_path.starts_with("internal/")
+        || import_path.contains("/internal/") {
+        return Option::None
+    }
+    for pkg in program.packages {
+        if pkg.package_id.value == owner.value {
+            return Option::None
+        }
+    }
+    Option::Some(
+        native_api::NativeTypeSpec {
+            key: "scalar:" + import_path + "." + value.name,
+            import_path,
+            name: value.name,
+        },
+    )
+}
+
 pub fn native_manifest(program: BytecodeProgram) -> Result[native_api::Manifest, string] {
     let calls: Vec[native_api::NativeCallSpec] = Vec::with_capacity(program.native_calls.len());
     let proxies: Vec[native_api::NativeProxySpec] = Vec::new();
@@ -1184,10 +1222,27 @@ pub fn native_manifest(program: BytecodeProgram) -> Result[native_api::Manifest,
         )
     }
     let selected = collections::BitSet::new();
+    let scalar_types = collections::BitSet::new();
     for function in program.functions {
         for block in function.blocks {
             for instruction in block.instructions {
                 match instruction.kind {
+                    InstructionKind::Convert { source, type_id, .. } => if !program.native_calls.is_empty()
+                        && go_types::is_interface(program.world, type_id) {
+                        if source.value < 0 || source.value >= function.register_types.len() {
+                            return Result::Err("native conversion register is invalid")
+                        }
+                        let source_type = go_types::unalias(
+                            program.world,
+                            function.register_types[source.value],
+                        );
+                        if !scalar_types.contains(source_type.value) {
+                            let _ = scalar_types.insert(source_type.value);
+                            if let Some(spec) = native_scalar_spec(program, source_type) {
+                                manifest.types.push(spec)
+                            }
+                        }
+                    },
                     InstructionKind::NativeGlobalLoad { target: _, object } => if !selected.contains(
                         object.value,
                     ) {

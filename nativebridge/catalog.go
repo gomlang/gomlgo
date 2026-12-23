@@ -586,6 +586,8 @@ func catalogType(importPath string, name string) any {
 		return bytes.Buffer{}
 	case "bytes\x00Reader":
 		return bytes.Reader{}
+	case "io/fs\x00FileMode":
+		return fs.FileMode(0)
 	case "net/netip\x00Addr":
 		return netip.Addr{}
 	case "os\x00File":
@@ -670,6 +672,12 @@ func catalogType(importPath string, name string) any {
 		return atomic.Value{}
 	case "syscall\x00SysProcAttr":
 		return syscall.SysProcAttr{}
+	case "time\x00Duration":
+		return time.Duration(0)
+	case "time\x00Month":
+		return time.Month(0)
+	case "time\x00Weekday":
+		return time.Weekday(0)
 	case "time\x00Time":
 		return time.Time{}
 	default:

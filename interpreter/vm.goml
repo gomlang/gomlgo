@@ -5031,7 +5031,17 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
                     dynamic_type,
                     runtime_native_type_key(state, dynamic_type)?,
                 ) {
-                    Ok(host) => Result::Ok(host),
+                    Ok(host) => match bytecode::native_scalar_spec(state.program, dynamic_type) {
+                        Some(spec) => {
+                            let converted = native_scalar_value(host, spec.key);
+                            if native_host_value_valid(converted) {
+                                Result::Ok(converted)
+                            } else {
+                                Result::Err("native scalar type is not registered: " + spec.key)
+                            }
+                        },
+                        None => Result::Ok(host),
+                    },
                     Err(message) => if type_key == "interface"
                         && native_proxy_interface(state.program.world, type_id) {
                         register_native_callback(
@@ -5263,6 +5273,18 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
     for native in state.program.native_types {
         if native.name == name && native.import_path == path {
             return Option::Some(native.type_id)
+        }
+    }
+    let world = state.program.world;
+    for pkg in world.packages {
+        if pkg.path == path {
+            if let Some(object) = go_types::lookup_local(world, pkg.scope, name) {
+                let type_id = world.objects[object.value].type_id;
+                if basic_kind(world, type_id).is_some() {
+                    return Option::Some(type_id)
+                }
+            }
+            break
         }
     }
     Option::None
