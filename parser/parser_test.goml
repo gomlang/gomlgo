@@ -568,3 +568,36 @@ fn distinguishes_indices_slices_and_type_argument_lists() -> () {
         assert_acceptance_matches("package p\nvar _ = " + expression + "\n")
     }
 }
+
+#[test]
+fn separates_array_lengths_from_pointer_and_parenthesized_constraints() -> () {
+    let file = assert_valid_file(
+        "package p\ntype (\nA [P * T]byte\nB [P(T)]byte\nC [P * T - T]byte\n"
+            + "D [P *T,]byte\nE [P ([]T)]byte\nF [P *T | ~U]byte\nG [P []T, Q any]byte\n)\n",
+    );
+    let specs = ast::get_nodes(ast::get_nodes(file, "decls")[0], "specs");
+    testing::assert_eq(specs.len(), 7);
+    for index in 0..specs.len() {
+        let spec = specs[index];
+        let value = testing::expect_some(ast::get_node(spec, "type"), "missing declared type");
+        testing::assert_eq(ast::kind_equal(value.kind, ast::Kind::ArrayType), index < 3);
+        testing::assert_eq(ast::get_node(spec, "type_params").is_some(), index >= 3)
+    }
+}
+
+#[test]
+fn reports_invalid_lengths_and_missing_constraints_at_go_offsets() -> () {
+    for declaration in[
+        "type X [P*T-T,]struct{}",
+        "type X [10,]byte",
+        "type X [T[0]]int",
+        "type X [T[0],]int",
+        "func F[T[0]]() {}",
+        "func F[T, U,]() {}",
+        "func F[T, U[int]]() {}",
+    ] {
+        let source = "package p\n" + declaration + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
