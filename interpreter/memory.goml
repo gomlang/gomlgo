@@ -109,6 +109,40 @@ fn bool_backing(memory: Memory, place: Place) -> Option[Vec[bool]] {
     }
 }
 
+fn load_bool_element(memory: Memory, slice: SliceValue, index: isize) -> Result[bool, string] {
+    if index < 0 || index >= slice.length {
+        return Result::Err(f"index out of range [{index}] with length {slice.length}")
+    }
+    let backing = slice.backing.ok_or("index of nil slice")?;
+    let absolute = slice.offset + index;
+    match bool_backing(memory, backing) {
+        Some(elements) => Result::Ok(elements[absolute]),
+        None => boolean_value(load_place(memory, index_place(backing, absolute))?),
+    }
+}
+
+fn store_bool_element(memory: Memory, slice: SliceValue, index: isize, value: bool) -> Result[
+    (),
+    string,
+] {
+    if index < 0 || index >= slice.length {
+        return Result::Err(f"index out of range [{index}] with length {slice.length}")
+    }
+    let backing = slice.backing.ok_or("index of nil slice")?;
+    let absolute = slice.offset + index;
+    match bool_backing(memory, backing) {
+        Some(elements) => {
+            elements[absolute] = value;
+            Result::Ok(())
+        },
+        None => store_place(
+            memory,
+            index_place(backing, absolute),
+            Value::Local(LocalValue::Bool(value)),
+        ),
+    }
+}
+
 fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] {
     if !cell_valid(memory, cell.value) {
         Result::Err(f"invalid cell {cell.value}")
