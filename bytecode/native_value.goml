@@ -1,0 +1,98 @@
+package bytecode;
+
+use gomlgo::checker;
+use gomlgo::execution;
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+
+fn lower_function_adapter(
+    parent: FunctionBuilder,
+    node: syntax::NodeId,
+    signature: go_types::TypeId,
+    target: CallTarget,
+    name: string,
+) -> Result[FunctionId, string] {
+    let go_types::TypeKind::Signature { receiver, variadic, .. } = go_types::type_data(
+        parent.world,
+        go_types::underlying(parent.world, signature),
+    ).kind else {
+        return Result::Err("function adapter has an invalid signature")
+    };
+    let builder = generated_builder(parent, node, signature, name, Option::None)?;
+    if let Some(receiver) = receiver {
+        builder.world.objects[builder.object.value].name = name;
+        append_parameter_local(builder, Option::None, receiver)?
+    }
+    initialize_generated_signature(builder)?;
+    let arguments = Vec::with_capacity(builder.parameters.len());
+    for local in builder.parameters {
+        arguments.push(load_generated_local(builder, node, local)?)
+    }
+    let results = Vec::with_capacity(builder.results.len());
+    for local in builder.results {
+        results.push(new_register(builder, builder.locals[local.value].type_id))
+    }
+    emit(builder, node, InstructionKind::Call { results, target, arguments, variadic })?;
+    terminate(builder, node, TerminatorKind::Return { values: results })?;
+    parent.generated_functions.push(finish_function(builder, node)?);
+    Result::Ok(builder.function)
+}
+
+fn native_value_function(builder: FunctionBuilder, node: syntax::NodeId, call: NativeCallId) -> Result[
+    FunctionId,
+    string,
+] {
+    let value = builder.native_calls[call.value];
+    lower_function_adapter(
+        builder,
+        node,
+        value.signature,
+        CallTarget::Native(call),
+        if value.receiver_name == "" {
+            "$" + value.import_path + "." + value.symbol
+        } else {
+            value.symbol
+        },
+    )
+}
+
+fn function_value_target(builder: FunctionBuilder, node: syntax::NodeId, object: go_types::ObjectId) -> Result[
+    FunctionId,
+    string,
+] {
+    let target = free_function_target(builder, node, object)?;
+    match target {
+        CallTarget::Static(function) => Result::Ok(function),
+        CallTarget::Native(call) => native_value_function(builder, node, call),
+        CallTarget::Builtin(BuiltinKind::SliceGrow) => {
+            let origin = canonical_instance_node(builder, node).unwrap_or(node);
+            let instance = execution::require_instance(builder.index, origin)?;
+            let signature = runtime_type(builder, instance.type_id);
+            lower_function_adapter(builder, node, signature, target, "$slices.Grow")
+        },
+        _ => Result::Err("function value has no callable target"),
+    }
+}
+
+fn method_value_function(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    selection: checker::SelectionFact,
+) -> Result[FunctionId, string] {
+    match function_for_selection(builder, node, selection) {
+        Ok(function) => Result::Ok(function),
+        Err(message) => {
+            let object = selection.object;
+            if object.value < builder.object_native_calls.len() {
+                if let Some(call) = builder.object_native_calls[object.value] {
+                    return native_value_function(builder, node, call)
+                }
+            }
+            if find_function_template(builder, object).is_some() {
+                return Result::Err(message)
+            }
+            let call = native_method_call_for_node(builder, object)?;
+            native_value_function(builder, node, call)
+        },
+    }
+}

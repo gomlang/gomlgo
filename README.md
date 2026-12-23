@@ -128,6 +128,8 @@ Native calls run on host goroutines and wake the VM through a completion queue. 
 
 Panics propagated through native callbacks retain interpreted values and their dynamic types when recovered in the VM. This includes values replayed by `sync.OnceFunc` and values passed through `iter.Pull`. Native functions that recover and inspect a panic internally can see a private bridge value for named or composite payloads.
 
+Supported standard-library functions, bound methods, and method expressions can be stored in variables, passed as arguments, and used with `go` and `defer`. Instantiated generic functions retain their concrete signatures. Method values capture their receivers when the values are created.
+
 Programs can read exported standard-library package variables whose types can cross the native boundary, including `os.Stdin`, `os.Stdout`, `os.Stderr`, and `io.EOF`. Aliased and dot imports use the same bindings. These variables are read-only in interpreted code. Direct assignments and taking the address of a variable produce diagnostics. `os.Args` contains the image path followed only by arguments after `--`.
 
 Native calls share the backing storage of VM-allocated boolean, integer, floating-point and string slices, including subslices. Changes through a native result that aliases an argument are visible to the original slice. Slices projected from arrays and slices of other element types can require conversion and writeback, which does not preserve all aliases.

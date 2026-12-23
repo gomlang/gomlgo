@@ -1635,28 +1635,39 @@ fn instantiate_function(
     Result::Ok(function)
 }
 
-fn function_for_node(builder: FunctionBuilder, node: syntax::NodeId, object: go_types::ObjectId) -> Result[
-    FunctionId,
+fn free_function_target(builder: FunctionBuilder, node: syntax::NodeId, object: go_types::ObjectId) -> Result[
+    CallTarget,
     string,
 ] {
+    if object.value < builder.object_native_calls.len() {
+        if let Some(call) = builder.object_native_calls[object.value] {
+            return Result::Ok(CallTarget::Native(call))
+        }
+    }
     if let Some(kind) = collection_intrinsic_object(builder, object) {
-        return lower_collection_function(builder, node, object, kind)
+        let function = lower_collection_function(builder, node, object, kind)?;
+        return Result::Ok(CallTarget::Static(function))
     }
-    let template = find_function_template(builder, object).ok_or(
-        "function object has no interpreted template",
-    )?;
+    let value = builder.world.objects[object.value];
+    if let Some(owner) = value.owner {
+        if value.name == "Grow"
+            && native_intrinsic(builder.world.packages[owner.value].path, value.name) {
+            return Result::Ok(CallTarget::Builtin(BuiltinKind::SliceGrow))
+        }
+    }
+    let Some(template) = find_function_template(builder, object) else {
+        return Result::Ok(CallTarget::Native(native_call_for_node(builder, node, object)?))
+    };
     let source = builder.function_templates[template];
-    let arguments = instantiated_arguments(
-        builder,
-        canonical_instance_node(builder, node).unwrap_or(node),
-    );
-    if source.type_parameters.is_empty() {
-        instantiate_function(builder, object, Vec::new())
-    } else if arguments.len() == source.type_parameters.len() {
-        instantiate_function(builder, object, arguments)
+    let arguments = if source.type_parameters.is_empty() {
+        Vec::new()
     } else {
-        Result::Err("generic function has no complete instance at this expression")
+        instantiated_arguments(builder, canonical_instance_node(builder, node).unwrap_or(node))
+    };
+    if arguments.len() != source.type_parameters.len() {
+        return Result::Err("generic function has no complete instance at this expression")
     }
+    Result::Ok(CallTarget::Static(instantiate_function(builder, object, arguments)?))
 }
 
 fn function_for_selection(
@@ -1911,15 +1922,6 @@ fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[C
         return Result::Err("call target object is outside the world")
     }
     let value = builder.world.objects[object.value];
-    match value.owner {
-        Some(owner) => if native_intrinsic(builder.world.packages[owner.value].path, value.name) {
-            if value.name == "Grow" {
-                return Result::Ok(CallTarget::Builtin(BuiltinKind::SliceGrow))
-            }
-            return Result::Ok(CallTarget::Static(function_for_node(builder, node, object)?))
-        },
-        None => {},
-    }
     match value.kind {
         go_types::ObjectKind::Builtin => Result::Ok(CallTarget::Builtin(builtin_kind(value.name)?)),
         go_types::ObjectKind::Func => match kind {
@@ -2016,25 +2018,9 @@ fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[C
                         }
                     }
                 },
-                Err(_) => match function_for_node(builder, node, object) {
-                    Ok(function) => Result::Ok(CallTarget::Static(function)),
-                    Err(_) => match builder.object_native_calls[object.value] {
-                        Some(call) => Result::Ok(CallTarget::Native(call)),
-                        None => Result::Ok(
-                            CallTarget::Native(native_call_for_node(builder, node, object)?),
-                        ),
-                    },
-                },
+                Err(_) => free_function_target(builder, node, object),
             },
-            _ => match function_for_node(builder, node, object) {
-                Ok(function) => Result::Ok(CallTarget::Static(function)),
-                Err(_) => match builder.object_native_calls[object.value] {
-                    Some(call) => Result::Ok(CallTarget::Native(call)),
-                    None => Result::Ok(
-                        CallTarget::Native(native_call_for_node(builder, node, object)?),
-                    ),
-                },
-            },
+            _ => free_function_target(builder, node, object),
         },
         go_types::ObjectKind::Var => Result::Ok(
             CallTarget::Dynamic(lower_single_expression(builder, node)?),
@@ -2663,9 +2649,7 @@ fn generic_function_origin(builder: FunctionBuilder, node: syntax::NodeId) -> Op
         return Option::None;
     };
     let value = go_types::get_object(builder.world, object)?;
-    if value.kind == go_types::ObjectKind::Func
-        && (collection_intrinsic_object(builder, object).is_some()
-            || find_function_template(builder, object).is_some()) {
+    if value.kind == go_types::ObjectKind::Func && has_instance(builder, node) {
         Option::Some((node, object))
     } else {
         Option::None
@@ -2678,7 +2662,7 @@ fn lower_generic_function_value(builder: FunctionBuilder, node: syntax::NodeId) 
 ] {
     match generic_function_origin(builder, node) {
         Some((origin, object)) => {
-            let function = function_for_node(builder, origin, object)?;
+            let function = function_value_target(builder, origin, object)?;
             Result::Ok(Option::Some(emit_function_value(builder, node, function)?))
         },
         None => Result::Ok(Option::None),
@@ -2732,7 +2716,7 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                         Vec::from_array([emit_constant(builder, node)?]),
                     ),
                     go_types::ObjectKind::Func => {
-                        let function = function_for_node(builder, node, object)?;
+                        let function = function_value_target(builder, node, object)?;
                         Result::Ok(Vec::from_array([emit_function_value(builder, node, function)?]))
                     },
                     _ => Result::Err("identifier " + name + " has no runtime value"),
@@ -2857,7 +2841,7 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                             },
                         )?;
                     } else {
-                        let function = function_for_selection(builder, node, selection)?;
+                        let function = method_value_function(builder, node, selection)?;
                         if type_expression {
                             emit(
                                 builder,
@@ -2901,7 +2885,7 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                             Result::Ok(Vec::from_array([emit_constant(builder, node)?]))
                         },
                         go_types::ObjectKind::Func => {
-                            let function = function_for_node(builder, node, object)?;
+                            let function = function_value_target(builder, node, object)?;
                             Result::Ok(
                                 Vec::from_array([emit_function_value(builder, node, function)?]),
                             )
