@@ -1,0 +1,62 @@
+package interpreter;
+
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn local_slice_operations_preserve_budgets_and_deferred_store_faults() -> () {
+    let program = load_bytecode("slice_fusion");
+    testing::assert(!program_needs_scheduler(program));
+    assert_program_matches_go("slice_fusion", program);
+    let complete = run(program, default_config());
+    testing::assert_eq(complete.exit_code, 0);
+    for limit in 1..(complete.steps.to_isize() + 1) {
+        let config = default_config();
+        config.max_steps = limit.to_i64();
+        let state = testing::expect_ok(
+            initialize_state(program, config),
+            "state initialization failed",
+        );
+        let mut read = false;
+        let mut write = false;
+        for blocks in state.sequential_operations {
+            for operations in blocks {
+                for index in 0..operations.len() {
+                    let kind = operations[index].kind;
+                    if kind == SLICE_INDEX_VALUE || kind == SLICE_INDEX_PLACE {
+                        read = read || kind == SLICE_INDEX_VALUE;
+                        write = write || kind == SLICE_INDEX_PLACE;
+                        operations[index] = sequential_fallback();
+                    }
+                }
+            }
+        }
+        testing::assert(read && write);
+        let result = execute_program(state);
+        let optimized = run(program, config);
+        testing::assert_eq(optimized.steps, state.steps.get());
+        match result {
+            Err(message) => {
+                let error = testing::expect_some(optimized.error, "missing instruction limit");
+                let actual = testing::expect_some(error.location, "missing error location");
+                let expected = testing::expect_some(
+                    current_location(state),
+                    "missing normal location",
+                );
+                testing::assert_eq(error.message, message);
+                testing::assert_eq(actual.function.value, expected.function.value);
+                testing::assert_eq(actual.start, expected.start);
+                testing::assert_eq(actual.end, expected.end)
+            },
+            Ok(InvocationOutcome::Returned(_)) => {
+                testing::assert_eq(optimized.exit_code, 0);
+                testing::assert_eq(
+                    optimized.stderr.to_string_utf8().unwrap_or(""),
+                    state.stderr.to_string_utf8().unwrap_or(""),
+                )
+            },
+            _ => testing::fail("unexpected slice result"),
+        }
+    }
+}
