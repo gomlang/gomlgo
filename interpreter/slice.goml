@@ -2,8 +2,6 @@ package interpreter;
 
 use gomlgo::types as go_types;
 
-const max_allocation_bytes: isize = 281474976710656;
-
 fn slice_values(memory: Memory, slice: SliceValue, count: isize) -> Result[Vec[Value], string] {
     if count < 0 || count > slice.length {
         return Result::Err("slice bounds out of range")

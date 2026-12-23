@@ -4370,7 +4370,7 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, length: isize, 
         return Result::Err("makeslice: len out of range")
     }
     let kind = basic_kind(state.program.world, element);
-    if kind.is_none() || capacity > max_allocation_bytes / 16 {
+    if kind.is_none() || capacity > MAX_ALLOCATION_BYTES / 16 {
         let size = slice_element_size(state, element)?;
         if size == 0 {
             return Result::Ok(
@@ -4383,7 +4383,7 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, length: isize, 
         let limit = if size < 0 {
             0
         } else {
-            max_allocation_bytes / size
+            MAX_ALLOCATION_BYTES / size
         };
         if length > limit {
             return Result::Err("makeslice: len out of range")

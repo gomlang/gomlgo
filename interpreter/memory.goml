@@ -1,5 +1,7 @@
 package interpreter;
 
+const MAX_ALLOCATION_BYTES: isize = 1 << 48;
+
 const memory_cell_block_size: isize = 4096;
 
 pub struct Memory {
