@@ -18,3 +18,13 @@ fn long_ordered_diagnostic_runs_retain_their_source_positions() -> () {
     }
     check_source_diagnostics(source.finish())
 }
+
+#[test]
+fn grouped_type_errors_keep_declaration_and_receiver_order() -> () {
+    check_source_diagnostics(
+        "package p\ntype K[A int] int\nfunc (K[A,B]) f(){}\ntype ( U K[bool]; V K[string]; W K[float32] )\nvar B K[uint]\n",
+    );
+    check_source_diagnostics(
+        "package p\nvar A = f()\ntype ( U bad1; V bad2; W bad3 )\nfunc f() bad4 {return 0}\n",
+    )
+}
