@@ -4495,12 +4495,12 @@ fn recovered_value(state: VmState, payload: PanicPayload, target_type: go_types:
     string,
 ] {
     if payload.nil_interface {
-        Result::Ok(
-            Value::Interface {
-                static_type: target_type,
-                dynamic_type: Option::Some(target_type),
-                value: Option::Some(Ref::new(Value::Local(LocalValue::Unit))),
-            },
+        let type_id = state.program.runtime_faults.panic_nil;
+        convert_value(
+            state.program.world,
+            Value::Host { type_id, value: new_native_panic_nil() },
+            type_id,
+            target_type,
         )
     } else {
         convert_value(state.program.world, payload.value, payload.type_id, target_type)
@@ -5966,17 +5966,26 @@ fn runtime_fault(message: string) -> bool {
         || message.starts_with("runtime error: range function ")
 }
 
+fn runtime_fault_message(message: string) -> string {
+    if message == "assignment to entry in nil map" || message == "send on closed channel"
+        || message == "close of nil channel"
+        || message == "close of closed channel"
+        || message.starts_with("interface conversion:")
+        || message.starts_with("runtime error: ") {
+        message
+    } else if message == "negative shift count" {
+        "runtime error: negative shift amount"
+    } else if message == "call of nil function" || message.contains("nil pointer") {
+        "runtime error: invalid memory address or nil pointer dereference"
+    } else {
+        "runtime error: " + message
+    }
+}
+
 fn runtime_fault_payload(state: VmState, message: string) -> Result[PanicPayload, string] {
-    let type_id = go_types::basic_type(state.program.world, "string").ok_or(
-        "runtime fault string type is missing",
-    )?;
-    Result::Ok(
-        new_panic_payload(
-            state,
-            Value::Local(LocalValue::String(bytes::Bytes::from_string(message))),
-            type_id,
-        ),
-    )
+    let type_id = state.program.runtime_faults.error_string;
+    let value = new_native_runtime_error(runtime_fault_message(message));
+    Result::Ok(new_panic_payload(state, Value::Host { type_id, value }, type_id))
 }
 
 fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecode::Instruction) -> Result[
@@ -9685,7 +9694,7 @@ fn execute_program(state: VmState) -> Result[InvocationOutcome, string] {
 
 fn unhandled_panic_message(payload: PanicPayload) -> Result[string, string] {
     if payload.nil_interface {
-        Result::Ok("panic: nil argument")
+        Result::Ok("panic: panic called with nil argument")
     } else {
         let value = match payload.value {
             Value::Interface { static_type: _, dynamic_type: Some(_), value: Some(value) } => value.get(),

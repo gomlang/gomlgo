@@ -569,6 +569,20 @@ func NewComplexValue(typeKey string, realBits uint64, imaginaryBits uint64) any 
 	return value
 }
 
+type runtimeErrorString string
+
+func (e runtimeErrorString) Error() string { return string(e) }
+
+func (runtimeErrorString) RuntimeError() {}
+
+func NewRuntimeErrorValue(message string) any {
+	return reflect.ValueOf(runtimeErrorString(message))
+}
+
+func NewPanicNilValue() any {
+	return reflect.ValueOf(new(runtime.PanicNilError))
+}
+
 func NewStringValue(value string) any {
 	return reflect.ValueOf(value)
 }

@@ -1,0 +1,85 @@
+package bytecode;
+
+use gomlgo::types as go_types;
+
+pub struct RuntimeFaultTypes {
+    pub error_string: go_types::TypeId,
+    pub panic_nil: go_types::TypeId,
+}
+
+fn runtime_fault_types(world: go_types::World) -> RuntimeFaultTypes {
+    let string_type = go_types::basic_type(world, "string").unwrap_or(world.invalid);
+    let object = go_types::add_object(
+        world,
+        go_types::ObjectKind::TypeName,
+        "runtime.errorString",
+        Option::None,
+        Option::None,
+        Option::None,
+        -1,
+        world.invalid,
+    );
+    let methods: Vec[go_types::ObjectId] = Vec::new();
+    let error_string = go_types::add_type(
+        world,
+        go_types::TypeKind::Named {
+            object,
+            underlying: string_type,
+            type_params: Vec::new(),
+            type_args: Vec::new(),
+            methods,
+        },
+    );
+    let _ = go_types::set_object_type(world, object, error_string);
+    let empty = go_types::add_type(world, go_types::TypeKind::Tuple { variables: Vec::new() });
+    let text = go_types::add_type(
+        world,
+        go_types::TypeKind::Tuple {
+            variables: Vec::from_array(
+                [go_types::Variable { name: "", owner: Option::None, type_id: string_type }],
+            ),
+        },
+    );
+    for name in Vec::from_array(["Error", "RuntimeError"]) {
+        let signature = go_types::add_type(
+            world,
+            go_types::TypeKind::Signature {
+                receiver: Option::Some(
+                    go_types::Variable { name: "", owner: Option::None, type_id: error_string },
+                ),
+                receiver_type_params: Vec::new(),
+                type_params: Vec::new(),
+                params: empty,
+                results: if name == "Error" {
+                    text
+                } else {
+                    empty
+                },
+                variadic: false,
+            },
+        );
+        methods.push(
+            go_types::add_object(
+                world,
+                go_types::ObjectKind::Func,
+                name,
+                Option::None,
+                Option::None,
+                Option::None,
+                -1,
+                signature,
+            ),
+        )
+    }
+    let mut element = error_string;
+    for pkg in world.packages {
+        if pkg.path == "runtime" {
+            if let Some(id) = go_types::lookup(world, pkg.scope, "PanicNilError") {
+                element = world.objects[id.value].type_id;
+            }
+            break
+        }
+    }
+    let panic_nil = go_types::add_type(world, go_types::TypeKind::Pointer { element });
+    RuntimeFaultTypes { error_string, panic_nil }
+}

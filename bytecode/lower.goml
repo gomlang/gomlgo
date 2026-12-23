@@ -5843,6 +5843,7 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
         lowered,
         diagnostics,
     );
+    let runtime_faults = runtime_fault_types(program.world);
     while object_functions.len() < program.world.objects.len() {
         object_functions.push(Option::None)
     }
@@ -5874,6 +5875,7 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
     collections::sort_by(functions, |left, right| left.id.value - right.id.value);
     let bytecode = BytecodeProgram {
         world: program.world,
+        runtime_faults,
         packages: package_bytecode(program, functions, globals, initializers),
         functions,
         globals,

@@ -348,6 +348,12 @@ extern fn new_native_complex(type_key: string, real: u64, imaginary: u64) -> Hos
 #[go_ffi("gomlgo/rawstring", "FromBytes")]
 extern fn string_from_bytes(value: Slice[byte]) -> string;
 
+#[go_ffi("gomlgo/nativebridge", "NewRuntimeErrorValue")]
+extern fn new_native_runtime_error(message: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewPanicNilValue")]
+extern fn new_native_panic_nil() -> HostValueRef;
+
 #[go_ffi("gomlgo/nativebridge", "NewStringValue")]
 extern fn new_native_string(value: string) -> HostValueRef;
 

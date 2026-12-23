@@ -555,6 +555,7 @@ pub struct BytecodeSourceFile {
 
 pub struct BytecodeProgram {
     pub world: go_types::World,
+    pub runtime_faults: RuntimeFaultTypes,
     pub packages: Vec[BytecodePackage],
     pub functions: Vec[BytecodeFunction],
     pub globals: Vec[Global],
