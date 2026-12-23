@@ -420,6 +420,25 @@ fn matches_entry_sources(entry: GoListPackage, files: Vec[checker::SourceFile]) 
     true
 }
 
+const DIRECTORY_PROBE_LIMIT: i64 = 65536;
+
+fn directory_probe_sources(directory: string) -> Option[Vec[checker::SourceFile]] {
+    let name = path::join(directory, "main.go");
+    let Ok(metadata) = fs::symlink_metadata(name) else {
+        return Option::None
+    };
+    if !metadata.file_type().is_file() || metadata.len() > DIRECTORY_PROBE_LIMIT {
+        return Option::None
+    }
+    let Ok(source) = fs::read_bytes_structured(name) else {
+        return Option::None
+    };
+    if source.len().to_i64() != metadata.len() {
+        return Option::None
+    }
+    Option::Some(Vec::from_array([checker::SourceFile { name, source }]))
+}
+
 fn probe_entry(
     config: ExecutionConfig,
     toolchain: GoToolchain,
@@ -427,17 +446,19 @@ fn probe_entry(
     patterns: Vec[string],
     workspace: Option[string],
 ) -> EntryProbe {
-    let explicit = if workspace.is_none() {
+    let known = if workspace.is_none() {
         let Ok(files) = read_sources(directory, patterns) else {
             return EntryProbe::ListDependencies(Option::None)
         };
-        if !import_free_sources(files) {
-            return EntryProbe::ListDependencies(Option::Some(files))
-        }
         Option::Some(files)
     } else {
-        Option::None
+        directory_probe_sources(directory)
     };
+    if let Some(files) = known {
+        if !import_free_sources(files) {
+            return EntryProbe::ListDependencies(known)
+        }
+    }
     let Ok(listed) = list_go_package_patterns(
         config,
         toolchain,
@@ -446,16 +467,16 @@ fn probe_entry(
         workspace,
         "-find",
     ) else {
-        return EntryProbe::ListDependencies(explicit)
+        return EntryProbe::ListDependencies(known)
     };
     if listed.packages.len() != 1 || listed.packages[0].standard {
-        return EntryProbe::ListDependencies(explicit)
+        return EntryProbe::ListDependencies(known)
     }
     let entry = listed.packages[0];
-    let files = match explicit {
+    let files = match known {
         Some(files) if matches_entry_sources(entry, files) => files,
-        Some(_) => return EntryProbe::ListDependencies(Option::None),
-        None => {
+        Some(_) if workspace.is_none() => return EntryProbe::ListDependencies(Option::None),
+        _ => {
             let Ok(files) = package_sources(entry) else {
                 return EntryProbe::ListDependencies(Option::None)
             };
