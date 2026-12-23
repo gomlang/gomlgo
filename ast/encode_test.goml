@@ -1,0 +1,67 @@
+package ast;
+
+use std::json;
+use std::testing;
+use std::text;
+
+fn check_encoding(node: Node) -> isize {
+    let expected = json::encode(to_json(node));
+    testing::assert_eq(encode(node), expected);
+    let result = text::StringBuilder::new();
+    let chunks = Ref::new(0);
+    encode_to(
+        node,
+        |chunk| {
+            testing::assert(!chunk.is_empty());
+            chunks.set(chunks.get() + 1);
+            for byte in chunk.as_slice() {
+                result.values.push(byte)
+            }
+        },
+    );
+    testing::assert_eq(result.finish(), expected);
+    chunks.get()
+}
+
+#[test]
+fn encodes_all_field_values_in_their_original_order() -> () {
+    let controls = text::StringBuilder::new();
+    for index in 0..32 {
+        controls.values.push(index.to_u8())
+    }
+    let value = node(
+        Kind::Field,
+        -1,
+        353,
+        Vec::from_array(
+            [
+                field("a\"b\\c", text_value(controls.finish() + "\"\\<>雪&")),
+                field("value", node_value(literal(11, 19, "STRING", "\"\\tπ\""))),
+                field("names", nodes(Vec::from_array([ident(1, 2, "a"), ident(5, 7, "π")]))),
+                field("empty", nodes(Vec::new())),
+                field("absent", null()),
+                field("start", int_value(-1)),
+                field("ok", bool_value(true)),
+                field("ok", bool_value(false)),
+            ],
+        ),
+    );
+    testing::assert_eq(check_encoding(value), 1)
+}
+
+#[test]
+fn streams_long_strings_and_nested_fields_across_output_chunks() -> () {
+    let value = "雪\t\"\\\n".repeat(JSON_CHUNK_SIZE / 2);
+    let nodes: Vec[Node] = Vec::new();
+    nodes.push(literal(0, value.byte_len(), "STRING", value));
+    for index in 0..1024 {
+        nodes.push(ident(index, index + 1, "x"))
+    }
+    let list = typed_node(
+        Kind::FieldList,
+        0,
+        1025,
+        Fields::FieldList { opening: 0, list: Option::Some(nodes), closing: 1024 },
+    );
+    testing::assert(check_encoding(list) > 3)
+}
