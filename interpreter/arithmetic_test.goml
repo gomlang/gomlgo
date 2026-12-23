@@ -15,3 +15,17 @@ fn rejects_fractional_and_non_real_integer_constants() -> () {
     testing::assert(constant_value(world, target, "Float", "1/2").is_err());
     testing::assert(constant_value(world, target, "Complex", "(2 + 1i)").is_err())
 }
+
+#[test]
+fn preserves_conversion_loop_signs_faults_and_instruction_limits() -> () {
+    let program = load_bytecode("conversion_loop");
+    assert_program_matches_go("conversion_loop", program);
+    let config = default_config();
+    let complete = run(program, config);
+    config.max_steps = complete.steps;
+    testing::assert_eq(run(program, config).exit_code, 0);
+    config.max_steps -= 1.to_i64();
+    let limit = testing::expect_some(run(program, config).error, "missing instruction limit");
+    testing::assert(limit.message.contains("instruction limit"));
+    testing::assert(limit.location.is_some())
+}
