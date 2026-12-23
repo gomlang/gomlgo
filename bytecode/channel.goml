@@ -11,19 +11,20 @@ struct ChannelTypeCheck {
     world: go_types::World,
     oversized: collections::BitSet,
     seen: collections::BitSet,
+    omitted: HashMap[isize, Vec[CodeLocation]],
 }
 
 fn oversized_channel_type(check: ChannelTypeCheck, id: go_types::TypeId) -> bool {
     if !go_types::has_type(check.world, id) || !check.seen.insert(id.value) {
         return false
     }
+    if check.oversized.contains(id.value) {
+        return true
+    }
     match check.world.types[id.value].kind {
-        go_types::TypeKind::Chan { element, .. } => {
-            check.oversized.contains(id.value) || oversized_channel_type(check, element)
-        },
-        go_types::TypeKind::Array { element, .. } | go_types::TypeKind::Slice { element } | go_types::TypeKind::Pointer {
+        go_types::TypeKind::Chan { element, .. } | go_types::TypeKind::Array { element, .. } | go_types::TypeKind::Slice {
             element,
-        } => oversized_channel_type(check, element),
+        } | go_types::TypeKind::Pointer { element } => oversized_channel_type(check, element),
         go_types::TypeKind::Map { key, value } => oversized_channel_type(check, key)
             || oversized_channel_type(check, value),
         go_types::TypeKind::Struct { fields } => {
@@ -43,8 +44,11 @@ fn oversized_channel_type(check: ChannelTypeCheck, id: go_types::TypeId) -> bool
             if !type_params.is_empty() && type_args.is_empty() {
                 return false
             }
-            for argument in type_args {
-                if oversized_channel_type(check, argument) {
+            if oversized_channel_arguments(check, type_args) {
+                return true
+            }
+            if let go_types::TypeKind::Named { methods, .. } = check.world.types[id.value].kind {
+                if oversized_channel_methods(check, methods) {
                     return true
                 }
             }
@@ -58,22 +62,33 @@ fn oversized_channel_type(check: ChannelTypeCheck, id: go_types::TypeId) -> bool
             }
             false
         },
-        go_types::TypeKind::Signature { receiver_type_params, type_params, params, results, .. } => {
-            receiver_type_params.is_empty() && type_params.is_empty()
+        go_types::TypeKind::Signature { type_params, params, results, .. } => {
+            type_params.is_empty()
                 && (oversized_channel_type(check, params) || oversized_channel_type(check, results))
         },
-        go_types::TypeKind::Interface { methods, .. } => {
-            for method in methods {
-                if let Some(object) = go_types::get_object(check.world, method) {
-                    if oversized_channel_type(check, object.type_id) {
-                        return true
-                    }
-                }
-            }
-            false
-        },
+        go_types::TypeKind::Interface { methods, .. } => oversized_channel_methods(check, methods),
         _ => false,
     }
+}
+
+fn oversized_channel_arguments(check: ChannelTypeCheck, arguments: Vec[go_types::TypeId]) -> bool {
+    for argument in arguments {
+        if oversized_channel_type(check, argument) {
+            return true
+        }
+    }
+    false
+}
+
+fn oversized_channel_methods(check: ChannelTypeCheck, methods: Vec[go_types::ObjectId]) -> bool {
+    for method in methods {
+        if let Some(object) = go_types::get_object(check.world, method) {
+            if oversized_channel_type(check, object.type_id) {
+                return true
+            }
+        }
+    }
+    false
 }
 
 fn oversized_channel_declaration(
@@ -83,6 +98,7 @@ fn oversized_channel_declaration(
     let Some(source) = package_value.syntax else {
         return Option::None
     };
+    let _ = channel_omissions(check, package_value, source.arena);
     for file in source.files {
         let Some(syntax::SyntaxKind::File { declarations, .. }) = syntax::get_kind(
             source.arena,
@@ -134,31 +150,17 @@ fn oversized_channel_declaration(
     Option::None
 }
 
-fn channel_branch_constant(block: BasicBlock, condition: RegisterId) -> Option[bool] {
-    for instruction in block.instructions {
-        if let InstructionKind::Constant { target, exact, .. } = instruction.kind {
-            if target.value == condition.value {
-                return Option::Some(exact == "true")
-            }
-        }
-    }
-    Option::None
-}
-
-fn oversized_channel_instruction(check: ChannelTypeCheck, function: BytecodeFunction) -> Option[
-    LowerDiagnostic,
-] {
-    let pending = Vec::from_array([function.entry]);
-    let visited = collections::BitSet::new();
-    loop {
-        let Some(id) = pending.pop() else {
-            return Option::None
-        };
-        if id.value < 0 || id.value >= function.blocks.len() || !visited.insert(id.value) {
-            continue
-        }
-        let block = function.blocks[id.value];
+fn oversized_channel_instruction(
+    check: ChannelTypeCheck,
+    function: BytecodeFunction,
+    references: Vec[FunctionId],
+) -> Option[LowerDiagnostic] {
+    let omitted = check.omitted[function.package_id.value].unwrap_or(Vec::new());
+    for block in function.blocks {
         for instruction in block.instructions {
+            if in_omitted_statement(instruction.location, omitted) {
+                continue
+            }
             let id = match instruction.kind {
                 InstructionKind::MakeChannel { type_id, .. } | InstructionKind::MakeSlice {
                     type_id,
@@ -173,9 +175,22 @@ fn oversized_channel_instruction(check: ChannelTypeCheck, function: BytecodeFunc
                     type_id,
                     ..,
                 } => type_id,
-                InstructionKind::Select { cases, .. } => {
-                    for selected in cases {
-                        pending.push(selected.target)
+                InstructionKind::MakeClosure { function, .. } | InstructionKind::MakeMethodValue {
+                    function,
+                    ..,
+                } | InstructionKind::MakeMethodExpression { function, .. } => {
+                    references.push(function);
+                    continue
+                },
+                InstructionKind::Call { target, .. } | InstructionKind::Defer { target, .. } | InstructionKind::RangeDefer {
+                    target,
+                    ..,
+                } | InstructionKind::Spawn { target, .. } => {
+                    match target {
+                        CallTarget::Static(function) | CallTarget::Method { function, .. } => references.push(
+                            function,
+                        ),
+                        _ => {},
                     }
                     continue
                 },
@@ -194,38 +209,132 @@ fn oversized_channel_instruction(check: ChannelTypeCheck, function: BytecodeFunc
                 )
             }
         }
-        match block.terminator.kind {
-            TerminatorKind::Jump { target, .. } => pending.push(target),
-            TerminatorKind::Branch { condition, then_target, else_target, .. } => {
-                let known = channel_branch_constant(block, condition);
-                if known.unwrap_or(true) {
-                    pending.push(then_target)
+    }
+    Option::None
+}
+
+fn channel_omissions(
+    check: ChannelTypeCheck,
+    package_value: execution::ExecutionPackage,
+    arena: syntax::SyntaxArena,
+) -> Vec[CodeLocation] {
+    if let Some(ranges) = check.omitted[package_value.package_id.value] {
+        return ranges
+    }
+    let ranges = omitted_statements(arena, package_value.index);
+    check.omitted[package_value.package_id.value] = ranges;
+    ranges
+}
+
+fn method_channel_elements(
+    check: ChannelTypeCheck,
+    package_value: execution::ExecutionPackage,
+    method: FunctionSource,
+) -> Vec[go_types::TypeId] {
+    let result = Vec::new();
+    let Some(source) = package_value.syntax else {
+        return result
+    };
+    let body = source.arena.nodes[method.body.value];
+    for fact in package_value.index.types {
+        if !fact.value_expr {
+            continue
+        }
+        let go_types::TypeKind::Chan { element, .. } = check.world.types[fact.type_id.value].kind else {
+            continue
+        };
+        let node = source.arena.nodes[fact.node.value];
+        if node.file.value != body.file.value || node.span.start < body.span.start
+            || node.span.end > body.span.end {
+            continue
+        }
+        let location = CodeLocation { file: node.file, start: node.span.start, end: node.span.end };
+        if !in_omitted_statement(location, channel_omissions(check, package_value, source.arena)) {
+            result.push(element)
+        }
+    }
+    result
+}
+
+fn complete_channel_method_types(
+    check: ChannelTypeCheck,
+    program: execution::ExecutionProgram,
+    templates: Vec[FunctionSource],
+    template_indices: HashMap[isize, isize],
+    sizes: go_types::TargetSizes,
+) -> () {
+    let world = check.world;
+    let elements: HashMap[isize, Vec[go_types::TypeId]] = HashMap::new();
+    for index in 0..world.types.len() {
+        let go_types::TypeKind::Named { object, type_args, methods: bound, .. } = world.types[index].kind else {
+            continue
+        };
+        if type_args.is_empty() {
+            continue
+        }
+        let Some(origin) = go_types::get_object(world, object) else {
+            continue
+        };
+        let Some(go_types::TypeData { kind: go_types::TypeKind::Named { methods, .. }, .. }) = go_types::get_type(
+            world,
+            origin.type_id,
+        ) else {
+            continue
+        };
+        if !methods.is_empty() && bound.is_empty() {
+            go_types::ensure_named_instance_methods(world, world.types[index].id)
+        }
+        for method in methods {
+            let Some(template) = template_indices[method.value] else {
+                continue
+            };
+            let source = templates[template];
+            if elements[template].is_none() {
+                elements[template] = method_channel_elements(
+                    check,
+                    program.packages[source.package_index],
+                    source,
+                );
+            }
+            for element in elements[template].unwrap_or(Vec::new()) {
+                let actual = go_types::substitute(world, element, source.type_parameters, type_args);
+                if go_types::sizeof(world, actual, sizes) >= 65536 {
+                    let _ = check.oversized.insert(index);
+                    break
                 }
-                if !known.unwrap_or(false) {
-                    pending.push(else_target)
-                }
-            },
-            TerminatorKind::Switch { arms, default_target, .. } => {
-                pending.push(default_target);
-                for arm in arms {
-                    pending.push(arm.target)
-                }
-            },
-            _ => {},
+            }
         }
     }
 }
 
-fn channel_type_diagnostic(program: execution::ExecutionProgram, functions: Vec[BytecodeFunction]) -> Option[
-    LowerDiagnostic,
-] {
+fn channel_type_diagnostic(
+    program: execution::ExecutionProgram,
+    functions: Vec[BytecodeFunction],
+    sources: Vec[FunctionSource],
+    templates: Vec[FunctionSource],
+    template_indices: HashMap[isize, isize],
+) -> Option[LowerDiagnostic] {
     let Some(sizes) = go_types::gc_sizes("amd64") else {
         return Option::None
     };
     let oversized = collections::BitSet::new();
-    for data in program.world.types {
+    let check = ChannelTypeCheck {
+        world: program.world,
+        oversized,
+        seen: collections::BitSet::new(),
+        omitted: HashMap::new(),
+    };
+    let mut completed = false;
+    let mut index = 0;
+    while index < program.world.types.len() {
+        let data = program.world.types[index];
+        index += 1;
         if let go_types::TypeKind::Chan { element, .. } = data.kind {
             let size = go_types::sizeof(program.world, element, sizes);
+            if (size < 0 || size >= 65536) && !completed {
+                complete_channel_method_types(check, program, templates, template_indices, sizes);
+                completed = true;
+            }
             if size >= 65536 || size < 0 && !go_types::is_type_parameter(program.world, element) {
                 let _ = oversized.insert(data.id.value);
             }
@@ -234,11 +343,6 @@ fn channel_type_diagnostic(program: execution::ExecutionProgram, functions: Vec[
     if oversized.is_empty() {
         return Option::None
     }
-    let check = ChannelTypeCheck {
-        world: program.world,
-        oversized,
-        seen: collections::BitSet::new(),
-    };
     for package_value in program.packages {
         if package_value.mode == execution::ExecutionMode::Interpreted {
             if let Some(diagnostic) = oversized_channel_declaration(check, package_value) {
@@ -246,8 +350,29 @@ fn channel_type_diagnostic(program: execution::ExecutionProgram, functions: Vec[
             }
         }
     }
+    let conditional: HashMap[isize, Vec[go_types::TypeId]] = HashMap::new();
+    for source in sources {
+        if source.literal || !source.type_arguments.is_empty() {
+            conditional[source.function.value] = source.type_arguments;
+        }
+    }
+    let pending: Vec[FunctionId] = Vec::new();
     for function in functions {
-        if oversized_channel_type(check, function.signature) {
+        if conditional[function.id.value].is_none() {
+            pending.push(function.id)
+        }
+    }
+    let visited = collections::BitSet::new();
+    loop {
+        let Some(id) = pending.pop() else {
+            return Option::None
+        };
+        if id.value < 0 || id.value >= functions.len() || !visited.insert(id.value) {
+            continue
+        }
+        let function = functions[id.value];
+        if oversized_channel_type(check, function.signature)
+            || oversized_channel_arguments(check, conditional[id.value].unwrap_or(Vec::new())) {
             let package_index = execution_package_index(program, function.package_id);
             let object = go_types::get_object(program.world, function.object);
             let node = if package_index >= 0 {
@@ -266,11 +391,8 @@ fn channel_type_diagnostic(program: execution::ExecutionProgram, functions: Vec[
                 ),
             )
         }
-    }
-    for function in functions {
-        if let Some(diagnostic) = oversized_channel_instruction(check, function) {
+        if let Some(diagnostic) = oversized_channel_instruction(check, function, pending) {
             return Option::Some(diagnostic)
         }
     }
-    Option::None
 }

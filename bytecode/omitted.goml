@@ -1,0 +1,208 @@
+package bytecode;
+
+use gomlgo::checker;
+use gomlgo::constant;
+use gomlgo::execution;
+use gomlgo::syntax;
+
+struct OmittedCode {
+    arena: syntax::SyntaxArena,
+    index: execution::TypeInfoIndex,
+    ranges: Vec[CodeLocation],
+}
+
+fn omit_statement(code: OmittedCode, id: syntax::NodeId) -> () {
+    let node = code.arena.nodes[id.value];
+    code.ranges.push(CodeLocation { file: node.file, start: node.span.start, end: node.span.end })
+}
+
+fn static_value(code: OmittedCode, id: syntax::NodeId) -> Option[constant::ConstValue] {
+    let Ok(fact) = execution::require_node_type(code.index, id) else {
+        return Option::None
+    };
+    let exact = checker::type_fact_constant(fact)?;
+    constant::constant_from_exact(checker::type_fact_constant_kind(fact), exact)
+}
+
+fn static_condition(code: OmittedCode, id: syntax::NodeId) -> Option[bool] {
+    if let Some(constant::ConstValue::Bool(value)) = static_value(code, id) {
+        return Option::Some(value)
+    }
+    let syntax::SyntaxKind::BinaryExpr { left, op, right, .. } = code.arena.nodes[id.value].kind else {
+        return Option::None
+    };
+    if op != "&&" && op != "||" {
+        return Option::None
+    }
+    let lhs = static_condition(code, left);
+    let fixed = Option::Some(op == "||");
+    if lhs == fixed {
+        omit_statement(code, right);
+        return lhs
+    }
+    let rhs = static_condition(code, right);
+    if lhs.is_some() || rhs == fixed {
+        rhs
+    } else {
+        Option::None
+    }
+}
+
+fn last_statement(code: OmittedCode, statements: Vec[syntax::NodeId]) -> Option[syntax::NodeId] {
+    let mut index = statements.len();
+    while index > 0 {
+        index -= 1;
+        let id = statements[index];
+        if let syntax::SyntaxKind::EmptyStmt { .. } = code.arena.nodes[id.value].kind {
+            continue
+        }
+        return Option::Some(id)
+    }
+    Option::None
+}
+
+fn static_terminator(code: OmittedCode, id: syntax::NodeId) -> bool {
+    match code.arena.nodes[id.value].kind {
+        syntax::SyntaxKind::ReturnStmt { .. } => true,
+        syntax::SyntaxKind::BranchStmt { token, .. } => token == "goto",
+        syntax::SyntaxKind::BlockStmt { list, .. } => last_statement(code, list).map(
+            |last| static_terminator(code, last),
+        ).unwrap_or(false),
+        syntax::SyntaxKind::IfStmt { condition, body, else_branch, .. } => {
+            let known = static_condition(code, condition);
+            (!known.unwrap_or(true) || static_terminator(code, body))
+                && (known.unwrap_or(false)
+                    || else_branch.map(|other| static_terminator(code, other)).unwrap_or(false))
+        },
+        syntax::SyntaxKind::ExprStmt { expression } => {
+            let syntax::SyntaxKind::CallExpr { function, .. } = code.arena.nodes[expression.value].kind else {
+                return false
+            };
+            let syntax::SyntaxKind::Ident { name, .. } = code.arena.nodes[function.value].kind else {
+                return false
+            };
+            name == "panic"
+                && execution::require_node_type(code.index, function).map(|fact| fact.builtin).unwrap_or(
+                    false,
+                )
+        },
+        _ => false,
+    }
+}
+
+fn omit_dead_statements(code: OmittedCode, statements: Vec[syntax::NodeId]) -> () {
+    let mut first = 0;
+    for index in 0..statements.len() {
+        if let syntax::SyntaxKind::LabeledStmt { .. } = code.arena.nodes[statements[index].value].kind {
+            first = index + 1;
+        }
+    }
+    let mut dead = false;
+    for index in first..statements.len() {
+        if dead {
+            omit_statement(code, statements[index])
+        } else {
+            dead = static_terminator(code, statements[index]);
+        }
+    }
+}
+
+fn omit_switch_cases(code: OmittedCode, tag: Option[syntax::NodeId], body: syntax::NodeId) -> () {
+    let value = match tag {
+        Some(id) => static_value(code, id),
+        None => Option::Some(constant::ConstValue::Bool(true)),
+    };
+    let Some(value) = value else {
+        return
+    };
+    let syntax::SyntaxKind::BlockStmt { list: clauses, .. } = code.arena.nodes[body.value].kind else {
+        return
+    };
+    let mut selected = -1;
+    let mut found = false;
+    for clause in clauses {
+        let syntax::SyntaxKind::CaseClause { list, .. } = code.arena.nodes[clause.value].kind else {
+            return
+        };
+        if list.is_empty() {
+            selected = clause.value;
+        }
+        for expression in list {
+            let Some(other) = static_value(code, expression) else {
+                return
+            };
+            if constant::constant_equal(value, other) {
+                selected = clause.value;
+                found = true;
+                break
+            }
+        }
+        if found {
+            break
+        }
+    }
+    if selected >= 0 {
+        if let syntax::SyntaxKind::CaseClause { body, .. } = code.arena.nodes[selected].kind {
+            if let Some(last) = last_statement(code, body) {
+                if let syntax::SyntaxKind::BranchStmt { token, .. } = code.arena.nodes[last.value].kind {
+                    if token == "fallthrough" {
+                        return
+                    }
+                }
+            }
+        }
+    }
+    for clause in clauses {
+        if clause.value != selected {
+            omit_statement(code, clause)
+        }
+    }
+}
+
+fn omitted_statements(arena: syntax::SyntaxArena, index: execution::TypeInfoIndex) -> Vec[
+    CodeLocation,
+] {
+    let code = OmittedCode { arena, index, ranges: Vec::new() };
+    for node in arena.nodes {
+        match node.kind {
+            syntax::SyntaxKind::BlockStmt { list, .. } | syntax::SyntaxKind::CaseClause {
+                body: list,
+                ..,
+            } | syntax::SyntaxKind::CommClause { body: list, .. } => omit_dead_statements(
+                code,
+                list,
+            ),
+            syntax::SyntaxKind::IfStmt { condition, body, else_branch, .. } => match static_condition(
+                code,
+                condition,
+            ) {
+                Some(true) => if let Some(other) = else_branch {
+                    omit_statement(code, other)
+                },
+                Some(false) => omit_statement(code, body),
+                None => {},
+            },
+            syntax::SyntaxKind::ForStmt { condition: Some(condition), post, body, .. } => {
+                if static_condition(code, condition) == Option::Some(false) {
+                    omit_statement(code, body);
+                    if let Some(id) = post {
+                        omit_statement(code, id)
+                    }
+                }
+            },
+            syntax::SyntaxKind::SwitchStmt { tag, body, .. } => omit_switch_cases(code, tag, body),
+            _ => {},
+        }
+    }
+    code.ranges
+}
+
+fn in_omitted_statement(location: CodeLocation, omitted: Vec[CodeLocation]) -> bool {
+    for span in omitted {
+        if span.file.value == location.file.value && span.start <= location.start
+            && span.end >= location.end {
+            return true
+        }
+    }
+    false
+}

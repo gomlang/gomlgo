@@ -5971,6 +5971,19 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
         lowered,
         diagnostics,
     );
+    collections::sort_by(functions, |left, right| left.id.value - right.id.value);
+    if diagnostics.is_empty() {
+        if let Some(diagnostic) = channel_type_diagnostic(
+            program,
+            functions,
+            pending,
+            templates,
+            template_indices,
+        ) {
+            diagnostics.push(diagnostic);
+            return LowerResult { program: Option::None, diagnostics }
+        }
+    }
     let runtime_faults = runtime_fault_types(program.world);
     while object_functions.len() < program.world.objects.len() {
         object_functions.push(Option::None)
@@ -6000,11 +6013,6 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
     if !diagnostics.is_empty() {
         return LowerResult { program: Option::None, diagnostics }
     }
-    if let Some(diagnostic) = channel_type_diagnostic(program, functions) {
-        diagnostics.push(diagnostic);
-        return LowerResult { program: Option::None, diagnostics }
-    }
-    collections::sort_by(functions, |left, right| left.id.value - right.id.value);
     let bytecode = BytecodeProgram {
         world: program.world,
         runtime_faults,
