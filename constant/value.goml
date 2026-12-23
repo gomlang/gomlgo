@@ -2,6 +2,8 @@ package constant;
 
 use std::math;
 use std::num;
+use num::ToFloat;
+use num::TryToInt;
 use std::text;
 
 const UNKNOWN_EXACT_KIND: string = "Unknown";
@@ -25,6 +27,11 @@ extern fn quote_string(value: string) -> string;
 
 #[go_ffi("strconv", "FormatFloat")]
 extern fn format_float(value: f64, format: u8, precision: isize, bits: isize) -> string;
+
+#[go_ffi("math", "Ldexp")]
+extern fn ldexp(value: f64, exponent: isize) -> f64;
+
+const LOG10_2: f64 = 0.30102999566398119521;
 
 #[derive(PartialEq, Eq, ToString, Debug)]
 pub enum ConstantKind {
@@ -350,142 +357,120 @@ pub fn constant_exact_string(value: ConstValue) -> string {
     }
 }
 
-fn trim_decimal_zeros(value: string) -> string {
-    let mut result = value;
-    if !result.contains(".") {
-        return result
+fn finite_float_string(value: f64, integer: bool) -> string {
+    let short = format_float(value, b'g', 6, 64);
+    if !integer && !short.contains(".") {
+        format_float(value, b'g', -1, 64)
+    } else {
+        short
     }
-    while result.ends_with("0") {
-        result = result.byte_slice(0, result.byte_len() - 1);
-    }
-    if result.ends_with(".") {
-        result = result.byte_slice(0, result.byte_len() - 1);
-    }
-    result
 }
 
-fn manual_rational_short_string(value: BigRat) -> string {
-    if value.numerator.sign == 0 {
-        return "0"
-    }
-    let numerator = value.numerator.magnitude;
-    let denominator = value.denominator;
-    let numerator_digits = natural_to_string(numerator);
-    let denominator_digits = natural_to_string(denominator);
-    let mut exponent = numerator_digits.byte_len() - denominator_digits.byte_len();
-    if exponent >= 0 {
-        let scaled_denominator = natural_mul(denominator, natural_pow_small(10, exponent));
-        if natural_compare(numerator, scaled_denominator) < 0 {
-            exponent -= 1;
-        }
-    } else {
-        let scaled_numerator = natural_mul(numerator, natural_pow_small(10, -exponent));
-        if natural_compare(scaled_numerator, denominator) < 0 {
-            exponent -= 1;
-        }
-    }
-    let shift = 5 - exponent;
-    let scaled_numerator = if shift >= 0 {
-        natural_mul(numerator, natural_pow_small(10, shift))
-    } else {
-        numerator
-    };
-    let scaled_denominator = if shift < 0 {
-        natural_mul(denominator, natural_pow_small(10, -shift))
-    } else {
-        denominator
-    };
-    let divided = natural_div_rem(scaled_numerator, scaled_denominator).unwrap_or(
-        (natural_zero(), natural_zero()),
-    );
-    let mut rounded = divided.0;
-    let doubled_remainder = natural_mul_small(divided.1, 2);
-    let comparison = natural_compare(doubled_remainder, scaled_denominator);
-    if comparison > 0 || (comparison == 0 && rounded.limbs[0] % 2 == 1) {
-        rounded = natural_add_small(rounded, 1);
-    }
-    let mut digits = natural_to_string(rounded);
-    if digits.byte_len() > 6 {
-        rounded = natural_div_rem_small(rounded, 10).unwrap_or((rounded, 0.to_u32())).0;
-        digits = natural_to_string(rounded);
-        exponent += 1;
-    }
-    while digits.byte_len() < 6 {
-        digits = "0" + digits;
-    }
-    let magnitude = if exponent < -4 || exponent >= 6 {
-        let mantissa = trim_decimal_zeros(
-            digits.byte_slice(0, 1) + "." + digits.byte_slice(1, digits.byte_len()),
-        );
-        mantissa + "e"
-            + if exponent >= 0 {
-                f"+{exponent}"
-            } else {
-                exponent.to_string()
-            }
-    } else {
-        let point = exponent + 1;
-        if point <= 0 {
-            trim_decimal_zeros("0." + text::repeat("0", -point) + digits)
-        } else if point >= digits.byte_len() {
-            digits + text::repeat("0", point - digits.byte_len())
+fn binary_float_string(value: BinaryFloat) -> string {
+    let exponent = binary_float_mantissa_exponent(value);
+    if exponent >= -1074 && exponent <= 1024 {
+        let scale = if exponent < -1021 {
+            1074
         } else {
-            trim_decimal_zeros(
-                digits.byte_slice(0, point) + "." + digits.byte_slice(point, digits.byte_len()),
+            53 - exponent
+        };
+        let rounded = round_natural_binary_shift(value.magnitude, value.exponent + scale);
+        let approximate = ldexp(natural_low64(rounded).to_f64(), -scale);
+        if approximate != 0.0 && math::is_finite(approximate) {
+            return finite_float_string(
+                if value.negative {
+                    -approximate
+                } else {
+                    approximate
+                },
+                !low_bits_nonzero(value.magnitude, -value.exponent),
             )
         }
-    };
-    if value.numerator.sign < 0 {
-        "-" + magnitude
+    }
+    let mantissa = round_natural_binary_shift(
+        value.magnitude,
+        53 - natural_bit_len(value.magnitude),
+    );
+    let decimal = exponent.to_f64() * LOG10_2;
+    let mut power = decimal.try_to_isize().unwrap_or(0);
+    let mut scaled = ldexp(natural_low64(mantissa).to_f64(), -53)
+        * math::pow(10.0, decimal - power.to_f64());
+    if scaled < 0.9999995 {
+        scaled *= 10.0;
+        power -= 1;
+    } else if scaled >= 10.0 {
+        scaled /= 10.0;
+        power += 1;
+    }
+    let digits = format_float(
+        if value.negative {
+            -scaled
+        } else {
+            scaled
+        },
+        b'g',
+        6,
+        64,
+    );
+    if power < 0 {
+        f"{digits}e{power}"
     } else {
-        magnitude
+        f"{digits}e+{power}"
     }
 }
 
 fn rational_short_string(value: BigRat) -> string {
-    match (
-        num::parse_float64_structured(integer_to_string(value.numerator)),
-        num::parse_float64_structured(natural_to_string(value.denominator)),
-    ) {
-        (Ok(numerator), Ok(denominator)) => {
-            let approximate = numerator / denominator;
-            if !math::is_finite(approximate) || (approximate == 0.0 && value.numerator.sign != 0) {
-                manual_rational_short_string(value)
+    if value.numerator.sign == 0 {
+        return "0"
+    }
+    let numerator = value.numerator.magnitude;
+    if natural_bit_len(numerator) <= 53 && natural_bit_len(value.denominator) <= 53 {
+        let approximate = natural_low64(numerator).to_f64()
+            / natural_low64(value.denominator).to_f64();
+        return finite_float_string(
+            if value.numerator.sign < 0 {
+                -approximate
             } else {
-                let short = format_float(approximate, 103, 6, 64);
-                if !rational_is_integer(value) && !short.contains(".") && !short.contains("e") {
-                    format_float(approximate, 103, -1, 64)
-                } else {
-                    short
-                }
-            }
-        },
-        _ => manual_rational_short_string(value),
+                approximate
+            },
+            rational_is_integer(value),
+        )
+    }
+    match binary_float_from_rational(value, binary_float_default_precision()) {
+        Some(binary) => binary_float_string(binary),
+        None => "unknown",
     }
 }
 
-fn complex_component_string(value: NumericComponent) -> string {
-    match value {
-        NumericComponent::Integer(value) => integer_to_string(value),
-        NumericComponent::Rational(value) => if rational_is_integer(value) {
-            rational_to_string(value)
-        } else {
-            rational_short_string(value)
-        },
-        NumericComponent::Float(value) => binary_float_exact_string(value),
+fn short_quoted_string(value: string) -> string {
+    let quoted = quote_string(value);
+    if quoted.byte_len() <= 72 {
+        return quoted
     }
+    let mut count = 0;
+    let mut end = 0;
+    for (index, _) in text::char_indices(quoted) {
+        if count == 69 {
+            end = index;
+        } else if count == 72 {
+            return quoted.byte_slice(0, end) + "..."
+        }
+        count += 1;
+    }
+    quoted
 }
 
 pub fn constant_string(value: ConstValue) -> string {
     match value {
         ConstValue::Unknown => "unknown",
         ConstValue::Bool(value) => value.to_string(),
-        ConstValue::String(value) => quote_string(value),
+        ConstValue::String(value) => short_quoted_string(value),
         ConstValue::Int(value) => integer_to_string(value),
         ConstValue::Rat(value) => rational_short_string(value),
-        ConstValue::LargeFloat(value) => binary_float_exact_string(value),
+        ConstValue::LargeFloat(value) => binary_float_string(value),
         ConstValue::Complex { real, imaginary } => {
-            "(" + complex_component_string(real) + " + " + complex_component_string(imaginary)
+            "(" + constant_string(component_to_constant(real)) + " + "
+                + constant_string(component_to_constant(imaginary))
                 + "i)"
         },
     }
