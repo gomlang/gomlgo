@@ -7657,7 +7657,7 @@ fn sequential_integer_register_index(frame: Frame, index: isize) -> Result[isize
     if !frame.scalar.is_empty() && index >= 0 && index < frame.registers.len() {
         let code = frame.scalar[frame.registers.len() + index];
         let width = (code & 0x7f.to_u64()).to_isize();
-        if code & SCALAR_READY != 0.to_u64() && width > 1 {
+        if code & (SCALAR_READY | SCALAR_FLOAT | SCALAR_COMPLEX) == SCALAR_READY && width > 1 {
             return index_bits(frame.scalar[index], width, code & 0x80.to_u64() != 0.to_u64())
         }
     }
@@ -7941,7 +7941,7 @@ fn sequential_integer_local_index(frame: Frame, local: isize) -> Result[isize, s
     }
     let code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
     let width = (code & 0x7f.to_u64()).to_isize();
-    if width <= 1 {
+    if width <= 1 || code & (SCALAR_FLOAT | SCALAR_COMPLEX) != 0.to_u64() {
         return Result::Err("invalid scalar index local")
     }
     let bits = frame.scalar[frame.registers.len() * 2 + local];
@@ -8593,7 +8593,7 @@ fn execute_sequential_root_load(
             if let Some(layout) = scalar_code_layout(target_code) {
                 if let Some(bits) = captured_integer(state.memory, cell.value, layout) {
                     frame.scalar[target] = normalize_integer(bits, layout.width);
-                    frame.scalar[frame.registers.len() + target] = target_code | 0x100.to_u64();
+                    frame.scalar[frame.registers.len() + target] = target_code | SCALAR_READY;
                     frame.registers[target] = Option::None;
                     return ""
                 }

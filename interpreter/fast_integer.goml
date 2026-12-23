@@ -97,7 +97,7 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
             return Option::None
         }
         let layout = scalar_layout(world, function.locals[index].type_id);
-        if layout.width <= 1 {
+        if layout.kind != ScalarKind::Integer {
             return Option::None
         }
         if !yielding || index != 0 {
@@ -108,8 +108,9 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
     }
     for index in inputs.len()..function.locals.len() {
         let layout = scalar_layout(world, function.locals[index].type_id);
-        if layout.width <= 1
-            && !(yielding && index == function.results[0].value && layout.width == 1) {
+        if layout.kind != ScalarKind::Integer
+            && !(yielding && index == function.results[0].value
+                && layout.kind == ScalarKind::Boolean) {
             return Option::None
         }
     }
@@ -171,7 +172,7 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
                     _ => return Option::None,
                 }
                 let layout = scalar_layout(world, function.register_types[target.value]);
-                if layout.width <= 1 {
+                if layout.kind != ScalarKind::Integer {
                     return Option::None
                 }
                 let a = fast_integer_slot(registers, left.value)?;
@@ -211,7 +212,7 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
         } else {
             let source = fast_integer_slot(registers, values[0].value)?;
             let layout = scalar_layout(world, function.register_types[values[0].value]);
-            if layout.width <= 1 {
+            if layout.kind != ScalarKind::Integer {
                 return Option::None
             }
             FastIntegerResult::Integer { source, layout }

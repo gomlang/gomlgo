@@ -105,6 +105,9 @@ fn cell_value(memory: Memory, index: isize) -> Value {
 }
 
 fn captured_integer(memory: Memory, index: isize, layout: ScalarLayout) -> Option[u64] {
+    if layout.kind != ScalarKind::Integer {
+        return Option::None
+    }
     match stored_cell(memory, index) {
         Value::Local(LocalValue::CapturedInteger { bits, width, signed, .. }) if width
             == layout.width
