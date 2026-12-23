@@ -1206,3 +1206,34 @@ fn diagnoses_malformed_literals_inside_control_header_functions() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn stops_declaration_parsing_at_package_clause_lexical_errors() -> () {
+    for source in[
+        "@package p\nvar x int\n",
+        "/*\u0000*/package p\nvar x int\n",
+        "package p\n@import \"x\"\n",
+        "package p\n0x \nvar x int\n",
+        "package p\n//line x:0\nvar x int\n",
+        "package p\n/* unterminated",
+    ] {
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source);
+        let file = testing::expect_some(parse_file(source).root, "missing partial file");
+        testing::assert(ast::get_nodes(file, "decls").is_empty())
+    }
+}
+
+#[test]
+fn keeps_later_lexical_errors_out_of_package_clause_lookahead() -> () {
+    let source = "package p; var@ int\nvar x int\n";
+    assert_parser_diagnostics(source);
+    assert_streamed_diagnostics(source);
+    let file = testing::expect_some(parse_file(source).root, "missing partial file");
+    testing::assert_eq(ast::get_nodes(file, "decls").len(), 2);
+    let prefix = "package p; @\nvar x int\n//";
+    let parsed = parse_file(prefix + "\u0000");
+    testing::assert_eq(parsed.diagnostics.len(), 2);
+    testing::assert_eq(parsed.diagnostics[1].offset, prefix.byte_len());
+    testing::assert_eq(parsed.diagnostics[1].message, "illegal character NUL")
+}
