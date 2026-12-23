@@ -2791,7 +2791,8 @@ fn type_switch_guard(state: CheckState, node: syntax::NodeId) -> Option[
         },
         Some(syntax::SyntaxKind::AssignStmt { left, token_pos: _, token, right }) => if left.len()
             == 1
-            && right.len() == 1 {
+            && right.len() == 1
+            && identifier(state, left[0]).is_some() {
             match syntax::get_kind(state.syntax.arena, right[0]) {
                 Some(syntax::SyntaxKind::TypeAssertExpr {
                     expression,
@@ -3024,7 +3025,12 @@ fn check_type_switch_statement(
     let guard = match type_switch_guard(state, assignment) {
         Some(value) => value,
         None => {
-            diagnostic(state, assignment, "invalid type switch guard", false);
+            diagnostic(
+                state,
+                node,
+                "invalid syntax tree: incorrect form of type switch guard",
+                false,
+            );
             return false
         },
     };
@@ -3306,7 +3312,7 @@ fn expression_statement_uses_value(
     scope: go_types::ScopeId,
     node: syntax::NodeId,
 ) -> bool {
-    match syntax::get_kind(state.syntax.arena, node) {
+    match syntax::get_kind(state.syntax.arena, unparenthesized_expression(state, node)) {
         Some(syntax::SyntaxKind::CallExpr {
             function,
             lparen: _,
