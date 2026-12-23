@@ -309,3 +309,43 @@ fn explicit_semicolons_bind_comments_across_trivia() -> () {
     testing::assert_eq(attached_text(specs[2], "comment"), "/* attached */");
     testing::assert_eq(ast::get_nodes(file, "comments").len(), 4)
 }
+
+#[test]
+fn distinguishes_composite_literals_from_block_statements() -> () {
+    for expression in[
+        "f(){}",
+        "value.(T){}",
+        "a[3:]{}",
+        "interface{}{}",
+        "chan int{}",
+        "1{}",
+        "T{}{}",
+        "(T){}",
+        "(([]int)){}",
+        "T[A, B]{}",
+        "pkg.T{}",
+        "struct{}{}",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + expression + " }\n")
+    }
+}
+
+#[test]
+fn parses_if_headers_and_recovers_at_the_unexpected_token() -> () {
+    for statement in[
+        "if ; true {}",
+        "if (x) {}",
+        "if x := g()\n x {}",
+        "if var x = 1; x > 0 {}",
+        "if x := g()); x {}",
+        "if x := g(a@); x {}",
+        "if x := g() x {}",
+        "if x := g(); x = 3 {}",
+        "if x := g() {}",
+        "if x.y[2 == 3 {}",
+        "if x := [T{}.x]int{}; true {}",
+        "for range [string{1, 2} {}",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + statement + " }\n")
+    }
+}
