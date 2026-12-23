@@ -568,24 +568,39 @@ pub fn integer_bits(value: Value) -> Result[(u64, isize, bool), string] {
     }
 }
 
-pub fn integer_index(value: Value) -> Result[isize, string] {
-    let value = integer_host(value)?;
-    if value < 0 {
-        Result::Err("index is outside the host integer range")
+fn index_bits(bits: u64, width: isize, signed: bool) -> Result[isize, string] {
+    if signed {
+        let index = signed_integer(bits, width);
+        if index < 0.to_i64() {
+            Result::Err(f"index out of range [{index}]")
+        } else {
+            Result::Ok(index.to_isize())
+        }
+    } else if bits > 9223372036854775807.to_u64() {
+        Result::Err(f"index out of range [{bits}]")
     } else {
-        Result::Ok(value)
+        Result::Ok(bits.to_isize())
     }
 }
 
-pub fn integer_host(value: Value) -> Result[isize, string] {
+pub fn integer_index(value: Value) -> Result[isize, string] {
+    let (bits, width, signed) = integer_bits(value)?;
+    index_bits(bits, width, signed)
+}
+
+fn bounded_integer(value: Value, overflow: string) -> Result[isize, string] {
     let (bits, width, signed) = integer_bits(value)?;
     if signed {
         Result::Ok(signed_integer(bits, width).to_isize())
     } else if bits > 9223372036854775807.to_u64() {
-        Result::Err("integer is outside the host integer range")
+        Result::Err(overflow)
     } else {
         Result::Ok(bits.to_isize())
     }
+}
+
+pub fn integer_host(value: Value) -> Result[isize, string] {
+    bounded_integer(value, "integer is outside the host integer range")
 }
 
 pub fn boolean_value(value: Value) -> Result[bool, string] {

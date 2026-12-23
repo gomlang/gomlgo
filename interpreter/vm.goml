@@ -2157,18 +2157,7 @@ fn integer_register(frame: Frame, id: bytecode::RegisterId) -> Result[(u64, isiz
 
 fn integer_register_index(frame: Frame, id: bytecode::RegisterId) -> Result[isize, string] {
     let (bits, width, signed) = integer_register(frame, id)?;
-    let value = if signed {
-        signed_integer(bits, width).to_isize()
-    } else if bits > 9223372036854775807.to_u64() {
-        return Result::Err("integer is outside the host integer range")
-    } else {
-        bits.to_isize()
-    };
-    if value < 0 {
-        Result::Err("index is outside the host integer range")
-    } else {
-        Result::Ok(value)
-    }
+    index_bits(bits, width, signed)
 }
 
 fn boolean_register(frame: Frame, id: bytecode::RegisterId) -> Result[bool, string] {
@@ -3814,7 +3803,7 @@ fn execute_builtin(
                                 state,
                                 result_type(state, frame, results, 0)?,
                                 slice,
-                                integer_index(arguments[1])?,
+                                integer_host(arguments[1])?,
                             )?,
                         ],
                     ),
@@ -4223,7 +4212,7 @@ fn decoded_rune(value: bytes::Bytes, offset: isize) -> Result[(isize, isize), st
 
 fn bounded_index(value: Option[Value], default: isize) -> Result[isize, string] {
     match value {
-        Some(value) => integer_index(value),
+        Some(value) => bounded_integer(value, "slice bounds out of range"),
         None => Result::Ok(default),
     }
 }
@@ -4426,8 +4415,10 @@ fn make_slice(state: VmState, type_id: go_types::TypeId, length: isize, capacity
     Value,
     string,
 ] {
-    if length < 0 || capacity < length {
+    if length < 0 {
         return Result::Err("makeslice: len out of range")
+    } else if capacity < length {
+        return Result::Err("makeslice: cap out of range")
     }
     let underlying = go_types::underlying(state.program.world, type_id);
     let element = match go_types::get_type(state.program.world, underlying) {
@@ -5942,6 +5933,8 @@ fn runtime_fault(message: string) -> bool {
         || message == "hash of unhashable type"
         || message == "integer divide by zero"
         || message == "negative shift count"
+        || message == "cannot be negative"
+        || message == "len out of range"
         || message == "send on closed channel"
         || message == "close of nil channel"
         || message == "close of closed channel"
@@ -6437,8 +6430,8 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             make_slice(
                 state,
                 type_id,
-                integer_host(register(frame, length)?)?,
-                integer_host(register(frame, capacity)?)?,
+                bounded_integer(register(frame, length)?, "makeslice: len out of range")?,
+                bounded_integer(register(frame, capacity)?, "makeslice: cap out of range")?,
             )?,
         ),
         bytecode::InstructionKind::MakeMap { target, type_id, capacity } => {
@@ -7451,19 +7444,7 @@ fn sequential_integer_register_index(frame: Frame, index: isize) -> Result[isize
         let code = frame.scalar[frame.registers.len() + index];
         let width = (code & 0x7f.to_u64()).to_isize();
         if code & 0x100.to_u64() != 0.to_u64() && width > 1 {
-            let bits = frame.scalar[index];
-            if code & 0x80.to_u64() != 0.to_u64() {
-                let value = signed_integer(bits, width).to_isize();
-                if value < 0 {
-                    return Result::Err("index is outside the host integer range")
-                } else {
-                    return Result::Ok(value)
-                }
-            } else if bits > 9223372036854775807.to_u64() {
-                return Result::Err("integer is outside the host integer range")
-            } else {
-                return Result::Ok(bits.to_isize())
-            }
+            return index_bits(frame.scalar[index], width, code & 0x80.to_u64() != 0.to_u64())
         }
     }
     integer_register_index(frame, bytecode::register_id(index))
@@ -7755,18 +7736,7 @@ fn sequential_integer_local_index(frame: Frame, local: isize) -> Result[isize, s
         return Result::Err("invalid scalar index local")
     }
     let bits = frame.scalar[frame.registers.len() * 2 + local];
-    if code & 0x80.to_u64() != 0.to_u64() {
-        let value = signed_integer(bits, width).to_isize();
-        if value < 0 {
-            Result::Err("index is outside the host integer range")
-        } else {
-            Result::Ok(value)
-        }
-    } else if bits > 9223372036854775807.to_u64() {
-        Result::Err("integer is outside the host integer range")
-    } else {
-        Result::Ok(bits.to_isize())
-    }
+    index_bits(bits, width, code & 0x80.to_u64() != 0.to_u64())
 }
 
 fn execute_sequential_bool_slice_index(
