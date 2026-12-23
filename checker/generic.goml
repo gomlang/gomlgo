@@ -821,13 +821,7 @@ fn instantiation_lbrack(state: CheckState, node: syntax::NodeId) -> isize {
     }
 }
 
-fn resolve_instantiated_type(
-    state: CheckState,
-    scope: go_types::ScopeId,
-    node: syntax::NodeId,
-    expression: syntax::NodeId,
-    argument_nodes: Vec[syntax::NodeId],
-) -> go_types::TypeId {
+fn check_type_instantiation_version(state: CheckState, node: syntax::NodeId) -> () {
     if !go_version_at_least(state, node, 18) {
         diagnostic_at_position(
             state,
@@ -837,9 +831,30 @@ fn resolve_instantiated_type(
             false,
         )
     }
+}
+
+fn resolve_instantiated_type(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    node: syntax::NodeId,
+    expression: syntax::NodeId,
+    argument_nodes: Vec[syntax::NodeId],
+) -> go_types::TypeId {
+    check_type_instantiation_version(state, node);
     increase_depth(state.generic_type_origin_depth);
     let origin = resolve_type(state, scope, expression);
     decrease_depth(state.generic_type_origin_depth);
+    instantiate_type_origin(state, scope, node, expression, argument_nodes, origin)
+}
+
+fn instantiate_type_origin(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    node: syntax::NodeId,
+    expression: syntax::NodeId,
+    argument_nodes: Vec[syntax::NodeId],
+    origin: go_types::TypeId,
+) -> go_types::TypeId {
     let invalid_origin = origin.value == state.world.invalid.value;
     let nongeneric_origin = !invalid_origin && generic_parameter_count(state, origin) == 0;
     if nongeneric_origin {
@@ -3652,10 +3667,23 @@ fn check_index_or_instance(
     node: syntax::NodeId,
     expression: syntax::NodeId,
     argument_nodes: Vec[syntax::NodeId],
+    context: ExpressionContext,
 ) -> Operand {
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() + 1);
-    let origin = check_expression(state, scope, expression);
+    let origin = check_expression_context(state, scope, expression, ExpressionContext::IndexOrigin);
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() - 1);
+    if origin.type_id.value != state.world.invalid.value && is_type_operand(state, expression) {
+        check_type_instantiation_version(state, node);
+        let typ = instantiate_type_origin(
+            state,
+            scope,
+            node,
+            expression,
+            argument_nodes,
+            origin.type_id,
+        );
+        return type_operand(state, node, typ, context)
+    }
     if !valid_value_arity(state, expression, origin, false, "value or type")
         || origin.type_id.value == state.world.invalid.value {
         check_recovered_indices(state, scope, expression, argument_nodes);

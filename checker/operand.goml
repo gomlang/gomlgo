@@ -1145,11 +1145,59 @@ fn signed_integer_type(state: CheckState, value: go_types::TypeId) -> bool {
     }
 }
 
+#[derive(PartialEq, Eq)]
+enum ExpressionContext {
+    Value,
+    TypeOrValue,
+    IndexOrigin,
+}
+
+fn is_type_operand(state: CheckState, node: syntax::NodeId) -> bool {
+    match type_fact_index(state, node) {
+        Some(index) => state.info.types[index].type_expr,
+        None => false,
+    }
+}
+
+fn type_operand(
+    state: CheckState,
+    node: syntax::NodeId,
+    type_id: go_types::TypeId,
+    context: ExpressionContext,
+) -> Operand {
+    if type_id.value == state.world.invalid.value {
+        return invalid_operand(state)
+    }
+    if context != ExpressionContext::IndexOrigin && generic_parameter_count(state, type_id) > 0 {
+        let _ = state.omitted_type_fact_nodes.insert(node.value);
+        diagnostic(
+            state,
+            node,
+            "cannot use generic type " + expression_source_text(state, node)
+                + " without instantiation",
+            false,
+        );
+        return invalid_operand(state)
+    }
+    record_type_expression(state, node, type_id);
+    if context == ExpressionContext::Value {
+        diagnostic(
+            state,
+            node,
+            expression_source_text(state, node) + " (type) is not an expression",
+            false,
+        );
+        return invalid_operand(state)
+    }
+    Operand { type_id, value: Option::None, addressable: false, assignable: false }
+}
+
 fn identifier_operand(
     state: CheckState,
     scope: go_types::ScopeId,
     node: syntax::NodeId,
     name: string,
+    context: ExpressionContext,
 ) -> Operand {
     match go_types::lookup(state.world, scope, name) {
         Some(object_id) => {
@@ -1226,19 +1274,7 @@ fn identifier_operand(
                     assignable: false,
                 }
             } else if object.kind == go_types::ObjectKind::TypeName {
-                if generic_parameter_count(state, object.type_id) > 0 {
-                    let _ = state.omitted_type_fact_nodes.insert(node.value);
-                    diagnostic(
-                        state,
-                        node,
-                        "cannot use generic type " + name + " without instantiation",
-                        false,
-                    )
-                } else {
-                    record_type_expression(state, node, object.type_id);
-                    diagnostic(state, node, name + " (type) is not an expression", false)
-                }
-                invalid_operand(state)
+                type_operand(state, node, object.type_id, context)
             } else if object.kind == go_types::ObjectKind::PackageName {
                 diagnostic(state, node, "use of package " + name + " not in selector", false);
                 invalid_operand(state)
@@ -3549,6 +3585,7 @@ fn selector_operand(
     node: syntax::NodeId,
     expression: syntax::NodeId,
     selector: syntax::NodeId,
+    context: ExpressionContext,
 ) -> Operand {
     let name = identifier(state, selector).unwrap_or("");
     match builtin_expression(state, scope, expression) {
@@ -3580,7 +3617,9 @@ fn selector_operand(
                             selector,
                             name,
                         ) {
-                            Some(member) => if state.generic_function_context_depth.get() == 0
+                            Some(member) => if member.kind == go_types::ObjectKind::TypeName {
+                                type_operand(state, node, member.type_id, context)
+                            } else if state.generic_function_context_depth.get() == 0
                                 && member.kind == go_types::ObjectKind::Func
                                 && generic_parameter_count(state, member.type_id) > 0 {
                                 diagnostic(
@@ -4498,6 +4537,7 @@ fn dereference_operand(
     scope: go_types::ScopeId,
     node: syntax::NodeId,
     expression: syntax::NodeId,
+    context: ExpressionContext,
 ) -> Operand {
     match builtin_expression(state, scope, expression) {
         Some((_, builtin)) => {
@@ -4511,7 +4551,14 @@ fn dereference_operand(
         },
         None => {},
     }
-    let source = check_expression(state, scope, expression);
+    let source = check_expression_context(state, scope, expression, ExpressionContext::TypeOrValue);
+    if source.type_id.value != state.world.invalid.value && is_type_operand(state, expression) {
+        let typ = go_types::add_type(
+            state.world,
+            go_types::TypeKind::Pointer { element: source.type_id },
+        );
+        return type_operand(state, node, typ, context)
+    }
     if type_contains_invalid(state, source.type_id)
         && !type_contains_active_type(state, source.type_id) {
         return invalid_operand(state)
@@ -5207,6 +5254,15 @@ fn check_binary(
 }
 
 fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> Operand {
+    check_expression_context(state, scope, node, ExpressionContext::Value)
+}
+
+fn check_expression_context(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    node: syntax::NodeId,
+    context: ExpressionContext,
+) -> Operand {
     let result = match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::BadExpr { from: _, to: _ }) => invalid_operand(state),
         Some(syntax::SyntaxKind::BasicLit { value_pos: _, value_end: _, token, value }) => literal_operand(
@@ -5220,12 +5276,22 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
             scope,
             node,
             name,
+            context,
         ),
         Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
             let previous = state.generic_function_context_depth.get();
             state.generic_function_context_depth.set(0);
-            let inner = check_expression(state, scope, expression);
+            let inner = check_expression_context(
+                state,
+                scope,
+                expression,
+                ExpressionContext::TypeOrValue,
+            );
             state.generic_function_context_depth.set(previous);
+            if inner.type_id.value != state.world.invalid.value
+                && is_type_operand(state, expression) {
+                return type_operand(state, node, inner.type_id, context)
+            }
             if node_is_void(state, expression) {
                 mark_void_node(state, node)
             }
@@ -5242,6 +5308,7 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
             node,
             expression,
             selector,
+            context,
         ),
         Some(syntax::SyntaxKind::IndexExpr { expression, lbrack: _, index, rbrack: _ }) => match builtin_expression(
             state,
@@ -5259,6 +5326,7 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
                 node,
                 expression,
                 Vec::from_array([index]),
+                context,
             ),
         },
         Some(syntax::SyntaxKind::IndexListExpr { expression, indices, .. }) => check_index_or_instance(
@@ -5267,6 +5335,7 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
             node,
             expression,
             indices,
+            context,
         ),
         Some(syntax::SyntaxKind::SliceExpr {
             expression,
@@ -5302,6 +5371,7 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
             scope,
             node,
             expression,
+            context,
         ),
         Some(syntax::SyntaxKind::UnaryExpr { op_pos: _, op, expression }) => check_unary(
             state,
@@ -5325,6 +5395,14 @@ fn check_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::N
         ) {
             Some(target) => check_conversion(state, scope, node, target, arguments, ellipsis),
             None => check_call(state, scope, node, function, arguments, ellipsis),
+        },
+        Some(syntax::SyntaxKind::ArrayType { .. } | syntax::SyntaxKind::MapType { .. } | syntax::SyntaxKind::ChanType {
+            ..,
+        } | syntax::SyntaxKind::StructType { .. } | syntax::SyntaxKind::InterfaceType { .. } | syntax::SyntaxKind::FuncType {
+            ..,
+        }) => {
+            let typ = resolve_conversion_type(state, scope, node);
+            type_operand(state, node, typ, context)
         },
         Some(_) => {
             diagnostic(state, node, "expression is not implemented yet", false);
