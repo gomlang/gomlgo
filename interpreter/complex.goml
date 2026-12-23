@@ -88,11 +88,17 @@ fn scalar_complex_binary(
     right_bits: u64,
     target_code: u64,
 ) -> Result[(u64, bool), string] {
-    let width = complex_component_width(left_code);
-    let (a, b) = scalar_complex_parts(slots, left_code, left_bits);
-    let (c, d) = scalar_complex_parts(slots, right_code, right_bits);
-    let left = (float_number_bits(a, width), float_number_bits(b, width));
-    let right = (float_number_bits(c, width), float_number_bits(d, width));
+    let (left, right) = if left_code & SCALAR_WIDE != 0.to_u64() {
+        (
+            (float64_from_bits(left_bits), float64_from_bits(slots[imaginary_slot(left_code)])),
+            (float64_from_bits(right_bits), float64_from_bits(slots[imaginary_slot(right_code)])),
+        )
+    } else {
+        (
+            (float_number_bits(left_bits, 32), float_number_bits(left_bits >> 32, 32)),
+            (float_number_bits(right_bits, 32), float_number_bits(right_bits >> 32, 32)),
+        )
+    };
     if op == bytecode::BinaryOp::Equal || op == bytecode::BinaryOp::NotEqual {
         let equal = left.0 == right.0 && left.1 == right.1;
         let bits = if equal == (op == bytecode::BinaryOp::Equal) {
@@ -103,11 +109,11 @@ fn scalar_complex_binary(
         return Result::Ok((bits, true))
     }
     let (real, imaginary) = complex_arithmetic(op, left, right)?;
-    let bits = scalar_complex_bits(
-        slots,
-        target_code,
-        float_result_bits(real, width),
-        float_result_bits(imaginary, width),
-    );
+    let bits = if target_code & SCALAR_WIDE != 0.to_u64() {
+        slots[imaginary_slot(target_code)] = float64_bits(imaginary);
+        float64_bits(real)
+    } else {
+        float_result_bits(real, 32) | (float_result_bits(imaginary, 32) << 32)
+    };
     Result::Ok((bits, false))
 }

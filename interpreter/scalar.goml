@@ -124,8 +124,11 @@ fn sequential_floating_register(
 fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
     let code = frame.registers.len() + target;
     frame.scalar[target] = bits;
-    frame.scalar[code] = frame.scalar[code] | SCALAR_READY;
-    frame.registers[target] = Option::None;
+    let layout = frame.scalar[code];
+    if layout & SCALAR_READY == 0.to_u64() {
+        frame.scalar[code] = layout | SCALAR_READY;
+        frame.registers[target] = Option::None;
+    }
 }
 
 fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
