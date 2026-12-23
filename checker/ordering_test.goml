@@ -1,0 +1,20 @@
+package checker;
+
+use std::text;
+
+#[test]
+fn diagnostic_order_preserves_secondary_cycle_notes() -> () {
+    check_source_diagnostics(
+        "package p\ntype A struct{ B }\ntype B struct{ A }\nvar X = missing\ntype C struct{ D }\ntype D struct{ C }\n",
+    )
+}
+
+#[test]
+fn long_ordered_diagnostic_runs_retain_their_source_positions() -> () {
+    let source = text::StringBuilder::new();
+    source.write_string("package p\n");
+    for index in 0..192 {
+        source.write_string(f"var V{index} = missing{index}\n")
+    }
+    check_source_diagnostics(source.finish())
+}
