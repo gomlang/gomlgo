@@ -1,0 +1,13 @@
+package interpreter;
+
+use std::testing;
+
+#[test]
+fn copies_deferred_slice_arguments_at_return() -> () {
+    let plain = load_bytecode("defer_copy");
+    testing::assert(!program_needs_scheduler(plain));
+    assert_program_matches_go("defer_copy", plain);
+    let scheduled = load_bytecode("scheduled_copy");
+    testing::assert(program_needs_scheduler(scheduled));
+    assert_program_matches_go("scheduled_copy", scheduled)
+}
