@@ -1,0 +1,27 @@
+package checker;
+
+#[test]
+fn indexing_and_slicing_dereference_only_pointers_to_arrays() -> () {
+    let prefix = "package p\ntype A [4]int\ntype P *A\n";
+    for typ in Vec::from_array(["*A", "P", "**A", "*[]int", "*string", "*map[int]int"]) {
+        check_source_diagnostics(
+            prefix + "func f(x " + typ + "){ _ = x[0]; _ = x[1:]; _ = x[0:1:2] }\n",
+        )
+    }
+    check_source_diagnostics("package p\nfunc f[T ~[5]int](x *T){ _ = x[0]; _ = x[:] }\n")
+}
+
+#[test]
+fn indices_and_make_lengths_distinguish_typed_and_untyped_constants() -> () {
+    for value in Vec::from_array(
+        ["1.0", "1+0i", "float32(1)", "complex64(1)", "int8(-1)", "uint64(1<<63)", "nil"],
+    ) {
+        check_source_diagnostics(
+            "package p\nfunc f(x []int){ _ = x[" + value + "]; _ = x[" + value + ":]; _ = []int{"
+                + value
+                + ": 0}; _ = make([]int, "
+                + value
+                + ") }\n",
+        )
+    }
+}
