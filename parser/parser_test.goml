@@ -827,3 +827,53 @@ fn reports_incomplete_declarations_and_calls_without_redundant_call_errors() -> 
         assert_parser_diagnostics("package p\n" + source)
     }
 }
+
+#[test]
+fn synchronizes_bad_types_and_operands_at_go_boundaries() -> () {
+    for source in[
+        "const _ := 0\ntype _ := int\nvar _ := 0",
+        "var _ (type T)",
+        "type I interface { (~int); (int | string) }",
+        "type I interface{ M int }\nconst ( n int = 0 \"x\" )\nvar _ = []int{1 2}",
+        "func f() { switch s { case x[i] { case 0: } } }",
+        "func f() { _ = m[x a b c]\nreturn m[0\n] }",
+        "func f() { int status\nf(status) }",
+        "func f() { goto ; }\nfunc g() { goto }",
+    ] {
+        let source = "package p\n" + source + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn recovers_missing_names_and_separators_in_lists() -> () {
+    for source in[
+        "func {}\nfunc (T) {}",
+        "func (x string) []byte { return []byte(x) }",
+        "type I interface { T[]; T[P] }",
+        "var x T[int string]",
+        "var x T[",
+        "var x = []int{1\n}",
+    ] {
+        let source = "package p\n" + source + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn repeated_recovery_preserves_the_parser_diagnostic_limit() -> () {
+    let mut source = "package p\n";
+    for _ in 0..DIAGNOSTIC_LIMIT {
+        source = source + "var _ := 0\n";
+    }
+    let prefix = source + "var _ ";
+    let source = prefix + ":= 0\nvar _ := 0\n";
+    let result = parse_file(source);
+    testing::assert_eq(result.diagnostics.len(), DIAGNOSTIC_LIMIT + 1);
+    let limit = result.diagnostics[DIAGNOSTIC_LIMIT];
+    testing::assert_eq(limit.message, "too many parser diagnostics");
+    testing::assert_eq(limit.offset, bytes::Bytes::from_string(prefix).len());
+    assert_streamed_diagnostics(source)
+}
