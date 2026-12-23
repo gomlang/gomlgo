@@ -949,3 +949,40 @@ fn recursive_identity_checks_terminal_types_after_cycles() -> () {
     testing::assert(convertible_types(world, int_type, required_type(world, "float64")));
     testing::assert(!convertible_types(world, string_type, int_type));
 }
+
+#[test]
+fn sorts_interface_methods_by_qualified_name_without_merging_private_methods() -> () {
+    let world = new_world();
+    let later = add_package(world, "example/z", "p", world.universe, false);
+    let earlier = add_package(world, "example/a", "p", world.universe, false);
+    let int_type = required_type(world, "int");
+    let first = test_interface_method(world, later, "Same", int_type);
+    let second = test_interface_method(world, earlier, "Same", int_type);
+    let private_later = test_interface_method(world, later, "hidden", int_type);
+    let private_earlier = test_interface_method(world, earlier, "hidden", int_type);
+    let last = test_interface_method(world, earlier, "Z", int_type);
+    let embedded = add_type(
+        world,
+        TypeKind::Interface {
+            methods: Vec::from_array([private_earlier, last, second]),
+            embeddeds: Vec::new(),
+            comparable: false,
+            implicit: false,
+        },
+    );
+    let outer = add_type(
+        world,
+        TypeKind::Interface {
+            methods: Vec::from_array([private_later, first]),
+            embeddeds: Vec::from_array([embedded, embedded]),
+            comparable: false,
+            implicit: false,
+        },
+    );
+    let methods = interface_methods(world, outer);
+    testing::assert_eq(methods.len(), 4);
+    testing::assert_eq(methods[0].value, first.value);
+    testing::assert_eq(methods[1].value, last.value);
+    testing::assert_eq(methods[2].value, private_earlier.value);
+    testing::assert_eq(methods[3].value, private_later.value)
+}

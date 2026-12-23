@@ -2765,3 +2765,19 @@ fn isolates_synthesized_receivers_when_rechecking_a_prepared_package() -> () {
         testing::assert_eq(first.info.uses[index].node.value, second.info.uses[index].node.value)
     }
 }
+
+#[test]
+fn preserves_method_order_and_first_declarations_across_interface_overlaps() -> () {
+    check_source_diagnostics(
+        "package p\ntype One interface { Z(); A(); C() }\ntype Two interface { K(); One; B(); C(int); Z(); A(); B(string); B(float32) }\n",
+    );
+    let result = check_source(
+        "package p\ntype I interface { Z(); M2(); A(); M10() }\nfunc f(i I) { i.Z(); i.M2(); i.A(); i.M10() }\n",
+    );
+    testing::assert(result.diagnostics.is_empty());
+    testing::assert_eq(result.info.selections.len(), 4);
+    let expected = Vec::from_array([3, 2, 0, 1]);
+    for index in 0..expected.len() {
+        testing::assert_eq(result.info.selections[index].index[0], expected[index])
+    }
+}
