@@ -325,3 +325,27 @@ fn reports_invalid_bytes_once_in_strings_and_block_comments() -> () {
     assert_scan_matches_bytes(source);
     assert_scan_diagnostics(source)
 }
+
+#[test]
+fn preserves_identifier_boundaries_between_unicode_categories_and_invalid_bytes() -> () {
+    let source = bytes::Bytes::from_string("𐐀𝟘a٣ 東京１２ π_٢ A\u0301 λ\u200Bz xⅧ y\u00A0 变量");
+    source.push(0xc2);
+    source.extend_from_slice(bytes::Bytes::from_string("x世界2").as_slice());
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source)
+}
+
+#[test]
+fn reports_embedded_byte_order_marks_in_validated_text_runs() -> () {
+    let run = "字π𐐀１２".repeat(256);
+    let source = bytes::Bytes::from_string(
+        "\"" + run + "\uFEFFend\"\n`" + run + "\uFEFFend`\r\n" + "x /*" + run
+            + "\uFEFF\r\nend*/ y\n"
+            + "//"
+            + run
+            + "\uFEFFend\n",
+    );
+    assert_scan_matches_bytes(source);
+    assert_scan_diagnostics(source);
+    testing::assert_eq(scan_bytes(source).diagnostics.len(), 4)
+}
