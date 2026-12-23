@@ -240,6 +240,25 @@ fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
             let _ = advance(parser);
             continue
         }
+        if !type_first(peek(parser)) && !at(parser, token::Kind::Ellipsis) {
+            report(parser, current(parser).start, "expected ')'");
+            recover_until(
+                parser,
+                Vec::from_array(
+                    [
+                        token::Kind::Comma,
+                        token::Kind::Semicolon,
+                        token::Kind::Rparen,
+                        token::Kind::Rbrack,
+                        token::Kind::Rbrace,
+                    ],
+                ),
+            );
+            if eat(parser, token::Kind::Comma).is_some() {
+                continue
+            }
+            break
+        }
         let before = cursor_position(parser);
         let first = if at(parser, token::Kind::Ident) {
             parse_named_type(parser, true)
@@ -694,6 +713,13 @@ fn parse_type(parser: Parser) -> ast::Node {
             "expected type, found '" + token::name(found.kind) + "'"
         };
         report(parser, start, message);
+        if at(parser, token::Kind::Comma) || at(parser, token::Kind::Colon)
+            || at(parser, token::Kind::Semicolon)
+            || at(parser, token::Kind::Rparen)
+            || at(parser, token::Kind::Rbrack)
+            || at(parser, token::Kind::Rbrace) {
+            return bad_expr(start, start)
+        }
         if !eof(parser) {
             let consumed = advance(parser);
             let mut end = consumed.end;
