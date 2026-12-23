@@ -1,0 +1,12 @@
+package checker;
+
+use std::testing;
+
+#[test]
+fn recovered_statements_keep_parser_errors_and_check_following_statements() -> () {
+    let source = "package p\nfunc f() {\n go 1\n defer 2\n _ = missing\n}\n";
+    let result = check_source(source);
+    testing::assert_eq(result.diagnostics.len(), 3);
+    testing::assert_eq(result.diagnostics[2].message, "undefined: missing");
+    check_source_diagnostics(source)
+}
