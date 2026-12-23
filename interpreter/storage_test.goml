@@ -1,0 +1,43 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn heap_storage_keeps_identity_without_retaining_values_in_the_cell_arena() -> () {
+    let memory = new_memory();
+    let original = Value::Local(LocalValue::Bool(false));
+    let arena = root_place(allocate_cell(memory, original));
+    let heap = heap_place(memory, original);
+    let alias = copy_place(heap);
+    testing::assert(!places_equal(heap, arena));
+    testing::assert(places_equal(heap, alias));
+    testing::assert_eq(hash_place(heap), hash_place(alias));
+    testing::assert(pointer_projection_key(heap) != pointer_projection_key(arena));
+    testing::expect_ok(
+        store_place(memory, alias, Value::Local(LocalValue::Bool(true))),
+        "store failed",
+    );
+    let from_heap = testing::expect_ok(load_place(memory, heap), "read heap");
+    let from_arena = testing::expect_ok(load_place(memory, arena), "read arena");
+    testing::assert(testing::expect_ok(boolean_value(from_heap), "heap bool"));
+    testing::assert(!testing::expect_ok(boolean_value(from_arena), "cell bool"));
+    let world = go_types::new_world();
+    let element = testing::expect_some(go_types::basic_type(world, "int"), "missing int");
+    for _ in 0..4096 {
+        let value = slice_with_backing(memory, element, LocalValue::SliceBacking(Vec::new()), 0, 0);
+        let Value::Local(LocalValue::Slice(slice)) = value else {
+            testing::fail("missing slice");
+            return
+        };
+        let backing = testing::expect_some(slice.backing, "missing storage");
+        testing::assert(!places_equal(heap, backing));
+        testing::assert(!places_equal(arena, backing));
+    }
+    testing::assert_eq(memory.length.get(), 1)
+}
+
+#[test]
+fn preserves_heap_pointers_across_calls_reslicing_and_growth() -> () {
+    assert_matches_go("heap_storage")
+}
