@@ -175,10 +175,7 @@ enum NativeCallbackTarget {
     },
 }
 
-struct NativeCallbackBinding {
-    queue: NativeCallbackQueue,
-    target: NativeCallbackTarget,
-}
+const native_queue_capacity: isize = 64;
 
 struct CachedConstant {
     type_id: go_types::TypeId,
@@ -204,7 +201,8 @@ struct VmState {
     depth: Ref[isize],
     location: Ref[bytecode::SourceLocation],
     native_completions: NativeCompletionQueue,
-    native_callbacks: Vec[NativeCallbackBinding],
+    native_callback_queue: Ref[Option[NativeCallbackQueue]],
+    native_callbacks: Vec[NativeCallbackTarget],
     instruction_panic: Ref[Option[Ref[PanicPayload]]],
     instruction_exit: Ref[isize],
     zero_values: Vec[Option[Value]],
@@ -5228,6 +5226,29 @@ fn callback_signature_shape(world: go_types::World, signature: go_types::TypeId)
     Result::Ok((parameter_types, parameter_keys, result_types, result_keys))
 }
 
+fn register_native_callback(state: VmState, target: NativeCallbackTarget) -> Result[
+    HostValueRef,
+    string,
+] {
+    let queue = match state.native_callback_queue.get() {
+        Some(queue) => queue,
+        None => {
+            let queue = new_native_callback_queue(state.native_completions, native_queue_capacity);
+            if !native_host_value_valid(queue.value) {
+                return Result::Err("native callback queue could not be created")
+            }
+            state.native_callback_queue.set(Option::Some(queue));
+            queue
+        },
+    };
+    let token = native_callback_token_value(queue.value, state.native_callbacks.len());
+    if !native_host_value_valid(token) {
+        return Result::Err("native callback token could not be created")
+    }
+    state.native_callbacks.push(target);
+    Result::Ok(token)
+}
+
 fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type_key: string) -> Result[
     dyn HostValueMarker,
     string,
@@ -5250,24 +5271,17 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
                     Ok(host) => Result::Ok(host),
                     Err(message) => if type_key == "interface"
                         && native_proxy_interface(state.program.world, type_id) {
-                        let queue = new_native_callback_queue(
-                            state.native_completions,
-                            state.config.max_goroutines,
-                        );
-                        state.native_callbacks.push(
-                            NativeCallbackBinding {
-                                queue,
-                                target: NativeCallbackTarget::Interface {
-                                    receiver: Value::Interface {
-                                        static_type,
-                                        dynamic_type: Option::Some(dynamic_type),
-                                        value: Option::Some(value),
-                                    },
-                                    interface_type: type_id,
+                        register_native_callback(
+                            state,
+                            NativeCallbackTarget::Interface {
+                                receiver: Value::Interface {
+                                    static_type,
+                                    dynamic_type: Option::Some(dynamic_type),
+                                    value: Option::Some(value),
                                 },
+                                interface_type: type_id,
                             },
-                        );
-                        Result::Ok(native_callback_token(queue).value)
+                        )
                     } else {
                         Result::Err(message)
                     },
@@ -5350,19 +5364,10 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
             }
             Result::Ok(host)
         },
-        Value::Local(LocalValue::Function(Some(function))) => {
-            let queue = new_native_callback_queue(
-                state.native_completions,
-                state.config.max_goroutines,
-            );
-            state.native_callbacks.push(
-                NativeCallbackBinding {
-                    queue,
-                    target: NativeCallbackTarget::Function { function, signature: type_id },
-                },
-            );
-            Result::Ok(native_callback_token(queue).value)
-        },
+        Value::Local(LocalValue::Function(Some(function))) => register_native_callback(
+            state,
+            NativeCallbackTarget::Function { function, signature: type_id },
+        ),
         _ => Result::Err(
             "value of type " + go_types::format_type(state.program.world, type_id)
                 + " cannot cross the native bridge",
@@ -9782,7 +9787,7 @@ fn execute_function(
 fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Result[VmState, string] {
     set_native_program_executable(config.program_executable);
     let memory = new_memory();
-    let native_completions = new_native_completion_queue(64);
+    let native_completions = new_native_completion_queue(native_queue_capacity);
     let sequential = sequential_program(program);
     let state = VmState {
         program,
@@ -9805,6 +9810,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
             },
         ),
         native_completions,
+        native_callback_queue: Ref::new(Option::None),
         native_callbacks: Vec::new(),
         instruction_panic: Ref::new(Option::None),
         instruction_exit: Ref::new(0),

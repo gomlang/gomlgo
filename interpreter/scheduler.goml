@@ -860,11 +860,11 @@ fn complete_native_callback(state: VmState, callback: ScheduledCallback, outcome
 
 fn start_native_callback(
     scheduler: Scheduler,
-    binding: NativeCallbackBinding,
+    binding: NativeCallbackTarget,
     request: NativeCallbackRequest,
 ) -> Result[(), string] {
     let method_name = native_callback_method(request);
-    let (signature, target) = match binding.target {
+    let (signature, target) = match binding {
         NativeCallbackTarget::Function { function, signature } => (
             signature,
             PreparedTarget::Dynamic(Value::Local(LocalValue::Function(Option::Some(function)))),
@@ -943,19 +943,24 @@ fn start_native_callback(
 }
 
 fn poll_native_callbacks(scheduler: Scheduler) -> Result[bool, string] {
-    for binding in scheduler.state.native_callbacks {
-        if let Some(request) = take_native_callback_request(binding.queue) {
-            let _ = take_native_completion(scheduler.native_completions);
-            start_native_callback(scheduler, binding, request)?;
-            return Result::Ok(true)
-        }
+    let Some(queue) = scheduler.state.native_callback_queue.get() else {
+        return Result::Ok(false)
+    };
+    let Some(request) = take_native_callback_request(queue) else {
+        return Result::Ok(false)
+    };
+    let binding = native_callback_request_binding(request.value);
+    if binding < 0 || binding >= scheduler.state.native_callbacks.len() {
+        return Result::Err("native callback target is not registered")
     }
-    Result::Ok(false)
+    let _ = take_native_completion(scheduler.native_completions);
+    start_native_callback(scheduler, scheduler.state.native_callbacks[binding], request)?;
+    Result::Ok(true)
 }
 
 fn close_native_callbacks(state: VmState) -> () {
-    for binding in state.native_callbacks {
-        close_native_callback_queue(binding.queue)
+    if let Some(queue) = state.native_callback_queue.get() {
+        close_native_callback_queue(queue)
     }
 }
 

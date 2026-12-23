@@ -600,16 +600,39 @@ func callbackQueueValue(value any) (*CallbackQueue, bool) {
 	return queue, ok
 }
 
-func CallbackQueueToken(queueValue any) any {
+func callbackQueueToken(queueValue, target any) any {
 	queue, ok := callbackQueueValue(queueValue)
 	if !ok {
 		return reflect.Value{}
 	}
-	token, err := queue.NewToken(nil)
+	token, err := queue.NewToken(target)
 	if err != nil {
 		return reflect.Value{}
 	}
 	return reflect.ValueOf(token)
+}
+
+func CallbackQueueToken(queueValue any) any {
+	return callbackQueueToken(queueValue, nil)
+}
+
+func CallbackQueueBindingToken(queueValue any, binding int) any {
+	if binding < 0 {
+		return reflect.Value{}
+	}
+	return callbackQueueToken(queueValue, binding)
+}
+
+func CallbackRequestBinding(requestValue any) int {
+	request, ok := pendingCallbackValue(requestValue)
+	if !ok {
+		return -1
+	}
+	binding, ok := request.invocation.Target.(int)
+	if !ok || binding < 0 {
+		return -1
+	}
+	return binding
 }
 
 func CallbackQueueTryRequest(queueValue any) any {
@@ -746,6 +769,9 @@ func (queue *CallbackQueue) Dispatch(invocation CallbackInvocation) CallResult {
 	if queue == nil {
 		return CallResult{Err: fmt.Errorf("native callback queue is nil")}
 	}
+	if queue.Closed() {
+		return CallResult{Err: fmt.Errorf("native callback queue is closed")}
+	}
 	request := &PendingCallback{
 		invocation: CallbackInvocation{
 			Target:    invocation.Target,
@@ -757,7 +783,13 @@ func (queue *CallbackQueue) Dispatch(invocation CallbackInvocation) CallResult {
 	select {
 	case queue.requests <- request:
 		if queue.notify != nil {
-			_ = queue.notify.Submit(AsyncCompletion{Target: request})
+			select {
+			case queue.notify.completions <- AsyncCompletion{Target: request}:
+			case <-queue.notify.closed:
+			case <-queue.closed:
+			case <-request.finished:
+				return request.result
+			}
 		}
 	case <-queue.closed:
 		request.cancel()

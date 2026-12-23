@@ -178,8 +178,11 @@ fn new_native_channel_invocation() -> NativeChannelInvocation {
 #[go_ffi("gomlgo/nativebridge", "NewCallbackQueueWithCompletion")]
 extern fn new_native_callback_queue_value(completion: HostValueRef, capacity: isize) -> HostValueRef;
 
-#[go_ffi("gomlgo/nativebridge", "CallbackQueueToken")]
-extern fn native_callback_token_value(queue: HostValueRef) -> HostValueRef;
+#[go_ffi("gomlgo/nativebridge", "CallbackQueueBindingToken")]
+extern fn native_callback_token_value(queue: HostValueRef, binding: isize) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "CallbackRequestBinding")]
+extern fn native_callback_request_binding(request: HostValueRef) -> isize;
 
 #[go_ffi("gomlgo/nativebridge", "CallbackQueueTryRequest")]
 extern fn native_callback_request_value(queue: HostValueRef) -> HostValueRef;
@@ -226,10 +229,6 @@ extern fn finish_native_callback_value(completion: HostValueRef) -> bool;
 
 fn new_native_callback_queue(completion: NativeCompletionQueue, capacity: isize) -> NativeCallbackQueue {
     NativeCallbackQueue { value: new_native_callback_queue_value(completion.value, capacity) }
-}
-
-fn native_callback_token(queue: NativeCallbackQueue) -> NativeHostValue {
-    NativeHostValue { value: native_callback_token_value(queue.value) }
 }
 
 fn take_native_callback_request(queue: NativeCallbackQueue) -> Option[NativeCallbackRequest] {
