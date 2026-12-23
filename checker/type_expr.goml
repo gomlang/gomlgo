@@ -747,36 +747,32 @@ fn resolve_type_parameter_constraint(
         match go_types::get_type(state.world, go_types::unalias(state.world, resolved_constraint)) {
             Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Union { terms } }) => {
                 let embedded = go_types::add_type(state.world, go_types::TypeKind::Union { terms });
-                (
-                    go_types::add_type(
-                        state.world,
-                        go_types::TypeKind::Interface {
-                            methods: Vec::new(),
-                            embeddeds: Vec::from_array([embedded]),
-                            comparable: false,
-                            implicit: true,
-                        },
-                    ),
-                    true,
-                )
+                (implicit_constraint_interface(state, embedded), true)
             },
             _ => if go_types::is_interface(state.world, resolved_constraint) {
                 (resolved_constraint, false)
             } else {
-                (
-                    go_types::add_type(
-                        state.world,
-                        go_types::TypeKind::Interface {
-                            methods: Vec::new(),
-                            embeddeds: Vec::from_array([resolved_constraint]),
-                            comparable: false,
-                            implicit: true,
-                        },
-                    ),
-                    false,
-                )
+                (implicit_constraint_interface(state, resolved_constraint), false)
             },
         }
+    }
+}
+
+fn concrete_parameter_constraint(state: CheckState, constraint: go_types::TypeId) -> Option[
+    go_types::TypeId,
+] {
+    let go_types::TypeKind::Interface { implicit, embeddeds, .. } = go_types::type_data(
+        state.world,
+        constraint,
+    ).kind else {
+        return Option::None
+    };
+    if !implicit || embeddeds.len() != 1 {
+        return Option::None
+    }
+    match go_types::type_data(state.world, embeddeds[0]).kind {
+        go_types::TypeKind::Union { .. } => Option::None,
+        _ => Option::Some(embeddeds[0]),
     }
 }
 
@@ -797,7 +793,14 @@ fn complete_type_parameters(
             previous_constraint = value.0;
             value
         };
-        let constraint = resolved.0;
+        let mut constraint = resolved.0;
+        let mut grouped = binding.grouped;
+        if grouped {
+            if let Some(embedded) = concrete_parameter_constraint(state, constraint) {
+                constraint = implicit_constraint_interface(state, embedded);
+                grouped = false;
+            }
+        }
         if resolved.1 {
             state.info.types.push(
                 TypeFact {
@@ -830,9 +833,7 @@ fn complete_type_parameters(
                 index: binding.index,
             },
         );
-        result.push(
-            go_types::TypeParameter { object: binding.object, constraint, grouped: binding.grouped },
-        )
+        result.push(go_types::TypeParameter { object: binding.object, constraint, grouped })
     }
     result
 }
