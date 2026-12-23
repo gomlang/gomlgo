@@ -914,7 +914,7 @@ func checkPackage(input []byte, table *typeTable) typeCheckResponse {
 	config := &types.Config{
 		GoVersion: request.GoVersion, IgnoreFuncBodies: request.Config.IgnoreFuncBodies,
 		FakeImportC: request.Config.FakeImportC, DisableUnusedImportCheck: request.Config.DisableUnusedImportCheck,
-		Importer: importer.ForCompiler(importFiles, runtime.Compiler, nil), Sizes: sizes,
+		Importer: importer.ForCompiler(importFiles, runtime.Compiler, targetLookup(request)), Sizes: sizes,
 	}
 	config.Error = func(err error) { appendTypeDiagnostic(&response.Diagnostics, fset, err) }
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)
