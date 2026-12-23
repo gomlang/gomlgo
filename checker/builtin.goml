@@ -606,59 +606,46 @@ fn len_cap_classification(state: CheckState, name: string, value: go_types::Type
     }
 }
 
-fn expression_has_nonconstant_call_or_receive(state: CheckState, node: syntax::NodeId) -> bool {
-    let Some(outer) = syntax::get_node(state.syntax.arena, node) else {
-        return false;
+pub fn expression_has_nonconstant_call_or_receive(
+    arena: syntax::SyntaxArena,
+    node: syntax::NodeId,
+    fact_at: (syntax::NodeId) -> Option[TypeFact],
+) -> bool {
+    let Some(outer) = syntax::get_node(arena, node) else {
+        return true
     };
-    let mut low = 0;
-    let mut high = state.effect_expression_nodes.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
-        let candidate_id = state.effect_expression_nodes[middle];
-        let candidate = syntax::node_at(state.syntax.arena, candidate_id.value);
-        if candidate.file.value < outer.file.value
-            || (candidate.file.value == outer.file.value && candidate.span.start < outer.span.start) {
-            low = middle + 1;
-        } else {
-            high = middle;
+    let mut index = node.value + 1;
+    let mut skip_from = outer.span.end;
+    while index > 0 {
+        index -= 1;
+        let candidate = syntax::node_at(arena, index);
+        if candidate.file.value != outer.file.value || candidate.span.start < outer.span.start
+            || candidate.span.end > outer.span.end {
+            break
         }
-    }
-    let mut index = low;
-    while index < state.effect_expression_nodes.len() {
-        let candidate_id = state.effect_expression_nodes[index];
-        let candidate = syntax::node_at(state.syntax.arena, candidate_id.value);
-        if candidate.file.value != outer.file.value || candidate.span.start > outer.span.end {
-            return false
+        if candidate.span.start >= skip_from {
+            continue
         }
-        if candidate.span.end <= outer.span.end {
-            match candidate.kind {
-                syntax::SyntaxKind::UnaryExpr { op_pos: _, op, expression: _ } => if op
-                    == RECEIVE_OPERATOR {
+        match candidate.kind {
+            syntax::SyntaxKind::FuncLit { .. } => {
+                skip_from = candidate.span.start;
+            },
+            syntax::SyntaxKind::UnaryExpr { op, .. } if op == RECEIVE_OPERATOR => return true,
+            syntax::SyntaxKind::CallExpr { function, .. } => {
+                let constant_call = match fact_at(candidate.id) {
+                    Some(fact) => type_fact_has_constant(fact),
+                    None => false,
+                };
+                let conversion = match fact_at(function) {
+                    Some(fact) => fact.type_expr,
+                    None => false,
+                };
+                if !constant_call && !conversion {
                     return true
-                },
-                syntax::SyntaxKind::CallExpr {
-                    function,
-                    lparen: _,
-                    arguments: _,
-                    ellipsis: _,
-                    rparen: _,
-                } => {
-                    let constant_call = match recorded_type_fact(state, candidate.id) {
-                        Some(fact) => type_fact_has_constant(fact),
-                        None => false,
-                    };
-                    let conversion = match recorded_type_fact(state, function) {
-                        Some(fact) => fact.type_expr,
-                        None => false,
-                    };
-                    if !constant_call && !conversion {
-                        return true
-                    }
-                },
-                _ => {},
-            }
+                }
+            },
+            _ => {},
         }
-        index += 1;
     }
     false
 }
@@ -738,7 +725,12 @@ fn check_len_cap(
     if go_types::is_type_parameter(state.world, argument.type_id) {
         constant_length = Option::None;
     }
-    if constant_length.is_some() && expression_has_nonconstant_call_or_receive(state, arguments[0]) {
+    if constant_length.is_some()
+        && expression_has_nonconstant_call_or_receive(
+            state.syntax.arena,
+            arguments[0],
+            |candidate| recorded_type_fact(state, candidate),
+        ) {
         constant_length = Option::None;
     }
     if !valid {

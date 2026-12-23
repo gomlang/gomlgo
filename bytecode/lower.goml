@@ -98,14 +98,14 @@ fn first_capture_use_at_or_after(uses: Vec[CaptureUse], file: syntax::FileId, st
 
 struct IndexedRangeSource {
     source_type: go_types::TypeId,
-    source: RegisterId,
+    source: Option[RegisterId],
     int_type: go_types::TypeId,
     bool_type: go_types::TypeId,
     rune_type: go_types::TypeId,
     integer: bool,
     string_value: bool,
     element_type: Option[go_types::TypeId],
-    source_place: Option[PlaceId],
+    indirect: bool,
     fixed_length: isize,
 }
 
@@ -3695,11 +3695,11 @@ fn lower_channel_range(
 fn indexed_range_source(
     builder: FunctionBuilder,
     source_type: go_types::TypeId,
-    source: RegisterId,
+    source: Option[RegisterId],
     integer: bool,
     string_value: bool,
     element_type: Option[go_types::TypeId],
-    source_place: Option[PlaceId],
+    indirect: bool,
     fixed_length: isize,
 ) -> Result[LoweredRangeSource, string] {
     let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
@@ -3716,7 +3716,7 @@ fn indexed_range_source(
                 integer,
                 string_value,
                 element_type,
-                source_place,
+                indirect,
                 fixed_length,
             },
         ),
@@ -3731,96 +3731,90 @@ fn checked_range_length(length: i64) -> Result[isize, string] {
     }
 }
 
-fn lower_range_source(builder: FunctionBuilder, expression: syntax::NodeId) -> Result[
+fn lower_range_source(builder: FunctionBuilder, expression: syntax::NodeId, needs_value: bool) -> Result[
     LoweredRangeSource,
     string,
 ] {
     let source_type = node_type(builder, expression)?;
+    let underlying = go_types::underlying(builder.world, source_type);
+    let kind = go_types::type_data(builder.world, underlying).kind;
+    let indirect = pointer_to_array(builder, source_type);
+    let array = match kind {
+        go_types::TypeKind::Pointer { element } if indirect => go_types::type_data(
+            builder.world,
+            go_types::underlying(builder.world, element),
+        ).kind,
+        _ => kind,
+    };
+    if let go_types::TypeKind::Array { length, element } = array {
+        let evaluate = needs_value
+            || checker::expression_has_nonconstant_call_or_receive(
+                builder.syntax.arena,
+                expression,
+                |candidate| match execution::require_node_type(builder.index, candidate) {
+                    Ok(fact) => Option::Some(fact),
+                    Err(_) => Option::None,
+                },
+            );
+        let source = if evaluate {
+            Option::Some(lower_single_expression(builder, expression)?)
+        } else {
+            Option::None
+        };
+        return indexed_range_source(
+            builder,
+            source_type,
+            source,
+            false,
+            false,
+            Option::Some(element),
+            indirect,
+            checked_range_length(length)?,
+        )
+    }
     let source = lower_single_expression(builder, expression)?;
     if go_types::is_integer(builder.world, source_type) {
         return indexed_range_source(
             builder,
             source_type,
-            source,
+            Option::Some(source),
             true,
             false,
             Option::None,
-            Option::None,
+            false,
             -1,
         )
     }
-    let underlying = go_types::underlying(builder.world, source_type);
-    match go_types::get_type(builder.world, underlying) {
-        Some(go_types::TypeData {
-            id: _,
-            kind: go_types::TypeKind::Basic {
-                basic: go_types::BasicKind::String | go_types::BasicKind::UntypedString,
-                name: _,
-                untyped: _,
-            },
-        }) => indexed_range_source(
+    match kind {
+        go_types::TypeKind::Basic {
+            basic: go_types::BasicKind::String | go_types::BasicKind::UntypedString,
+            ..,
+        } => indexed_range_source(
             builder,
             source_type,
-            source,
+            Option::Some(source),
             false,
             true,
             Option::None,
-            Option::None,
+            false,
             -1,
         ),
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length, element } }) => indexed_range_source(
+        go_types::TypeKind::Slice { element } => indexed_range_source(
             builder,
             source_type,
-            source,
+            Option::Some(source),
             false,
             false,
             Option::Some(element),
-            Option::None,
-            checked_range_length(length)?,
-        ),
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Slice { element } }) => indexed_range_source(
-            builder,
-            source_type,
-            source,
             false,
-            false,
-            Option::Some(element),
-            Option::None,
             -1,
         ),
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Map { key, value } }) => Result::Ok(
+        go_types::TypeKind::Map { key, value } => Result::Ok(
             LoweredRangeSource::Map { source, key_type: key, value_type: value },
         ),
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Chan { direction: _, element } }) => Result::Ok(
+        go_types::TypeKind::Chan { element, .. } => Result::Ok(
             LoweredRangeSource::Channel { source, element_type: element },
         ),
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => {
-            let array = go_types::underlying(builder.world, element);
-            match go_types::get_type(builder.world, array) {
-                Some(go_types::TypeData {
-                    id: _,
-                    kind: go_types::TypeKind::Array { length, element },
-                }) => {
-                    let place = new_place(builder);
-                    emit(
-                        builder,
-                        expression,
-                        InstructionKind::DereferencePlace { target: place, pointer: source },
-                    )?;
-                    indexed_range_source(
-                        builder,
-                        source_type,
-                        source,
-                        false,
-                        false,
-                        Option::Some(element),
-                        Option::Some(place),
-                        checked_range_length(length)?,
-                    )
-                },
-                _ => Result::Err("range source is not supported yet"),
-            }
-        },
         _ => Result::Err("range source is not supported yet"),
     }
 }
@@ -3831,7 +3825,12 @@ fn lower_range_bound(
     source: IndexedRangeSource,
 ) -> Result[RangeBound, string] {
     if source.integer {
-        return Result::Ok(RangeBound { index_type: source.source_type, value: source.source })
+        return Result::Ok(
+            RangeBound {
+                index_type: source.source_type,
+                value: source.source.ok_or("missing integer range source")?,
+            },
+        )
     }
     if source.fixed_length >= 0 {
         let result = new_register(builder, source.int_type);
@@ -3854,7 +3853,7 @@ fn lower_range_bound(
             InstructionKind::Call {
                 results: Vec::from_array([result]),
                 target: CallTarget::Builtin(BuiltinKind::Len),
-                arguments: Vec::from_array([source.source]),
+                arguments: Vec::from_array([source.source.ok_or("missing range source")?]),
                 variadic: false,
             },
         )?;
@@ -3875,7 +3874,12 @@ fn lower_range_iteration_value(
         emit(
             builder,
             node,
-            InstructionKind::DecodeRune { rune, width, source: source.source, offset: index },
+            InstructionKind::DecodeRune {
+                rune,
+                width,
+                source: source.source.ok_or("missing string range source")?,
+                offset: index,
+            },
         )?;
         return Result::Ok(
             RangeIterationValue { width: Option::Some(width), value: Option::Some(rune) },
@@ -3887,26 +3891,27 @@ fn lower_range_iteration_value(
                 builder,
                 source.element_type.ok_or("range value has no element type")?,
             );
-            match source.source_place {
-                Some(base) => {
-                    let indexed = new_place(builder);
-                    emit(
-                        builder,
-                        node,
-                        InstructionKind::IndexPlace { target: indexed, base, index },
-                    )?;
-                    emit(builder, node, InstructionKind::Load { target, source: indexed })?
-                },
-                None => emit(
+            let base = source.source.ok_or("missing range source")?;
+            if source.indirect {
+                let array = new_place(builder);
+                emit(
                     builder,
                     node,
-                    InstructionKind::IndexValue {
-                        target,
-                        base: source.source,
-                        index,
-                        ok: Option::None,
-                    },
-                )?,
+                    InstructionKind::DereferencePlace { target: array, pointer: base },
+                )?;
+                let indexed = new_place(builder);
+                emit(
+                    builder,
+                    node,
+                    InstructionKind::IndexPlace { target: indexed, base: array, index },
+                )?;
+                emit(builder, node, InstructionKind::Load { target, source: indexed })?
+            } else {
+                emit(
+                    builder,
+                    node,
+                    InstructionKind::IndexValue { target, base, index, ok: Option::None },
+                )?
             }
             Result::Ok(RangeIterationValue { width: Option::None, value: Option::Some(target) })
         },
@@ -4030,7 +4035,14 @@ fn lower_range(
     label: Option[string],
 ) -> Result[(), string] {
     let define = token == ":=";
-    match lower_range_source(builder, expression)? {
+    let value = match value {
+        Some(id) => match node_kind(builder, id) {
+            syntax::SyntaxKind::Ident { name, .. } if name == "_" => Option::None,
+            _ => value,
+        },
+        None => Option::None,
+    };
+    match lower_range_source(builder, expression, value.is_some())? {
         LoweredRangeSource::Map { source, key_type, value_type } => lower_map_range(
             builder,
             node,
