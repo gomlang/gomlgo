@@ -659,87 +659,105 @@ fn sequential_single_operation(
     current: bytecode::Instruction,
 ) -> SequentialOperation {
     match current.kind {
-        bytecode::InstructionKind::IndexPlace { target, base, index } if target.value >= 0
+        bytecode::InstructionKind::IndexPlace { target, base, index } => if target.value >= 0
             && target.value < function.place_count
             && base.value >= 0
             && base.value < function.place_count
-            && sequential_integer_register(world, function, index) => SequentialOperation {
-            kind: 24,
-            place: target.value,
-            source: base.value,
-            target: index.value,
+            && sequential_integer_register(world, function, index) {
+            return SequentialOperation {
+                kind: 24,
+                place: target.value,
+                source: base.value,
+                target: index.value,
+            }
         },
-        bytecode::InstructionKind::Load { target, source } if target.value >= 0
+        bytecode::InstructionKind::Load { target, source } => if target.value >= 0
             && target.value < function.register_types.len()
             && source.value >= 0
-            && source.value < function.place_count => SequentialOperation {
-            kind: 25,
-            place: source.value,
-            source: 0,
-            target: target.value,
+            && source.value < function.place_count {
+            return SequentialOperation {
+                kind: 25,
+                place: source.value,
+                source: 0,
+                target: target.value,
+            }
         },
-        bytecode::InstructionKind::Store { target, value } if target.value >= 0
+        bytecode::InstructionKind::Store { target, value } => if target.value >= 0
             && target.value < function.place_count
             && value.value >= 0
-            && value.value < function.register_types.len() => SequentialOperation {
-            kind: 26,
-            place: target.value,
-            source: value.value,
-            target: 0,
+            && value.value < function.register_types.len() {
+            return SequentialOperation {
+                kind: 26,
+                place: target.value,
+                source: value.value,
+                target: 0,
+            }
         },
-        bytecode::InstructionKind::LocalPlace { target, local } if target.value >= 0
+        bytecode::InstructionKind::LocalPlace { target, local } => if target.value >= 0
             && target.value < function.place_count
             && local.value >= 0
-            && local.value < function.locals.len() => SequentialOperation {
-            kind: 27,
-            place: target.value,
-            source: local.value,
-            target: 0,
+            && local.value < function.locals.len() {
+            return SequentialOperation {
+                kind: 27,
+                place: target.value,
+                source: local.value,
+                target: 0,
+            }
         },
-        bytecode::InstructionKind::Unary { target, op: bytecode::UnaryOp::Not, operand } if target.value
+        bytecode::InstructionKind::Unary { target, op: bytecode::UnaryOp::Not, operand } => if target.value
             >= 0
             && target.value < function.register_types.len()
-            && sequential_boolean_register(world, function, operand) => SequentialOperation {
-            kind: 28,
-            place: 0,
-            source: operand.value,
-            target: target.value,
+            && sequential_boolean_register(world, function, operand) {
+            return SequentialOperation {
+                kind: 28,
+                place: 0,
+                source: operand.value,
+                target: target.value,
+            }
         },
-        bytecode::InstructionKind::IndexValue { target, base, index, ok: None } if target.value >= 0
+        bytecode::InstructionKind::IndexValue { target, base, index, ok: None } => if target.value
+            >= 0
             && target.value < function.register_types.len()
             && base.value >= 0
             && base.value < function.register_types.len()
             && (sequential_boolean_register(world, function, target)
                 || sequential_integer_register(world, function, target))
-            && sequential_integer_register(world, function, index) => SequentialOperation {
-            kind: 29,
-            place: base.value,
-            source: index.value,
-            target: target.value,
+            && sequential_integer_register(world, function, index) {
+            return SequentialOperation {
+                kind: 29,
+                place: base.value,
+                source: index.value,
+                target: target.value,
+            }
         },
-        bytecode::InstructionKind::Convert { target, source, type_id } if !uses.scalar_locals.is_empty()
+        bytecode::InstructionKind::Convert { target, source, type_id } => if !uses.scalar_locals.is_empty()
             && sequential_integer_register(world, function, source)
             && sequential_integer_register(world, function, target)
-            && function.register_types[target.value].value == type_id.value => SequentialOperation {
-            kind: 70,
-            place: 0,
-            source: source.value,
-            target: target.value,
+            && function.register_types[target.value].value == type_id.value {
+            return SequentialOperation {
+                kind: 70,
+                place: 0,
+                source: source.value,
+                target: target.value,
+            }
         },
-        bytecode::InstructionKind::CloneLocal { local } if local.value >= 0
-            && local.value < function.locals.len() => SequentialOperation {
-            kind: if local.value < uses.scalar_locals.len()
-                && uses.scalar_locals[local.value].width > 0 {
-                47
-            } else {
-                30
-            },
-            place: 0,
-            source: local.value,
-            target: 0,
+        bytecode::InstructionKind::CloneLocal { local } => if local.value >= 0
+            && local.value < function.locals.len() {
+            return SequentialOperation {
+                kind: if local.value < uses.scalar_locals.len()
+                    && uses.scalar_locals[local.value].width > 0 {
+                    47
+                } else {
+                    30
+                },
+                place: 0,
+                source: local.value,
+                target: 0,
+            }
         },
-        _ => sequential_fallback(),
+        _ => {},
     }
+    sequential_fallback()
 }
 
 fn sequential_super_operation(
