@@ -140,6 +140,7 @@ struct DeferredFunctionBody {
     start: isize,
     iota_value: isize,
     body_checked: bool,
+    needs_refresh: bool,
     emitted: bool,
     diagnostics: Vec[CheckDiagnostic],
 }
@@ -5940,6 +5941,7 @@ fn defer_function_body(
             start: node_start(state, body),
             iota_value,
             body_checked: false,
+            needs_refresh: false,
             emitted: false,
             diagnostics: Vec::new(),
         },
@@ -5969,7 +5971,18 @@ fn check_deferred_function_body_early(
         pending_statuses.push(pending.status)
     }
     let diagnostics_start = state.diagnostics.len();
+    let uses_start = state.info.uses.len();
     check_function_body(state, signature_node, signature, body);
+    for index in uses_start..state.info.uses.len() {
+        if let Some(object) = state.info.uses[index].object {
+            if let Some(pending) = pending_value_index(state, object) {
+                if state.pending_values[pending].status == 1 {
+                    state.deferred_function_bodies[deferred_index].needs_refresh = true;
+                    break
+                }
+            }
+        }
+    }
     for index in 0..state.pending_values.len() {
         if state.pending_values[index].constant_declaration && pending_statuses[index] == 0
             && state.pending_values[index].status != 0 {
@@ -6012,13 +6025,16 @@ fn check_deferred_function_bodies(state: CheckState) -> () {
 
 fn refresh_deferred_function_body_facts(state: CheckState) -> () {
     for deferred in state.deferred_function_bodies {
+        if !deferred.needs_refresh {
+            continue
+        }
         let mut local_alias_body = false;
         for body in state.deferred_local_alias_bodies {
             if body.value == deferred.body.value {
                 local_alias_body = true;
             }
         }
-        if deferred.body_checked && !local_alias_body {
+        if !local_alias_body {
             let diagnostics_start = state.diagnostics.len();
             let scopes_start = state.info.scopes.len();
             let defs_start = state.info.defs.len();
