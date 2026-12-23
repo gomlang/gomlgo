@@ -877,3 +877,36 @@ fn repeated_recovery_preserves_the_parser_diagnostic_limit() -> () {
     testing::assert_eq(limit.offset, bytes::Bytes::from_string(prefix).len());
     assert_streamed_diagnostics(source)
 }
+
+#[test]
+fn reports_malformed_headers_and_declaration_boundaries() -> () {
+    for source in[
+        "ignored",
+        "func main() {}",
+        "not package source\nvar _ := 1",
+        "package p\nreturn nil\nfunc f() {}\nvar _ := 0",
+        "package p\nfunc f() int\n{ return 0 }\nfunc g(); {}",
+        "package p\nvar (;)\ntype (;)\nconst (;)\n",
+        "package p\nimport (;\"fmt\")\nimport (\"io\";;)\n",
+        "package p\nimport (42; 3.14; 0.5i; 'x')\n",
+        "package p\nimport x y",
+        "package p\nimport (var x string)",
+    ] {
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn preserves_error_positions_in_incomplete_functions() -> () {
+    for source in[
+        "func f() { go func() { g()\n   ",
+        "func f() { defer func() {\n",
+        "func f(() {}\nfunc g(x int) {}",
+        "type A [string\nfunc (m *A) String() string {}",
+    ] {
+        let source = "package p\n" + source;
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
