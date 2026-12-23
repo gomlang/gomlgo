@@ -41,3 +41,8 @@ fn heap_storage_keeps_identity_without_retaining_values_in_the_cell_arena() -> (
 fn preserves_heap_pointers_across_calls_reslicing_and_growth() -> () {
     assert_matches_go("heap_storage")
 }
+
+#[test]
+fn copies_overlapping_boolean_slices_and_traps_impossible_allocations() -> () {
+    assert_matches_go("primitive_storage")
+}
