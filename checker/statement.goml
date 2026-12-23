@@ -1326,6 +1326,11 @@ fn check_return(
         if actual[index].type_id.value != state.world.invalid.value
             && expected[index].type_id.value != state.world.invalid.value
             && !argument_assignable(state, actual[index], expected[index].type_id) {
+            let result_node = if result_nodes.len() == 1 {
+                result_nodes[0]
+            } else {
+                result_nodes[index]
+            };
             let implementation_detail = interface_implementation_detail(
                 state,
                 actual[index].type_id,
@@ -1333,8 +1338,8 @@ fn check_return(
             );
             diagnostic(
                 state,
-                result_nodes[index],
-                "cannot use " + operand_string(state, result_nodes[index], actual[index]) + " as "
+                result_node,
+                "cannot use " + operand_string(state, result_node, actual[index]) + " as "
                     + diagnostic_type_string(state, expected[index].type_id)
                     + " value in return statement"
                     + if implementation_detail == "" {
