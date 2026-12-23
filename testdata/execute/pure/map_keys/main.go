@@ -41,6 +41,8 @@ func main() {
 	println(len(m), m[nil], m["s"], m[7])
 	zero := 0.0
 	nan := zero / zero
+	m[11] = 42
+	m[[1]int{11}] = 43
 	for i := 0; i < 128; i++ {
 		m[nan] = i
 		m[complex(nan, zero)] = i
@@ -54,7 +56,9 @@ func main() {
 	for _, n := range m {
 		total += n
 	}
-	println(len(m), total, ok)
+	println(len(m), total, ok, m[11], m[[1]int{11}])
+	delete(m, 11)
+	delete(m, [1]int{11})
 	m[record{zero, 1}] = 5
 	m[record{-zero, 1}] = 7
 	println(len(m), m[record{zero, 1}])

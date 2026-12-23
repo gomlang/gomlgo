@@ -10,8 +10,7 @@ fn map_mutation_and_range_match_go() -> () {
     assert_matches_go("map_sparse")
 }
 
-#[test]
-fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
+fn new_test_int_map() -> (VmState, isize, Value) {
     let program = load_bytecode("maps");
     let int_type = testing::expect_some(go_types::basic_type(program.world, "int"), "missing int");
     let map_type = go_types::add_type(
@@ -24,6 +23,12 @@ fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
     );
     let id = state.maps.len();
     let map = testing::expect_ok(new_map(state, map_type, 0), "map creation failed");
+    (state, id, map)
+}
+
+#[test]
+fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
+    let (state, id, map) = new_test_int_map();
     let key = integer_value(42.to_u64(), 64, true);
     for index in 0..1000 {
         let value = integer_value(index.to_u64(), 64, true);
@@ -105,4 +110,41 @@ fn empty_map_range_does_not_materialize_zero_elements() -> () {
 #[test]
 fn scheduled_map_range_matches_go() -> () {
     assert_matches_go("map_scheduled")
+}
+
+#[test]
+fn map_iterator_skips_replacements_after_delete_and_clear() -> () {
+    let (state, id, _) = new_test_int_map();
+    let call = frame_for_call(
+        state,
+        state.program.functions[state.program.main.value],
+        Vec::new(),
+        Vec::new(),
+        Option::None,
+        false,
+    );
+    testing::assert_eq(call.error, "");
+    let frame = call.frame;
+    let a = integer_value(11.to_u64(), 64, true);
+    let b = integer_value(5.to_u64(), 64, true);
+    testing::assert_ok(map_set(state, id, a, b));
+    testing::assert_ok(map_set(state, id, b, a));
+    let first = testing::expect_ok(new_map_iterator(state, frame, 0, id), "iterator failed");
+    let entry = testing::expect_some(
+        testing::expect_ok(map_iterator_next(state, frame, first), "first entry failed"),
+        "missing first entry",
+    );
+    testing::assert_ok(map_delete(state, id, entry.0));
+    testing::assert_ok(map_delete(state, id, entry.1));
+    testing::assert_ok(map_set(state, id, entry.0, entry.1));
+    testing::assert(
+        testing::expect_ok(map_iterator_next(state, frame, first), "next failed").is_none(),
+    );
+    let second = testing::expect_ok(new_map_iterator(state, frame, 0, id), "iterator failed");
+    testing::assert_ok(clear_map(state, id));
+    testing::assert_ok(map_set(state, id, entry.0, entry.1));
+    testing::assert(
+        testing::expect_ok(map_iterator_next(state, frame, second), "next failed").is_none(),
+    );
+    testing::assert_eq(frame.map_iterators.len(), 1)
 }
