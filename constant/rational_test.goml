@@ -54,3 +54,41 @@ fn normalized_rationals_have_independent_numerators_and_denominators() -> () {
     testing::assert_eq(rational_to_string(rational_add(half, half)), "1");
     testing::assert_eq(rational_to_string(rational_sub(half, half)), "0")
 }
+
+#[test]
+fn rational_word_products_and_sums_preserve_full_precision() -> () {
+    let x = make_rational("4294967295", "4294967294");
+    let y = make_rational("4294967294", "4294967293");
+    testing::assert_eq(
+        rational_to_string(rational_add(x, y)),
+        "36893488113059364871/18446744052234715142",
+    );
+    testing::assert_eq(rational_to_string(rational_sub(x, y)), "-1/18446744052234715142");
+    testing::assert_eq(rational_to_string(rational_sub(y, x)), "1/18446744052234715142");
+    testing::assert_eq(rational_to_string(rational_mul(x, y)), "4294967295/4294967293");
+    testing::assert_eq(
+        rational_to_string(testing::expect_ok(rational_div(x, rational_neg(y)), "division failed")),
+        "-18446744056529682435/18446744056529682436",
+    );
+    testing::assert(rational_compare(x, y) < 0);
+    testing::assert(rational_compare(rational_neg(x), rational_neg(y)) > 0);
+    testing::assert_eq(
+        rational_to_string(make_rational("18446744073709551615", "18446744073709551612")),
+        "6148914691236517205/6148914691236517204",
+    )
+}
+
+#[test]
+fn rational_zero_and_cancellation_keep_a_unit_denominator() -> () {
+    let x = make_rational("-17", "23");
+    let zero = rational_zero();
+    testing::assert_eq(rational_to_string(rational_add(zero, x)), "-17/23");
+    testing::assert_eq(rational_to_string(rational_sub(zero, x)), "17/23");
+    testing::assert_eq(rational_to_string(rational_add(x, rational_neg(x))), "0");
+    testing::assert_eq(rational_to_string(rational_mul(zero, x)), "0");
+    testing::assert_eq(
+        rational_to_string(testing::expect_ok(rational_div(zero, x), "division failed")),
+        "0",
+    );
+    testing::assert(rational_div(x, zero).is_err())
+}
