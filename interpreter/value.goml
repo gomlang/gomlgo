@@ -624,6 +624,17 @@ fn local_aggregate(type_id: go_types::TypeId, elements: Vec[Value]) -> Value {
     Value::Local(LocalValue::Aggregate { type_id, elements, host, writable: Option::None })
 }
 
+fn writable_aggregate(type_id: go_types::TypeId, elements: Vec[Value]) -> Value {
+    Value::Local(
+        LocalValue::Aggregate {
+            type_id,
+            elements,
+            host: false,
+            writable: Option::Some(Ref::new(true)),
+        },
+    )
+}
+
 pub fn copy_value(value: Value) -> Value {
     match value {
         Value::Local(LocalValue::Aggregate { type_id, elements, host, writable }) => if host {

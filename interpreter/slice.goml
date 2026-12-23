@@ -194,10 +194,55 @@ fn copy_storage[T](
     }
 }
 
-fn copy_primitive_slice(memory: Memory, destination: SliceValue, source: SliceValue, count: isize) -> Option[
+fn writable_slice_values(memory: Memory, place: Place, storage: LocalValue) -> Option[
+    MutSlice[Value],
+] {
+    match storage {
+        LocalValue::SliceBacking(elements) => Option::Some(elements.as_mut_slice()),
+        LocalValue::Aggregate { type_id, elements, host: false, writable } if projection_count(
+            place.projections,
+        )
+            == 0 => {
+            if let Some(active) = writable {
+                if active.get() {
+                    return Option::Some(elements.as_mut_slice())
+                }
+            }
+            let updated = elements.as_slice().to_vec();
+            set_cell_value(memory, place.root, writable_aggregate(type_id, updated));
+            Option::Some(updated.as_mut_slice())
+        },
+        _ => Option::None,
+    }
+}
+
+fn plain_slice_values(storage: LocalValue, start: isize, count: isize) -> Option[Slice[Value]] {
+    match storage {
+        LocalValue::SliceBacking(elements) => {
+            let values = elements.slice_checked(start, start + count)?;
+            for element in values {
+                if contains_host(element) {
+                    return Option::None
+                }
+            }
+            Option::Some(values)
+        },
+        LocalValue::Aggregate { elements, host: false, .. } => elements.slice_checked(
+            start,
+            start + count,
+        ),
+        _ => Option::None,
+    }
+}
+
+fn copy_direct_slice(memory: Memory, destination: SliceValue, source: SliceValue, count: isize) -> Option[
     isize,
 ] {
-    let target = direct_backing(memory, destination.backing?)?;
+    if count == 0 {
+        return Option::Some(0)
+    }
+    let backing = destination.backing?;
+    let target = direct_backing(memory, backing)?;
     let data = direct_backing(memory, source.backing?)?;
     match (target, data) {
         (LocalValue::ZeroBacking { .. }, _) | (_, LocalValue::ZeroBacking { .. }) => Option::Some(
@@ -231,6 +276,15 @@ fn copy_primitive_slice(memory: Memory, destination: SliceValue, source: SliceVa
             source.offset,
             count,
         ),
+        (LocalValue::Aggregate { .. }, _) | (LocalValue::SliceBacking(_), _) => {
+            let values = plain_slice_values(data, source.offset, count)?;
+            let storage = writable_slice_values(memory, backing, target)?;
+            if storage.copy_from(destination.offset, values) {
+                Option::Some(count)
+            } else {
+                Option::None
+            }
+        },
         _ => Option::None,
     }
 }

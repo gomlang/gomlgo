@@ -3271,7 +3271,7 @@ fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Resul
             } else {
                 destination.length
             };
-            if let Some(copied) = copy_primitive_slice(state.memory, destination, value, count) {
+            if let Some(copied) = copy_direct_slice(state.memory, destination, value, count) {
                 return Result::Ok(copied)
             }
             slice_values(state.memory, value, count)?
@@ -3683,13 +3683,6 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             clear_numeric(storage, value.offset, value.offset + value.length);
             Result::Ok(())
         },
-        Value::Local(LocalValue::SliceBacking(elements)) => {
-            let zero = runtime_zero_value(state, value.element_type)?;
-            for index in value.offset..value.offset + value.length {
-                elements[index] = copy_value(zero);
-            }
-            Result::Ok(())
-        },
         Value::Local(LocalValue::ByteBacking(elements)) => {
             elements.sub(value.offset, value.offset + value.length).fill(0.to_u8());
             Result::Ok(())
@@ -3702,8 +3695,18 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             elements.sub(value.offset, value.offset + value.length).fill(false);
             Result::Ok(())
         },
-        _ => {
+        backing => {
             let zero = runtime_zero_value(state, value.element_type)?;
+            if !contains_host(zero) {
+                if let Value::Local(storage) = backing {
+                    if let Some(elements) = writable_slice_values(state.memory, place, storage) {
+                        elements.sub(value.offset, value.offset + value.length).fill(
+                            copy_value(zero),
+                        );
+                        return Result::Ok(())
+                    }
+                }
+            }
             let values: Vec[Value] = Vec::with_capacity(value.length);
             for _ in 0..value.length {
                 values.push(zero)

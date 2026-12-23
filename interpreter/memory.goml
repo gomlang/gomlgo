@@ -502,22 +502,10 @@ fn store_projection(
                     }
                 }
             }
-            let updated: Vec[Value] = Vec::with_capacity(elements.len());
-            for element in elements {
-                updated.push(element)
-            }
+            let updated = elements.as_slice().to_vec();
             updated[index] = replacement;
             if reusable {
-                return Result::Ok(
-                    Value::Local(
-                        LocalValue::Aggregate {
-                            type_id,
-                            elements: updated,
-                            host: false,
-                            writable: Option::Some(Ref::new(true)),
-                        },
-                    ),
-                )
+                return Result::Ok(writable_aggregate(type_id, updated))
             }
             Result::Ok(local_aggregate(type_id, updated))
         },
