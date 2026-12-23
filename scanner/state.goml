@@ -349,6 +349,10 @@ pub fn new_cursor(source: bytes::Bytes) -> Scanner {
     scanner_new(source.to_vec())
 }
 
+pub fn new_header_cursor(source: bytes::Bytes) -> Scanner {
+    scanner_at_start(source.to_vec(), Option::None)
+}
+
 pub fn next_token(cursor: Scanner) -> gomlgo::token::Token {
     scan_one(cursor)
 }
@@ -379,7 +383,7 @@ pub fn scan_bytes(source: bytes::Bytes) -> ScanResult {
 }
 
 pub fn leading_comments(source: bytes::Bytes) -> Vec[string] {
-    let scanner = scanner_at_start(source.to_vec(), Option::None);
+    let scanner = new_header_cursor(source);
     let result: Vec[string] = Vec::new();
     let mut finished = false;
     while !finished {
@@ -395,7 +399,7 @@ pub fn leading_comments(source: bytes::Bytes) -> Vec[string] {
 }
 
 pub fn package_name_bytes(source: bytes::Bytes) -> string {
-    let scanner = scanner_at_start(source.to_vec(), Option::None);
+    let scanner = new_header_cursor(source);
     let mut package_seen = false;
     while true {
         let value = scan_one(scanner);
@@ -411,7 +415,7 @@ pub fn package_name_bytes(source: bytes::Bytes) -> string {
 }
 
 pub fn import_literals(source: bytes::Bytes) -> Vec[string] {
-    let scanner = scanner_at_start(source.to_vec(), Option::None);
+    let scanner = new_header_cursor(source);
     let result: Vec[string] = Vec::new();
     let mut package_seen = false;
     let mut active = false;

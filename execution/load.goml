@@ -262,7 +262,8 @@ fn check_package_order(
                 Some(prepared) => prepared,
                 None => {
                     let files = match entry_sources {
-                        Some(files) if package_path == listed.root_path => files,
+                        Some(files) if package_path == listed.root_path
+                            && matches_entry_sources(package_value, files) => files,
                         _ => package_sources(package_value)?,
                     };
                     let prepared = checker::prepare_package(
@@ -385,7 +386,7 @@ fn header_token(cursor: scanner::Scanner) -> token::Kind {
 
 fn import_free_sources(files: Vec[checker::SourceFile]) -> bool {
     for file in files {
-        let cursor = scanner::new_cursor(file.source);
+        let cursor = scanner::new_header_cursor(file.source);
         if !token::equal(header_token(cursor), token::Kind::Package)
             || !token::equal(header_token(cursor), token::Kind::Ident)
             || !token::equal(header_token(cursor), token::Kind::Semicolon) {
@@ -402,19 +403,36 @@ fn import_free_sources(files: Vec[checker::SourceFile]) -> bool {
     true
 }
 
-fn load_import_free_entry(
+enum EntryProbe {
+    Loaded(ExecutionLoadResult),
+    ListDependencies(Option[Vec[checker::SourceFile]]),
+}
+
+fn matches_entry_sources(entry: GoListPackage, files: Vec[checker::SourceFile]) -> bool {
+    if files.is_empty() || entry.go_files.len() != files.len() {
+        return false
+    }
+    for index in 0..files.len() {
+        if files[index].name != path::join(entry.directory, entry.go_files[index]) {
+            return false
+        }
+    }
+    true
+}
+
+fn probe_entry(
     config: ExecutionConfig,
     toolchain: GoToolchain,
     directory: string,
     patterns: Vec[string],
     workspace: Option[string],
-) -> Option[ExecutionLoadResult] {
+) -> EntryProbe {
     let explicit = if workspace.is_none() {
         let Ok(files) = read_sources(directory, patterns) else {
-            return Option::None
+            return EntryProbe::ListDependencies(Option::None)
         };
         if !import_free_sources(files) {
-            return Option::None
+            return EntryProbe::ListDependencies(Option::Some(files))
         }
         Option::Some(files)
     } else {
@@ -428,37 +446,28 @@ fn load_import_free_entry(
         workspace,
         "-find",
     ) else {
-        return Option::None
+        return EntryProbe::ListDependencies(explicit)
     };
     if listed.packages.len() != 1 || listed.packages[0].standard {
-        return Option::None
+        return EntryProbe::ListDependencies(explicit)
     }
     let entry = listed.packages[0];
     let files = match explicit {
-        Some(files) => {
-            if entry.directory != directory || entry.go_files.len() != patterns.len() {
-                return Option::None
-            }
-            for index in 0..patterns.len() {
-                if entry.go_files[index] != patterns[index] {
-                    return Option::None
-                }
-            }
-            files
-        },
+        Some(files) if matches_entry_sources(entry, files) => files,
+        Some(_) => return EntryProbe::ListDependencies(Option::None),
         None => {
             let Ok(files) = package_sources(entry) else {
-                return Option::None
+                return EntryProbe::ListDependencies(Option::None)
             };
             if !import_free_sources(files) {
-                return Option::None
+                return EntryProbe::ListDependencies(Option::Some(files))
             }
             files
         },
     };
     match load_checked_packages(config, listed, Option::Some(files)) {
-        Ok(result) if result.program.is_some() => Option::Some(result),
-        _ => Option::None,
+        Ok(result) if result.program.is_some() => EntryProbe::Loaded(result),
+        _ => EntryProbe::ListDependencies(Option::Some(files)),
     }
 }
 
@@ -474,7 +483,11 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
     let names: Vec[string] = Vec::with_capacity(files.len());
     let seen: HashMap[string, bool] = HashMap::new();
     for file in files {
-        let canonical = fs::canonicalize(file).map_err(|error| error.to_string())?;
+        let canonical = if names.is_empty() {
+            first
+        } else {
+            fs::canonicalize(file).map_err(|error| error.to_string())?
+        };
         if path::parent(canonical) != Option::Some(directory) {
             return Result::Err("Go source files must be in the same directory")
         }
@@ -489,32 +502,22 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
         names.push(name)
     }
     let (toolchain, _, flags_empty) = discover_toolchain_in(config.go_binary, ".", true)?;
-    if flags_empty {
-        if let Some(result) = load_import_free_entry(
-            config,
-            toolchain,
-            directory,
-            names,
-            Option::None,
-        ) {
-            return Result::Ok(result)
+    let entry_sources = if flags_empty {
+        match probe_entry(config, toolchain, directory, names, Option::None) {
+            EntryProbe::Loaded(result) => return Result::Ok(result),
+            EntryProbe::ListDependencies(files) => files,
         }
-    }
+    } else {
+        Option::None
+    };
     let listed = list_go_files(config, toolchain, directory, names)?;
-    load_standard_imports(config, listed, "explicit-file")
-}
-
-fn load_standard_imports(config: ExecutionConfig, listed: GoListResult, mode: string) -> Result[
-    ExecutionLoadResult,
-    string,
-] {
     let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
     for package_value in listed.packages {
         if package_value.import_path != listed.root_path && !package_value.standard {
             diagnostics.push(
                 linker_diagnostic(
                     listed.root_path,
-                    mode + " execution does not support non-standard import "
+                    "explicit-file execution does not support non-standard import "
                         + package_value.import_path,
                 ),
             )
@@ -523,7 +526,7 @@ fn load_standard_imports(config: ExecutionConfig, listed: GoListResult, mode: st
     if !diagnostics.is_empty() {
         return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
     }
-    load_checked_packages(config, listed, Option::None)
+    load_checked_packages(config, listed, entry_sources)
 }
 
 pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
@@ -566,15 +569,16 @@ fn load_directory_packages(
         config.goarch = toolchain.host_goarch;
     }
     let patterns = Vec::from_array(["."]);
-    if let Some(result) = load_import_free_entry(
+    let entry_sources = match probe_entry(
         config,
         toolchain,
         directory,
         patterns,
         Option::Some(workspace),
     ) {
-        return Result::Ok(result)
-    }
+        EntryProbe::Loaded(result) => return Result::Ok(result),
+        EntryProbe::ListDependencies(files) => files,
+    };
     let listed = list_go_package_patterns(
         config,
         toolchain,
@@ -628,5 +632,5 @@ fn load_directory_packages(
     if !diagnostics.is_empty() {
         return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
     }
-    load_checked_packages(config, listed, Option::None)
+    load_checked_packages(config, listed, entry_sources)
 }
