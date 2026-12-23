@@ -159,8 +159,6 @@ struct MapValue {
 struct MapIterator {
     register: isize,
     map: isize,
-    key_type: go_types::TypeId,
-    value_type: go_types::TypeId,
     generation: isize,
     limit: isize,
     cursor: isize,
@@ -3620,20 +3618,14 @@ fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Resul
     Result::Ok(values.len())
 }
 
-fn map_types(world: go_types::World, type_id: go_types::TypeId) -> Result[
-    (go_types::TypeId, go_types::TypeId),
-    string,
-] {
-    match go_types::get_type(world, go_types::underlying(world, type_id)) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Map { key, value } }) => {
-            Result::Ok((key, value))
-        },
-        _ => Result::Err("map value has a non-map type"),
-    }
-}
-
 fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result[Value, string] {
-    let _ = map_types(state.program.world, type_id)?;
+    match go_types::get_type(
+        state.program.world,
+        go_types::underlying(state.program.world, type_id),
+    ) {
+        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Map { .. } }) => {},
+        _ => return Result::Err("map value has a non-map type"),
+    }
     let id = state.maps.len();
     let hint = if capacity > 0 && capacity <= 65536 {
         capacity
@@ -3974,14 +3966,10 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
     }
 }
 
-fn new_map_iterator(
-    state: VmState,
-    frame: Frame,
-    register: isize,
-    id: isize,
-    key_type: go_types::TypeId,
-    value_type: go_types::TypeId,
-) -> Result[isize, string] {
+fn new_map_iterator(state: VmState, frame: Frame, register: isize, id: isize) -> Result[
+    isize,
+    string,
+] {
     let (generation, limit) = if id < 0 {
         (0, 0)
     } else {
@@ -3995,15 +3983,7 @@ fn new_map_iterator(
             },
         )
     };
-    let iterator = MapIterator {
-        register,
-        map: id,
-        key_type,
-        value_type,
-        generation,
-        limit,
-        cursor: 0,
-    };
+    let iterator = MapIterator { register, map: id, generation, limit, cursor: 0 };
     for index in 0..frame.map_iterators.len() {
         if frame.map_iterators[index].register == register {
             frame.map_iterators[index] = iterator;
@@ -4016,7 +3996,7 @@ fn new_map_iterator(
 }
 
 fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
-    (Value, Value, bool),
+    Option[(Value, Value)],
     string,
 ] {
     if id < 0 || id >= frame.map_iterators.len() {
@@ -4040,18 +4020,12 @@ fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
             index += 1;
             if entry.generation <= iterator.generation {
                 frame.map_iterators[id].cursor = index;
-                return Result::Ok((entry.key, entry.value, true))
+                return Result::Ok(Option::Some((entry.key, entry.value)))
             }
         }
         frame.map_iterators[id].cursor = iterator.limit;
     }
-    Result::Ok(
-        (
-            runtime_zero_value(state, iterator.key_type)?,
-            runtime_zero_value(state, iterator.value_type)?,
-            false,
-        ),
-    )
+    Result::Ok(Option::None)
 }
 
 fn execute_size_builtin(
@@ -6940,9 +6914,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
         },
         bytecode::InstructionKind::MapIterInit { target, map } => match register(frame, map)? {
             Value::Local(LocalValue::Map(id)) => {
-                let map_type = state.program.functions[frame.function.value].register_types[map.value];
-                let types = map_types(state.program.world, map_type)?;
-                let iterator = new_map_iterator(state, frame, target.value, id, types.0, types.1)?;
+                let iterator = new_map_iterator(state, frame, target.value, id)?;
                 set_register(
                     frame,
                     target,
@@ -6956,12 +6928,16 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             _ => Result::Err("map iterator target is not a map"),
         },
         bytecode::InstructionKind::MapIterNext { key, value, ok, iterator } => {
-            let next = map_iterator_next(state, frame, integer_host(register(frame, iterator)?)?)?;
-            set_register(frame, key, next.0)?;
-            if let Some(target) = value {
-                set_register(frame, target, next.1)?
+            match map_iterator_next(state, frame, integer_register_index(frame, iterator)?)? {
+                Some((entry_key, entry_value)) => {
+                    set_register(frame, key, entry_key)?;
+                    if let Some(target) = value {
+                        set_register(frame, target, entry_value)?
+                    }
+                    set_register(frame, ok, state.true_value)
+                },
+                None => set_register(frame, ok, state.false_value),
             }
-            set_register(frame, ok, Value::Local(LocalValue::Bool(next.2)))
         },
         bytecode::InstructionKind::Call { results, target, arguments, variadic } => match target {
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Len) => {
