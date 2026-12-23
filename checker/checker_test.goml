@@ -2666,3 +2666,26 @@ fn reports_simple_cycles_at_the_earliest_member() -> () {
     check_source_diagnostics("package p\nvar Probe = Y\nvar X = Y\nvar Y = X\n");
     check_source_diagnostics("package p\nconst Probe = Y\nconst X = Y\nconst Y = X\n")
 }
+
+#[test]
+fn orders_assignment_errors_for_mixed_comma_ok_targets() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(x any, m map[int]bool, ch <-chan bool) {\n    var a int\n    a, ok := x.(bool)\n    a, found := m[2]\n    a, received := <-ch\n    var flag int\n    _, flag = x.(int)\n    a, undeclared = x.(bool)\n    a, extra := false, missing\n    _, _, _, _, _, _ = a, ok, found, received, flag, extra\n}\n",
+    )
+}
+
+#[test]
+fn checks_short_declaration_targets_before_their_initializers() -> () {
+    check_source_diagnostics(
+        "package p\nfunc id[T any](v T) T { return v }\nfunc f() {\n    var v int\n    v, v := false, 1\n    v, a := id, true\n    x, b := nil, 2\n    y, c := 1 << 70, 3\n    const locked = 1\n    locked, d := unknown, false\n    _, _, _, _, _, _, _ = v, a, x, b, y, c, d\n}\n",
+    )
+}
+
+#[test]
+fn infers_reused_function_targets_before_declaring_new_locals() -> () {
+    let result = check_source(
+        "package p\nvar v = \"outer\"\nfunc id[T any](value T) T { return value }\nfunc f() {\n    v, previous := 1, v\n    var fn func(int) int\n    fn, ok := id, true\n    var _ string = previous\n    var _ int = fn(v)\n    _ = ok\n}\n",
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    testing::assert_eq(result.info.instances.len(), 1)
+}
