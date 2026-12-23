@@ -70,3 +70,20 @@ fn compound_assignment_does_not_count_the_store_after_an_arithmetic_panic() -> (
     testing::assert_eq(error.message, "panic: runtime error: negative shift amount");
     compare_arithmetic_steps(program, 33)
 }
+
+#[test]
+fn local_arithmetic_loops_match_go_across_widths_and_mutating_bounds() -> () {
+    let program = load_bytecode("arithmetic_loop");
+    assert_program_matches_go("arithmetic_loop", program);
+    compare_arithmetic_steps(program, ARITHMETIC_LOOP)
+}
+
+#[test]
+fn local_arithmetic_loops_report_the_first_faulting_instruction() -> () {
+    compare_arithmetic_steps(load_bytecode("compound_fault"), ARITHMETIC_LOOP)
+}
+
+#[test]
+fn local_arithmetic_loops_preserve_intermediate_rounding_and_special_values() -> () {
+    check_float_bits("arithmetic_round")
+}

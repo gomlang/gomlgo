@@ -5,6 +5,7 @@ func divide() {
 	for i := 0; i < 3; i++ {
 		y--
 		x /= y
+		println(x)
 	}
 	println(x)
 }
