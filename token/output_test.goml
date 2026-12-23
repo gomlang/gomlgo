@@ -1,0 +1,29 @@
+package token;
+
+use std::testing;
+use std::text;
+
+#[test]
+fn appends_decimal_positions_without_overwriting_previous_text() -> () {
+    let buffer = text::StringBuilder::new();
+    let mut expected = "";
+    for value in[-100000, -1, 0, 1, 9, 10, 99, 100, 1024, 99999, 1234567890] {
+        buffer.values.push(b':');
+        append_offset(buffer, value);
+        expected = expected + ":" + value.to_string();
+        testing::assert_eq(buffer.finish(), expected)
+    }
+}
+
+#[test]
+fn preserves_token_literals_and_synthetic_semicolons_in_scan_output() -> () {
+    let buffer = text::StringBuilder::new();
+    append_scan_line(buffer, make(Kind::Ident, "π", 0, 2, false));
+    append_scan_line(buffer, make(Kind::Semicolon, "\n", 2, 2, true));
+    append_scan_line(buffer, make(Kind::Comment, "/* a\tb */", 3, 12, false));
+    append_scan_line(buffer, make(Kind::Eof, "", 12, 12, false));
+    testing::assert_eq(
+        buffer.finish(),
+        "IDENT\tπ\t0\t2\tfalse\n;\t\n\t2\t2\ttrue\nCOMMENT\t/* a\tb */\t3\t12\tfalse\nEOF\t\t12\t12\tfalse\n",
+    )
+}
