@@ -10,15 +10,22 @@ type numbers []int
 type entry struct{ Key any }
 type invalid struct{ Field []int }
 
+func report() {
+	err, ok := recover().(runtime.Error)
+	if ok {
+		println(err.Error())
+	} else {
+		println("missing runtime.Error")
+	}
+}
+
+func compare(key any) {
+	defer report()
+	println(key == key)
+}
+
 func check(key any, mode int) {
-	defer func() {
-		err, ok := recover().(runtime.Error)
-		if ok {
-			println(err.Error())
-		} else {
-			println("missing runtime.Error")
-		}
-	}()
+	defer report()
 	m := map[any]int{}
 	if mode >= 6 {
 		m = nil
@@ -48,6 +55,12 @@ func main() {
 	var cell atomic.Value
 	cell.Store([]int{3})
 	check(cell.Load(), 0)
+	compare(cell.Load())
+	compare(bytes.Buffer{})
+	cell.Store([]int(nil))
+	compare(cell.Load())
+	check(cell.Load(), 1)
+	check(cell.Load(), 5)
 	check([]int{}, 4)
 	check([]int{}, 5)
 	check([]int{}, 7)
