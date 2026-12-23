@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"sync"
+	"sync/atomic"
 )
 
 type CallbackInvocation struct {
@@ -179,15 +180,22 @@ type ChannelSelectResult struct {
 }
 
 type ChannelInvocation struct {
-	cases      []reflect.SelectCase
-	result     ChannelSelectResult
-	done       chan struct{}
-	cancel     chan struct{}
-	cancelOnce sync.Once
+	cases    []reflect.SelectCase
+	first    [1]reflect.SelectCase
+	result   ChannelSelectResult
+	done     sync.WaitGroup
+	finished atomic.Bool
+	cancel   chan struct{}
+	mu       sync.Mutex
+	started  bool
+	canceled bool
 }
 
 func NewChannelInvocation() any {
-	return reflect.ValueOf(&ChannelInvocation{done: make(chan struct{}), cancel: make(chan struct{})})
+	invocation := &ChannelInvocation{}
+	invocation.done.Add(1)
+	invocation.cases = invocation.first[:0]
+	return reflect.ValueOf(invocation)
 }
 
 func channelInvocationValue(value any) (*ChannelInvocation, bool) {
@@ -199,14 +207,23 @@ func channelInvocationValue(value any) (*ChannelInvocation, bool) {
 	return invocation, ok
 }
 
+func (invocation *ChannelInvocation) appendCase(item reflect.SelectCase) bool {
+	invocation.mu.Lock()
+	defer invocation.mu.Unlock()
+	if invocation.started {
+		return false
+	}
+	invocation.cases = append(invocation.cases, item)
+	return true
+}
+
 func ChannelInvocationAppendReceive(invocationValue any, channelValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
 	channel, valid := reflectedValue(channelValue)
 	if !ok || !valid || channel.Kind() != reflect.Chan || channel.Type().ChanDir() == reflect.SendDir {
 		return false
 	}
-	invocation.cases = append(invocation.cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: channel})
-	return true
+	return invocation.appendCase(reflect.SelectCase{Dir: reflect.SelectRecv, Chan: channel})
 }
 
 func ChannelInvocationAppendSend(invocationValue any, channelValue any, sendValue any) bool {
@@ -220,8 +237,7 @@ func ChannelInvocationAppendSend(invocationValue any, channelValue any, sendValu
 	if err != nil {
 		return false
 	}
-	invocation.cases = append(invocation.cases, reflect.SelectCase{Dir: reflect.SelectSend, Chan: channel, Send: converted})
-	return true
+	return invocation.appendCase(reflect.SelectCase{Dir: reflect.SelectSend, Chan: channel, Send: converted})
 }
 
 func ChannelInvocationCanWake(value any) bool {
@@ -229,6 +245,8 @@ func ChannelInvocationCanWake(value any) bool {
 	if !ok {
 		return false
 	}
+	invocation.mu.Lock()
+	defer invocation.mu.Unlock()
 	for _, item := range invocation.cases {
 		if item.Dir == reflect.SelectDefault || !item.Chan.IsNil() {
 			return true
@@ -243,6 +261,8 @@ func ChannelInvocationSendsTo(invocationValue any, channelValue any) bool {
 	if !ok || !valid || channel.Kind() != reflect.Chan || channel.IsNil() {
 		return false
 	}
+	invocation.mu.Lock()
+	defer invocation.mu.Unlock()
 	for _, item := range invocation.cases {
 		if item.Dir == reflect.SelectSend && item.Chan.Pointer() == channel.Pointer() {
 			return true
@@ -256,43 +276,137 @@ func ChannelInvocationAppendDefault(invocationValue any) bool {
 	if !ok {
 		return false
 	}
-	invocation.cases = append(invocation.cases, reflect.SelectCase{Dir: reflect.SelectDefault})
+	return invocation.appendCase(reflect.SelectCase{Dir: reflect.SelectDefault})
+}
+
+func (invocation *ChannelInvocation) selectCase(extra ...reflect.SelectCase) bool {
+	cases := invocation.cases
+	if len(extra) != 0 {
+		var small [4]reflect.SelectCase
+		size := len(cases) + len(extra)
+		if size <= len(small) {
+			cases = small[:size]
+		} else {
+			cases = make([]reflect.SelectCase, size)
+		}
+		n := copy(cases, invocation.cases)
+		copy(cases[n:], extra)
+	}
+	index, value, open := reflect.Select(cases)
+	if index >= len(invocation.cases) {
+		return false
+	}
+	invocation.result = ChannelSelectResult{Index: index, Value: value, Open: open, Ready: true}
 	return true
+}
+
+func (invocation *ChannelInvocation) tryReady() (ready bool) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			invocation.result.Panicked = true
+			invocation.result.PanicValue = recovered
+			ready = true
+		}
+	}()
+	n := len(invocation.cases)
+	first := invocation.cases[0]
+	if n == 1 || (n == 2 && first.Dir != reflect.SelectDefault && invocation.cases[1].Dir == reflect.SelectDefault) {
+		var committed bool
+		switch first.Dir {
+		case reflect.SelectSend:
+			committed = first.Chan.TrySend(first.Send)
+		case reflect.SelectRecv:
+			invocation.result.Value, invocation.result.Open = first.Chan.TryRecv()
+			committed = invocation.result.Value.IsValid()
+		case reflect.SelectDefault:
+			committed = true
+		}
+		if committed {
+			invocation.result.Index = 0
+		} else if n == 2 {
+			invocation.result.Index = 1
+		} else {
+			return false
+		}
+		invocation.result.Ready = true
+		return true
+	}
+	for _, item := range invocation.cases {
+		if item.Dir == reflect.SelectDefault {
+			return invocation.selectCase()
+		}
+	}
+	return invocation.selectCase(reflect.SelectCase{Dir: reflect.SelectDefault})
+}
+
+func (invocation *ChannelInvocation) finish() {
+	invocation.finished.Store(true)
+	invocation.done.Done()
+}
+
+func (invocation *ChannelInvocation) start() (ready, started bool) {
+	invocation.mu.Lock()
+	defer invocation.mu.Unlock()
+	if invocation.started || len(invocation.cases) == 0 {
+		return false, false
+	}
+	invocation.started = true
+	invocation.result.Index = -1
+	if invocation.canceled || invocation.tryReady() {
+		invocation.finish()
+		return true, true
+	}
+	invocation.cancel = make(chan struct{})
+	return false, true
 }
 
 func ChannelInvocationStart(queueValue any, invocationValue any) bool {
 	queue, ok := invocationQueueValue(queueValue)
 	invocation, valid := channelInvocationValue(invocationValue)
-	if !ok || !valid || len(invocation.cases) == 0 {
+	if !ok || !valid {
 		return false
 	}
 	if queue.Closed() {
 		return false
 	}
-	go func() {
-		invocation.result.Index = -1
-		completed := false
-		defer func() {
-			if !completed {
-				invocation.result.Panicked = true
-				invocation.result.PanicValue = recover()
-			}
-			close(invocation.done)
-			_ = queue.Submit(AsyncCompletion{Target: invocation})
-		}()
-		cases := append([]reflect.SelectCase{}, invocation.cases...)
-		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(invocation.cancel)})
-		cases = append(cases, reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(queue.closed)})
-		chosen, value, open := reflect.Select(cases)
-		if chosen < len(invocation.cases) {
-			invocation.result.Index = chosen
-			invocation.result.Value = value
-			invocation.result.Ready = true
-			invocation.result.Open = open
+	ready, started := invocation.start()
+	if !started {
+		return false
+	}
+	if ready {
+		completion := AsyncCompletion{Target: invocation}
+		select {
+		case queue.completions <- completion:
+		case <-queue.closed:
+		default:
+			go queue.Submit(completion)
 		}
-		completed = true
-	}()
+		return true
+	}
+	go invocation.waitForCase(queue)
 	return true
+}
+
+func (invocation *ChannelInvocation) waitForCase(queue *CompletionQueue) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			invocation.result.Panicked = true
+			invocation.result.PanicValue = recovered
+		}
+		invocation.finish()
+		_ = queue.Submit(AsyncCompletion{Target: invocation})
+	}()
+	select {
+	case <-invocation.cancel:
+		return
+	case <-queue.closed:
+		return
+	default:
+	}
+	invocation.selectCase(
+		reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(invocation.cancel)},
+		reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(queue.closed)},
+	)
 }
 
 func ChannelInvocationCancel(invocationValue any) bool {
@@ -300,9 +414,14 @@ func ChannelInvocationCancel(invocationValue any) bool {
 	if !ok {
 		return false
 	}
-	invocation.cancelOnce.Do(func() {
-		close(invocation.cancel)
-	})
+	invocation.mu.Lock()
+	if !invocation.canceled {
+		invocation.canceled = true
+		if invocation.cancel != nil {
+			close(invocation.cancel)
+		}
+	}
+	invocation.mu.Unlock()
 	return true
 }
 
@@ -311,26 +430,18 @@ func ChannelInvocationWait(invocationValue any) bool {
 	if !ok {
 		return false
 	}
-	<-invocation.done
+	invocation.done.Wait()
 	return true
 }
 
 func ChannelInvocationReady(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
-	if !ok {
-		return false
-	}
-	select {
-	case <-invocation.done:
-		return true
-	default:
-		return false
-	}
+	return ok && invocation.finished.Load()
 }
 
 func ChannelInvocationIndex(invocationValue any) int {
 	invocation, ok := channelInvocationValue(invocationValue)
-	if !ok {
+	if !ok || !invocation.finished.Load() {
 		return -1
 	}
 	return invocation.result.Index
@@ -338,7 +449,7 @@ func ChannelInvocationIndex(invocationValue any) int {
 
 func ChannelInvocationValue(invocationValue any) any {
 	invocation, ok := channelInvocationValue(invocationValue)
-	if !ok {
+	if !ok || !invocation.finished.Load() {
 		return reflect.Value{}
 	}
 	return invocation.result.Value
@@ -346,17 +457,17 @@ func ChannelInvocationValue(invocationValue any) any {
 
 func ChannelInvocationOpen(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
-	return ok && invocation.result.Open
+	return ok && invocation.finished.Load() && invocation.result.Open
 }
 
 func ChannelInvocationPanicked(invocationValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
-	return ok && invocation.result.Panicked
+	return ok && invocation.finished.Load() && invocation.result.Panicked
 }
 
 func ChannelInvocationPanic(invocationValue any) any {
 	invocation, ok := channelInvocationValue(invocationValue)
-	if !ok {
+	if !ok || !invocation.finished.Load() {
 		return reflect.Value{}
 	}
 	return ValueOf(invocation.result.PanicValue)
