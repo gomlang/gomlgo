@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-func exercise[T int8 | int | uint16 | bool | float32 | string](a, b, c T) {
+func exercise[T int8 | int | uint16 | bool | float32 | string | complex64 | complex128](a, b, c T) {
 	data := make([]T, 6, 9)
 	data[0], data[1], data[2], data[3] = a, b, c, b
 	ptr := &data[1]
@@ -33,10 +33,17 @@ func main() {
 	exercise[uint16](65535, 0, 1)
 	exercise[float32](1.2, 3, -4)
 	exercise[bool](false, true, false)
+	exercise[complex64](1+2i, -3+4i, 5-6i)
+	exercise[complex128](1-2i, -3-4i, 5+6i)
 	exercise[string]("a", "你好", "\x00\xff")
 	s := make([]float64, 3, 5)
 	s[0] = math.Float64frombits(0xfff0000000000123)
 	s[1] = math.Float64frombits(0x8000000000000000)
 	t := slices.Clip(s)
 	println(&s[0] == &t[0], math.Float64bits(t[0]), math.Float64bits(t[1]))
+	x := []complex128{complex(s[0], s[1]), 3 + 8i}
+	y := slices.Clip(x[0:1])
+	println(&x[0] == &y[0], math.Float64bits(real(y[0])), math.Float64bits(imag(y[0])))
+	y[0] = 4 - 9i
+	println(x[0] == 4-9i, x[1] == 3+8i)
 }
