@@ -202,3 +202,28 @@ fn scan_one(scanner: Scanner) -> token::Token {
     }
     scanned_token(kind, literal, start, end, synthetic)
 }
+
+fn block_separator(value: byte) -> bool {
+    match value {
+        b' ' | b'\n' | b'\t' | b'\r' | b';' | b',' | b':' | b'(' | b')' | b'[' | b']' => true,
+        b'+' | b'-' | b'*' | b'%' | b'&' | b'|' | b'^' | b'<' | b'>' | b'=' | b'!' | b'~' => true,
+        _ => false,
+    }
+}
+
+pub fn next_brace(cursor: Scanner) -> token::Token {
+    loop {
+        let current = cursor.current.get();
+        if current > 0 && current < 0x80 && block_separator(current.to_u8()) {
+            next(cursor);
+        } else if is_letter(current) {
+            let _ = scan_identifier(cursor);
+        } else {
+            let value = scan_one(cursor);
+            match value.kind {
+                Lbrace | Rbrace | Eof => return value,
+                _ => (),
+            }
+        }
+    }
+}

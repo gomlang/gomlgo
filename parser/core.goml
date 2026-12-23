@@ -24,7 +24,6 @@ struct Parser {
     scan_finished: Ref[bool],
     cursor: Ref[isize],
     buffer_offset: Ref[isize],
-    previous_end: Ref[isize],
     fuel: Ref[isize],
     nesting: Ref[isize],
     expr_level: Ref[isize],
@@ -82,7 +81,6 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
         ),
         cursor: Ref::new(0),
         buffer_offset: Ref::new(0),
-        previous_end: Ref::new(0),
         fuel: Ref::new(CURSOR_FUEL),
         nesting: Ref::new(0),
         expr_level: Ref::new(0),
@@ -202,8 +200,7 @@ fn advance(parser: Parser) -> token::Token {
         eof_token(parser)
     };
     if index < parser.tokens.len() {
-        parser.cursor.set(index + 1);
-        parser.previous_end.set(result.end)
+        parser.cursor.set(index + 1)
     }
     parser.fuel.set(CURSOR_FUEL);
     if parser.scanner_cursor.is_some() && parser.cursor.get() >= 64
