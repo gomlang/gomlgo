@@ -1284,7 +1284,19 @@ func ReadEmbeddedFile(directory, name string) (string, string) {
 	if !info.Mode().IsRegular() {
 		return "", "cannot embed irregular file " + name
 	}
-	data, err := io.ReadAll(file)
+	return readEmbeddedContents(file, info.Size())
+}
+
+func readEmbeddedContents(source io.Reader, size int64) (string, string) {
+	if size >= 32<<10 {
+		var output strings.Builder
+		output.Grow(int(min(size, 64<<20)))
+		if _, err := io.Copy(&output, source); err != nil {
+			return "", err.Error()
+		}
+		return output.String(), ""
+	}
+	data, err := io.ReadAll(source)
 	if err != nil {
 		return "", err.Error()
 	}
