@@ -56,6 +56,18 @@ extern fn native_int32_storage(value: HostValueRef) -> MutSlice[i32];
 #[go_ffi("gomlgo/nativebridge", "Uint64SliceStorage")]
 extern fn native_uint64_storage(value: HostValueRef) -> MutSlice[u64];
 
+#[go_ffi("gomlgo/nativebridge", "NewComplexStorageSlice")]
+extern fn new_complex64_slice(storage: MutSlice[i32], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewComplexStorageSlice")]
+extern fn new_complex128_slice(storage: MutSlice[u64], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "Complex64SliceStorage")]
+extern fn native_complex64_storage(value: HostValueRef) -> MutSlice[i32];
+
+#[go_ffi("gomlgo/nativebridge", "Complex128SliceStorage")]
+extern fn native_complex128_storage(value: HostValueRef) -> MutSlice[u64];
+
 fn element_address(backing: LocalValue, index: isize) -> u64 {
     match backing {
         LocalValue::StringBacking(elements) => string_slice_address(elements, index),
@@ -64,8 +76,14 @@ fn element_address(backing: LocalValue, index: isize) -> u64 {
         LocalValue::NumericBacking(storage) => match storage.buffer {
             NumericBuffer::Bits8(data) => byte_slice_address(data, index),
             NumericBuffer::Bits16(data) => uint16_slice_address(data, index),
-            NumericBuffer::Bits32(data) => int32_slice_address(data, index),
-            NumericBuffer::Bits64(data) => uint64_slice_address(data, index),
+            NumericBuffer::Bits32(data) => int32_slice_address(
+                data,
+                numeric_words(storage.layout, index),
+            ),
+            NumericBuffer::Bits64(data) => uint64_slice_address(
+                data,
+                numeric_words(storage.layout, index),
+            ),
         },
         _ => 0.to_u64(),
     }
@@ -94,6 +112,16 @@ fn shared_argument(memory: Memory, slice: SliceValue, key: string) -> Option[Hos
             NumericBuffer::Bits8(data) => new_int8_slice(data.sub_checked(start, end)?, length, key),
             NumericBuffer::Bits16(data) => new_uint16_slice(
                 data.sub_checked(start, end)?,
+                length,
+                key,
+            ),
+            NumericBuffer::Bits32(data) if storage.layout.kind == ScalarKind::Complex => new_complex64_slice(
+                data.sub_checked(start * 2, end * 2)?,
+                length,
+                key,
+            ),
+            NumericBuffer::Bits64(data) if storage.layout.kind == ScalarKind::Complex => new_complex128_slice(
+                data.sub_checked(start * 2, end * 2)?,
                 length,
                 key,
             ),
@@ -138,15 +166,19 @@ fn shared_result(
         }
         return Option::None
     }
-    let (width, signed, floating) = numeric_layout(kind)?;
-    let buffer = match width {
+    let layout = numeric_layout(kind)?;
+    let buffer = match layout.width {
+        64 if layout.kind == ScalarKind::Complex => NumericBuffer::Bits32(
+            native_complex64_storage(value),
+        ),
+        128 => NumericBuffer::Bits64(native_complex128_storage(value)),
         8 => NumericBuffer::Bits8(native_int8_storage(value)),
         16 => NumericBuffer::Bits16(native_uint16_storage(value)),
         32 => NumericBuffer::Bits32(native_int32_storage(value)),
         64 => NumericBuffer::Bits64(native_uint64_storage(value)),
         _ => return Option::None,
     };
-    let storage = NumericBacking { buffer, width, signed, floating };
+    let storage = NumericBacking { buffer, layout };
     if numeric_len(storage) == capacity {
         Option::Some(LocalValue::NumericBacking(storage))
     } else {

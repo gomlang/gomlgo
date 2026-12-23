@@ -355,7 +355,11 @@ fn no_scalar_layout() -> ScalarLayout {
 }
 
 fn scalar_layout(world: go_types::World, type_id: go_types::TypeId) -> ScalarLayout {
-    match basic_kind(world, type_id) {
+    basic_scalar_layout(basic_kind(world, type_id))
+}
+
+fn basic_scalar_layout(kind: Option[go_types::BasicKind]) -> ScalarLayout {
+    match kind {
         Some(go_types::BasicKind::Bool) | Some(go_types::BasicKind::UntypedBool) => {
             ScalarLayout { width: 1, signed: false, kind: ScalarKind::Boolean }
         },
@@ -3169,9 +3173,7 @@ fn string_to_slice(state: VmState, value: string, type_id: go_types::TypeId) -> 
     let elements = string_runes(value);
     let backing = NumericBacking {
         buffer: NumericBuffer::Bits32(elements),
-        width: 32,
-        signed: true,
-        floating: false,
+        layout: ScalarLayout { width: 32, signed: true, kind: ScalarKind::Integer },
     };
     Result::Ok(
         slice_with_backing(
