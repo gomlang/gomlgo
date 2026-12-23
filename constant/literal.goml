@@ -173,7 +173,7 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
     };
     let approximate = approximate.ok_or("exponent is too large")?;
     let binary_exponent = binary_float_mantissa_exponent(approximate);
-    if binary_exponent > -4096 && binary_exponent < 4096 {
+    if binary_exponent > -EXACT_EXPONENT_LIMIT && binary_exponent < EXACT_EXPONENT_LIMIT {
         if hexadecimal {
             Result::Ok(ConstValue::Rat(scaled_rational(magnitude, 2.to_u32(), scaled_exponent)?))
         } else {

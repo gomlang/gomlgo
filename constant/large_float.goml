@@ -18,6 +18,43 @@ pub struct BinaryFloat {
     pub negative: bool,
 }
 
+const EXACT_EXPONENT_LIMIT: isize = 4096;
+
+fn binary_integer(magnitude: Natural, exponent: isize, sign: isize) -> Option[BigInt] {
+    if exponent >= 0 {
+        Option::Some(integer_from_parts(sign, natural_shift_left(magnitude, exponent)))
+    } else if low_bits_nonzero(magnitude, -exponent) {
+        Option::None
+    } else {
+        Option::Some(integer_from_parts(sign, natural_shift_right(magnitude, -exponent)))
+    }
+}
+
+fn binary_float_to_integer(value: BinaryFloat) -> Option[BigInt] {
+    let exponent = binary_float_mantissa_exponent(value);
+    if exponent <= -EXACT_EXPONENT_LIMIT || exponent >= EXACT_EXPONENT_LIMIT {
+        return Option::None
+    }
+    let sign = if value.negative {
+        -1
+    } else {
+        1
+    };
+    if let Some(integer) = binary_integer(value.magnitude, value.exponent, sign) {
+        return Option::Some(integer)
+    }
+    let discarded = natural_bit_len(value.magnitude) - (BINARY_FLOAT_PRECISION - 4);
+    if discarded <= 0 || !low_bits_nonzero(value.magnitude, discarded) {
+        return Option::None
+    }
+    let truncated = natural_shift_right(value.magnitude, discarded);
+    let exponent = value.exponent + discarded;
+    match binary_integer(truncated, exponent, sign) {
+        Some(integer) => Option::Some(integer),
+        None => binary_integer(natural_add_small(truncated, 1.to_u32()), exponent, sign),
+    }
+}
+
 pub fn binary_float_copy(value: BinaryFloat) -> BinaryFloat {
     BinaryFloat {
         magnitude: natural_copy(value.magnitude),

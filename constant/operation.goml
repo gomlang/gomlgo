@@ -14,8 +14,8 @@ fn numeric_result(real: BigRat, imaginary: BigRat, complex: bool, floating: bool
             imaginary: rational_component(imaginary),
         }
     } else if floating {
-        if natural_bit_len(real.numerator.magnitude) < 4096
-            && natural_bit_len(real.denominator) < 4096 {
+        if natural_bit_len(real.numerator.magnitude) < EXACT_EXPONENT_LIMIT
+            && natural_bit_len(real.denominator) < EXACT_EXPONENT_LIMIT {
             ConstValue::Rat(real)
         } else {
             match binary_float_from_rational(real, binary_float_default_precision()) {
@@ -373,6 +373,11 @@ pub fn constant_shift_right(value: ConstValue, amount: isize) -> ConstValue {
 
 pub fn constant_compare(left: ConstValue, right: ConstValue) -> Option[isize] {
     if has_large_float(left) || has_large_float(right) {
+        if constant_sign(left) == Option::Some(0) {
+            return constant_sign(right).map(|sign| -sign)
+        } else if constant_sign(right) == Option::Some(0) {
+            return constant_sign(left)
+        }
         match (
             constant_to_binary_float(left, binary_float_default_precision()),
             constant_to_binary_float(right, binary_float_default_precision()),

@@ -183,14 +183,38 @@ fn parse_exact_rational(value: string) -> Option[BigRat] {
     }
 }
 
-fn parse_exact_component(value: string) -> Option[NumericComponent] {
-    match parse_exact_rational(value) {
-        Some(value) => Option::Some(NumericComponent::Rational(value)),
-        None => match parse_float_literal(value) {
-            Ok(value) => component_from_constant(value),
-            Err(_) => Option::None,
-        },
+fn parse_exact_float(value: string) -> Option[ConstValue] {
+    if let Some(rational) = parse_exact_rational(value) {
+        return Option::Some(ConstValue::Rat(rational))
     }
+    let negative = value.starts_with("-");
+    let literal = if negative {
+        value.byte_slice(1, value.byte_len())
+    } else {
+        value
+    };
+    let Ok(parsed) = parse_float_literal(literal) else {
+        return Option::None
+    };
+    let parsed = if literal.starts_with("0x.") {
+        match constant_to_binary_float(parsed, binary_float_default_precision()) {
+            Some(binary) => ConstValue::LargeFloat(binary),
+            None => parsed,
+        }
+    } else {
+        parsed
+    };
+    Option::Some(
+        if negative {
+            constant_neg(parsed)
+        } else {
+            parsed
+        },
+    )
+}
+
+fn parse_exact_component(value: string) -> Option[NumericComponent] {
+    component_from_constant(parse_exact_float(value)?)
 }
 
 fn parse_exact_complex(value: string) -> Option[(NumericComponent, NumericComponent)] {
@@ -222,13 +246,7 @@ pub fn constant_from_exact(kind: string, value: string) -> Option[ConstValue] {
             Err(_) => Option::None,
         },
         INT_EXACT_KIND => parse_exact_integer(value).map(|result| ConstValue::Int(result)),
-        FLOAT_EXACT_KIND => match parse_exact_rational(value) {
-            Some(result) => Option::Some(ConstValue::Rat(result)),
-            None => match parse_float_literal(value) {
-                Ok(result) => Option::Some(result),
-                Err(_) => Option::None,
-            },
-        },
+        FLOAT_EXACT_KIND => parse_exact_float(value),
         COMPLEX_EXACT_KIND => parse_exact_complex(value).map(
             |components| ConstValue::Complex { real: components.0, imaginary: components.1 },
         ),
@@ -253,6 +271,7 @@ pub fn constant_to_integer(value: ConstValue) -> Option[BigInt] {
     match value {
         ConstValue::Int(value) => Option::Some(value),
         ConstValue::Rat(value) => rational_to_integer(value),
+        ConstValue::LargeFloat(value) => binary_float_to_integer(value),
         ConstValue::Complex { real, imaginary } => if component_is_zero(imaginary) {
             constant_to_integer(component_to_constant(real))
         } else {
