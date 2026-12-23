@@ -5994,7 +5994,10 @@ pub fn check_package_with_requested_names(
     world: go_types::World,
     requested_names: Option[collections::IndexSet[string]],
 ) -> CheckResult {
-    go_types::set_alias_enabled(world, config.enable_alias);
+    check_prepared_package(prepare_package(config, input), world, requested_names)
+}
+
+pub fn prepare_package(config: CheckConfig, input: PackageInput) -> PreparedPackage {
     let diagnostics: Vec[CheckDiagnostic] = Vec::new();
     let syntax_sources: Vec[syntax::SourceFile] = Vec::new();
     let source_lengths: Vec[(string, isize)] = Vec::new();
@@ -6043,6 +6046,35 @@ pub fn check_package_with_requested_names(
             },
         )
     }
+    PreparedPackage {
+        config,
+        input,
+        syntax: syntax_package,
+        diagnostics,
+        source_lengths,
+        source_texts,
+    }
+}
+
+pub fn check_prepared_package_in_world(prepared: PreparedPackage, world: go_types::World) -> CheckResult {
+    check_prepared_package(prepared, world, Option::None)
+}
+
+fn check_prepared_package(
+    prepared: PreparedPackage,
+    world: go_types::World,
+    requested_names: Option[collections::IndexSet[string]],
+) -> CheckResult {
+    let config = prepared.config;
+    let input = prepared.input;
+    let syntax_package = prepared.syntax;
+    let source_lengths = prepared.source_lengths;
+    let source_texts = prepared.source_texts;
+    let diagnostics: Vec[CheckDiagnostic] = Vec::with_capacity(prepared.diagnostics.len());
+    for diagnostic in prepared.diagnostics {
+        diagnostics.push(diagnostic)
+    }
+    go_types::set_alias_enabled(world, config.enable_alias);
     let package_name = first_package_name(syntax_package);
     let package_id = go_types::add_package(world, input.path, package_name, world.universe, false);
     let package_scope = world.packages[package_id.value].scope;

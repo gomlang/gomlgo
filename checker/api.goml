@@ -39,6 +39,15 @@ pub struct PackageInput {
     pub files: Vec[SourceFile],
 }
 
+pub struct PreparedPackage {
+    config: CheckConfig,
+    input: PackageInput,
+    pub syntax: syntax::PackageSyntax,
+    pub diagnostics: Vec[CheckDiagnostic],
+    source_lengths: Vec[(string, isize)],
+    source_texts: Vec[(string, string)],
+}
+
 pub struct CheckDiagnostic {
     pub file: string,
     pub start: isize,
