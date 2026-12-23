@@ -106,3 +106,36 @@ func TestIndexedTypeInformationIsLossless(t *testing.T) {
 		t.Fatalf("expected batched information with shared types, got %d batches and %d types", batches, size)
 	}
 }
+
+func TestIndexedTypesHaveStableReferences(t *testing.T) {
+	input := encodedValue(t, typeCheckRequest{
+		PackagePath: "example/p", GoVersion: "go1.26",
+		Files: []typeCheckFileInput{{Name: "p.go", Source: `package p
+func mapValues[K comparable, V any](a map[K]V) []V {
+    var values []V
+    for _, v := range a {
+        values = append(values, v)
+    }
+    return values
+}
+func use(){
+    _ = mapValues(map[string]int32{"a":1})
+    _ = mapValues(map[uint64]struct{X byte}{})
+    _ = mapValues(map[int][]float64{1:{2,3}})
+}`}},
+		Config: typeCheckConfigInput{EnableAlias: true},
+	})
+	var first bytes.Buffer
+	if err := writeIndexedCheck(json.NewEncoder(&first), input); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		var next bytes.Buffer
+		if err := writeIndexedCheck(json.NewEncoder(&next), input); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(first.Bytes(), next.Bytes()) {
+			t.Fatal("type reference numbers changed")
+		}
+	}
+}
