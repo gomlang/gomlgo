@@ -122,14 +122,7 @@ pub fn constant_not(value: ConstValue) -> ConstValue {
 
 pub fn constant_bit_not_width(value: ConstValue, bits: isize) -> ConstValue {
     match constant_to_integer(value) {
-        Some(value) => if bits > 0 {
-            let mask = natural_sub(natural_shift_left(natural_one(), bits), natural_one()).unwrap_or(
-                natural_zero(),
-            );
-            ConstValue::Int(integer_xor(value, integer_from_parts(1, mask)))
-        } else {
-            ConstValue::Int(integer_not(value))
-        },
+        Some(value) => ConstValue::Int(integer_not_width(value, bits)),
         None => ConstValue::Unknown,
     }
 }

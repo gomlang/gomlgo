@@ -120,11 +120,64 @@ pub fn integer_shift_right(value: BigInt, amount: isize) -> BigInt {
 }
 
 fn minus_one_magnitude(value: BigInt) -> Natural {
-    natural_sub(value.magnitude, natural_one()).unwrap_or(natural_zero())
+    if value.magnitude.limbs.len() <= 2 {
+        return natural_from_uint64(natural_low64(value.magnitude) - 1.to_u64())
+    }
+    let limbs = natural_copy(value.magnitude).limbs;
+    for index in 0..limbs.len() {
+        if limbs[index] != 0.to_u32() {
+            limbs[index] -= 1.to_u32();
+            break
+        }
+        limbs[index] = ~0.to_u32();
+    }
+    normalized(limbs)
 }
 
 pub fn integer_not(value: BigInt) -> BigInt {
-    integer_sub(integer_neg(value), integer_one())
+    if value.sign < 0 {
+        integer_from_parts(1, minus_one_magnitude(value))
+    } else {
+        integer_from_parts(-1, natural_add_small(value.magnitude, 1.to_u32()))
+    }
+}
+
+fn integer_not_width(value: BigInt, bits: isize) -> BigInt {
+    if bits <= 0 {
+        return integer_not(value)
+    } else if bits <= 64 {
+        let word = natural_low64(value.magnitude);
+        let inverted = if value.sign < 0 {
+            word - 1.to_u64()
+        } else {
+            ~word
+        };
+        let mask = ~0.to_u64() >> (64 - bits);
+        return integer_from_parts(1, natural_from_uint64(inverted & mask))
+    }
+    let last = (bits - 1) / 32;
+    let limbs = if value.sign < 0 {
+        let result = minus_one_magnitude(value);
+        if result.limbs.len() <= last {
+            return integer_from_parts(1, result)
+        }
+        result.limbs.truncate(last + 1);
+        result.limbs
+    } else {
+        let result: Vec[u32] = Vec::with_capacity(last + 1);
+        for index in 0..last + 1 {
+            let limb = if index < value.magnitude.limbs.len() {
+                value.magnitude.limbs[index]
+            } else {
+                0.to_u32()
+            };
+            result.push(~limb)
+        }
+        result
+    };
+    let mask = ~0.to_u32() >> (31 - (bits - 1) % 32);
+    limbs[last] = limbs[last] & mask;
+    integer_from_parts(1, normalized(limbs))
 }
 
 pub fn integer_and(left: BigInt, right: BigInt) -> BigInt {
@@ -146,7 +199,21 @@ pub fn integer_and(left: BigInt, right: BigInt) -> BigInt {
 }
 
 pub fn integer_and_not(left: BigInt, right: BigInt) -> BigInt {
-    integer_and(left, integer_not(right))
+    if left.sign >= 0 && right.sign >= 0 {
+        integer_from_parts(1, natural_and_not(left.magnitude, right.magnitude))
+    } else if left.sign >= 0 {
+        integer_from_parts(1, natural_and(left.magnitude, minus_one_magnitude(right)))
+    } else if right.sign >= 0 {
+        integer_from_parts(
+            -1,
+            natural_add_small(natural_or(minus_one_magnitude(left), right.magnitude), 1.to_u32()),
+        )
+    } else {
+        integer_from_parts(
+            1,
+            natural_and_not(minus_one_magnitude(right), minus_one_magnitude(left)),
+        )
+    }
 }
 
 pub fn integer_or(left: BigInt, right: BigInt) -> BigInt {
