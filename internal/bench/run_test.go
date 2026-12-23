@@ -21,13 +21,17 @@ func output(b *testing.B, program string, args ...string) ([]byte, []byte) {
 	return stdout.Bytes(), stderr.Bytes()
 }
 
+func benchmarkBinary() string {
+	if binary := os.Getenv("GOMLGO_BENCH_BINARY"); binary != "" {
+		return binary
+	}
+	return filepath.Join("..", "..", "_artifact", "gomlgo-build", "bin", "cmd", "gomlgo", "gomlgo")
+}
+
 func benchmarkFile(b *testing.B, file string) {
 	b.Helper()
 	root := filepath.Join("..", "..")
-	binary := os.Getenv("GOMLGO_BENCH_BINARY")
-	if binary == "" {
-		binary = filepath.Join(root, "_artifact", "gomlgo-build", "bin", "cmd", "gomlgo", "gomlgo")
-	}
+	binary := benchmarkBinary()
 	wantOut, wantErr := output(b, "bash", filepath.Join(root, "toolchain", "go.sh"), "run", file)
 	for b.Loop() {
 		gotOut, gotErr := output(b, binary, "run", "--max-steps", "-1", file)
