@@ -384,7 +384,16 @@ pub fn scan_bytes(source: bytes::Bytes) -> ScanResult {
         let next_token = scan_one(scanner);
         finished = gomlgo::token::equal(next_token.kind, gomlgo::token::Kind::Eof);
         if tokens.len() == tokens.capacity() {
-            tokens.reserve((source.len() - scanner.offset.get()) / 3 + 1)
+            let remaining = source.len() - scanner.offset.get();
+            let middle = tokens.len() / 2;
+            let recent_bytes = next_token.start - tokens[middle].start;
+            let recent_tokens = tokens.len() - middle;
+            let extra = if recent_bytes >= 5 * recent_tokens {
+                remaining / 4 + recent_tokens / 4
+            } else {
+                remaining / 3
+            };
+            tokens.reserve(extra + 1)
         }
         tokens.push(next_token)
     }
