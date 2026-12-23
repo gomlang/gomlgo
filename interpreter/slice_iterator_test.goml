@@ -17,3 +17,11 @@ fn preserves_chunk_aliases_limits_and_validation() -> () {
     testing::assert(!program_needs_scheduler(program));
     assert_matches_go("slice_chunk")
 }
+
+#[test]
+fn appends_and_collects_sequences_without_losing_slice_aliases() -> () {
+    let program = load_bytecode("slice_collect");
+    testing::assert(program.native_calls.is_empty());
+    testing::assert(!program_needs_scheduler(program));
+    assert_matches_go("slice_collect")
+}

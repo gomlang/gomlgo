@@ -22,3 +22,8 @@ fn runs_string_and_byte_iterators_from_the_native_catalog() -> () {
 fn preserves_recovered_panic_types_across_native_iteration() -> () {
     assert_native_iterator_matches_go("native_iterator_panics")
 }
+
+#[test]
+fn collects_native_sequences_inside_the_vm() -> () {
+    assert_native_iterator_matches_go("native_slice_collect")
+}
