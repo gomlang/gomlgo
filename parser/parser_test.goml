@@ -1180,3 +1180,29 @@ fn stops_retrying_recovery_after_the_diagnostic_limit() -> () {
     );
     testing::assert_eq(ast::get_string(last, "value").unwrap_or(""), "\"fmt\"")
 }
+
+#[test]
+fn permits_named_literals_in_functions_inside_control_headers() -> () {
+    let prefix = "package p\ntype S struct{ ok bool }\ntype Pair[T any] struct{ value T }\nfunc f(ready bool) { ";
+    for statement in[
+        "if func() bool { _ = S{}; return true }() && ready {}",
+        "for func() bool { return S{true}.ok }() && ready {}",
+        "switch func() bool { return Pair[bool]{true}.value }() && ready {}",
+        "if v := func() S { return S{} }(); v.ok {}",
+        "for range func() []S { x := S{}; return []S{x} }() {}",
+    ] {
+        let source = prefix + statement + " }\n";
+        let _ = assert_valid_file(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn diagnoses_malformed_literals_inside_control_header_functions() -> () {
+    for literal in["(S){}", "S{ok = true}"] {
+        let source = "package p\nfunc f() { if func() bool { _ = " + literal
+            + "; return true }() && ready {} }\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
