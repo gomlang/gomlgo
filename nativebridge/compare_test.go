@@ -118,7 +118,7 @@ func TestNativeInterfaceValues(t *testing.T) {
 		path string
 		name string
 	}{
-		{pointer, "", ""},
+		{pointer, "", "*int"},
 		{17, "", "int"},
 		{time.Second, "time", "Duration"},
 		{time.Time{}, "time", "Time"},
@@ -161,5 +161,24 @@ func TestNamedNativeScalars(t *testing.T) {
 	}
 	if ValidValue(NativeScalarValue(ValueOf(1), "test:duration")) || ValidValue(NativeScalarValue(ValueOf(1), "test:missing")) {
 		t.Fatal("invalid scalar conversion succeeded")
+	}
+}
+
+func TestNativeTypedNilPointers(t *testing.T) {
+	if err := RegisterNativeType("test:key-time", time.Time{}); err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range map[string]any{
+		"int":           (*int)(nil),
+		"test:key-time": (*time.Time)(nil),
+	} {
+		pointer := NewNilPointerValue(key).(reflect.Value)
+		if !pointer.IsValid() || !pointer.IsNil() || pointer.Interface() != value {
+			t.Fatalf("nil pointer for %q is %v", key, pointer)
+		}
+		assertNativeEqualHash(t, pointer, ValueOf(value))
+	}
+	if ValidValue(NewNilPointerValue("missing pointer element")) {
+		t.Fatal("unexpected nil pointer for an unknown type")
 	}
 }
