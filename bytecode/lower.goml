@@ -1857,8 +1857,22 @@ fn native_method_call_for_node(builder: FunctionBuilder, object: go_types::Objec
     Result::Ok(id)
 }
 
+fn unparenthesized_node(arena: syntax::SyntaxArena, node: syntax::NodeId) -> (
+    syntax::NodeId,
+    syntax::SyntaxKind,
+) {
+    let mut current = node;
+    loop {
+        let kind = syntax::node_at(arena, current.value).kind;
+        let syntax::SyntaxKind::ParenExpr { expression, .. } = kind else {
+            return (current, kind)
+        };
+        current = expression;
+    }
+}
+
 fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[CallTarget, string] {
-    let kind = node_kind(builder, node);
+    let (node, kind) = unparenthesized_node(builder.syntax.arena, node);
     match kind {
         syntax::SyntaxKind::IndexExpr { expression, lbrack: _, index: _, rbrack: _ } => if has_instance(
             builder,

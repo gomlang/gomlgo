@@ -75,10 +75,16 @@ fn static_terminator(code: OmittedCode, id: syntax::NodeId) -> bool {
                     || else_branch.map(|other| static_terminator(code, other)).unwrap_or(false))
         },
         syntax::SyntaxKind::ExprStmt { expression } => {
-            let syntax::SyntaxKind::CallExpr { function, .. } = code.arena.nodes[expression.value].kind else {
+            let (_, syntax::SyntaxKind::CallExpr { function, .. }) = unparenthesized_node(
+                code.arena,
+                expression,
+            ) else {
                 return false
             };
-            let syntax::SyntaxKind::Ident { name, .. } = code.arena.nodes[function.value].kind else {
+            let (function, syntax::SyntaxKind::Ident { name, .. }) = unparenthesized_node(
+                code.arena,
+                function,
+            ) else {
                 return false
             };
             name == "panic"
