@@ -9,6 +9,7 @@ fn emit_slice_iterator_loop(
     local: LocalId,
     kind: CollectionIntrinsic,
     yield_function: RegisterId,
+    width: Option[LocalId],
 ) -> Result[(), string] {
     let source_type = builder.locals[local.value].type_id;
     let element = match go_types::type_data(
@@ -23,7 +24,10 @@ fn emit_slice_iterator_loop(
     let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
     let length = generated_length(builder, node, source)?;
     let zero = emit_zero(builder, node, int_type)?;
-    let step = lower_range_step(builder, node, Option::None, int_type)?;
+    let step = match width {
+        Some(size) => load_generated_local(builder, node, size)?,
+        None => lower_range_step(builder, node, Option::None, int_type)?,
+    };
     let test = new_block(builder);
     let cursor = new_block_parameter(builder, test, int_type);
     let body = new_block(builder);
@@ -50,27 +54,32 @@ fn emit_slice_iterator_loop(
     generated_branch(builder, node, valid, body, exit)?;
     switch_to(builder, body);
     let next = new_register(builder, int_type);
-    let op = if backward {
-        BinaryOp::Subtract
+    let arguments = if width.is_some() {
+        let chunk = emit_slice_chunk(builder, node, source, cursor, length, step, next)?;
+        Vec::from_array([chunk])
     } else {
-        BinaryOp::Add
-    };
-    emit(builder, node, InstructionKind::Binary { target: next, op, left: cursor, right: step })?;
-    let index = if backward {
-        next
-    } else {
-        cursor
-    };
-    let value = new_register(builder, element);
-    emit(
-        builder,
-        node,
-        InstructionKind::IndexValue { target: value, base: source, index, ok: Option::None },
-    )?;
-    let arguments = if kind == CollectionIntrinsic::SliceValues {
-        Vec::from_array([value])
-    } else {
-        Vec::from_array([index, value])
+        let op = if backward {
+            BinaryOp::Subtract
+        } else {
+            BinaryOp::Add
+        };
+        emit(builder, node, InstructionKind::Binary { target: next, op, left: cursor, right: step })?;
+        let index = if backward {
+            next
+        } else {
+            cursor
+        };
+        let value = new_register(builder, element);
+        emit(
+            builder,
+            node,
+            InstructionKind::IndexValue { target: value, base: source, index, ok: Option::None },
+        )?;
+        if kind == CollectionIntrinsic::SliceValues {
+            Vec::from_array([value])
+        } else {
+            Vec::from_array([index, value])
+        }
     };
     emit_iterator_yield(
         builder,
@@ -81,4 +90,91 @@ fn emit_slice_iterator_loop(
         Vec::from_array([next]),
         exit,
     )
+}
+
+fn check_chunk_size(builder: FunctionBuilder, node: syntax::NodeId, size: LocalId) -> Result[
+    (),
+    string,
+] {
+    let count = load_generated_local(builder, node, size)?;
+    let zero = emit_zero(builder, node, builder.locals[size.value].type_id)?;
+    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
+    let valid = new_register(builder, bool_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Binary { target: valid, op: BinaryOp::Less, left: zero, right: count },
+    )?;
+    let ready = new_block(builder);
+    let invalid = new_block(builder);
+    generated_branch(builder, node, valid, ready, invalid)?;
+    switch_to(builder, invalid);
+    let type_id = go_types::basic_type(builder.world, "string").ok_or("world has no string type")?;
+    let message = new_register(builder, type_id);
+    emit(
+        builder,
+        node,
+        InstructionKind::Constant {
+            target: message,
+            type_id,
+            constant_kind: "String",
+            exact: "\"cannot be less than 1\"",
+        },
+    )?;
+    emit(builder, node, InstructionKind::Panic { value: message })?;
+    terminate(builder, node, TerminatorKind::Unreachable)?;
+    switch_to(builder, ready);
+    Result::Ok(())
+}
+
+fn emit_slice_chunk(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    source: RegisterId,
+    cursor: RegisterId,
+    length: RegisterId,
+    width: RegisterId,
+    next: RegisterId,
+) -> Result[RegisterId, string] {
+    let int_type = builder.register_types[cursor.value];
+    let remaining = new_register(builder, int_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Binary {
+            target: remaining,
+            op: BinaryOp::Subtract,
+            left: length,
+            right: cursor,
+        },
+    )?;
+    let size = new_register(builder, int_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Call {
+            results: Vec::from_array([size]),
+            target: CallTarget::Builtin(BuiltinKind::Min),
+            arguments: Vec::from_array([width, remaining]),
+            variadic: false,
+        },
+    )?;
+    emit(
+        builder,
+        node,
+        InstructionKind::Binary { target: next, op: BinaryOp::Add, left: cursor, right: size },
+    )?;
+    let target = new_register(builder, builder.register_types[source.value]);
+    emit(
+        builder,
+        node,
+        InstructionKind::SliceValue {
+            target,
+            base: source,
+            low: Option::Some(cursor),
+            high: Option::Some(next),
+            maximum: Option::Some(next),
+        },
+    )?;
+    Result::Ok(target)
 }

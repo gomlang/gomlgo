@@ -9,6 +9,7 @@ enum CollectionIntrinsic {
     SliceValues,
     SliceAll,
     SliceBackward,
+    SliceChunk,
     MapKeys,
     MapValues,
     MapAll,
@@ -26,6 +27,7 @@ fn collection_intrinsic(import_path: string, symbol: string) -> Option[Collectio
         ("slices", "Values") => Option::Some(CollectionIntrinsic::SliceValues),
         ("slices", "All") => Option::Some(CollectionIntrinsic::SliceAll),
         ("slices", "Backward") => Option::Some(CollectionIntrinsic::SliceBackward),
+        ("slices", "Chunk") => Option::Some(CollectionIntrinsic::SliceChunk),
         ("maps", "Keys") => Option::Some(CollectionIntrinsic::MapKeys),
         ("maps", "Values") => Option::Some(CollectionIntrinsic::MapValues),
         ("maps", "All") => Option::Some(CollectionIntrinsic::MapAll),
@@ -111,7 +113,13 @@ fn emit_iterator_factory(factory: FunctionBuilder, node: syntax::NodeId, kind: C
     (),
     string,
 ] {
-    if factory.parameters.len() != 1 || factory.results.len() != 1 {
+    let chunk = kind == CollectionIntrinsic::SliceChunk;
+    let parameters = if chunk {
+        2
+    } else {
+        1
+    };
+    if factory.parameters.len() != parameters || factory.results.len() != 1 {
         return Result::Err("iterator constructor has an invalid signature")
     }
     let source = factory.parameters[0];
@@ -119,18 +127,26 @@ fn emit_iterator_factory(factory: FunctionBuilder, node: syntax::NodeId, kind: C
     let iterator = generated_builder(factory, node, sequence, "$iterate", Option::None)?;
     let captures: Vec[LocalId] = Vec::new();
     let local = capture_generated_local(factory, iterator, captures, source)?;
+    let width = if chunk {
+        let size = factory.parameters[1];
+        check_chunk_size(factory, node, size)?;
+        Option::Some(capture_generated_local(factory, iterator, captures, size)?)
+    } else {
+        Option::None
+    };
     initialize_generated_signature(iterator)?;
     if iterator.parameters.len() != 1 || !iterator.results.is_empty() {
         return Result::Err("iterator has an invalid yield signature")
     }
     let yield_function = load_generated_local(iterator, node, iterator.parameters[0])?;
     match kind {
-        CollectionIntrinsic::SliceValues | CollectionIntrinsic::SliceAll | CollectionIntrinsic::SliceBackward => emit_slice_iterator_loop(
+        CollectionIntrinsic::SliceValues | CollectionIntrinsic::SliceAll | CollectionIntrinsic::SliceBackward | CollectionIntrinsic::SliceChunk => emit_slice_iterator_loop(
             iterator,
             node,
             local,
             kind,
             yield_function,
+            width,
         )?,
         CollectionIntrinsic::MapKeys | CollectionIntrinsic::MapValues | CollectionIntrinsic::MapAll => emit_map_iterator_loop(
             iterator,
