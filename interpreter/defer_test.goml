@@ -1,0 +1,57 @@
+package interpreter;
+
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn recovers_deferred_faults_and_nil_interface_calls_in_both_execution_modes() -> () {
+    let program = load_bytecode("defer_fault");
+    testing::assert(!program_needs_scheduler(program));
+    assert_program_matches_go("defer_fault", program);
+    let sequential = run(program, default_config());
+    let scheduled = testing::expect_ok(
+        initialize_state(program, default_config()),
+        "missing VM state",
+    );
+    let result = testing::expect_ok(
+        execute_scheduled_program(scheduled),
+        "scheduled execution failed",
+    );
+    match result {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail("unexpected scheduled outcome"),
+    }
+    testing::assert_eq(scheduled.steps.get(), sequential.steps);
+    testing::assert_eq(
+        scheduled.stderr.to_string_utf8().unwrap_or(""),
+        sequential.stderr.to_string_utf8().unwrap_or(""),
+    );
+    assert_matches_go("nil_interface_spawn")
+}
+
+#[test]
+fn checks_call_depth_when_invoking_deferred_functions() -> () {
+    let program = load_bytecode("defer_fault");
+    let config = default_config();
+    config.max_call_depth = 1;
+    let sequential = run(program, config);
+    let error = testing::expect_some(sequential.error, "expected depth failure");
+    testing::assert_eq(error.message, "maximum call depth exceeded");
+    let location = testing::expect_some(error.location, "missing defer location");
+    let scheduled = testing::expect_ok(initialize_state(program, config), "missing VM state");
+    let message = testing::expect_err(
+        execute_scheduled_program(scheduled),
+        "expected scheduled depth failure",
+    );
+    testing::assert_eq(message, error.message);
+    let actual = testing::expect_some(
+        current_location(scheduled),
+        "missing scheduled defer location",
+    );
+    testing::assert_eq(location.function.value, program.main.value);
+    testing::assert_eq(actual.function.value, location.function.value);
+    testing::assert_eq(actual.start, location.start);
+    testing::assert_eq(actual.end, location.end);
+    testing::assert_eq(scheduled.steps.get(), sequential.steps)
+}
