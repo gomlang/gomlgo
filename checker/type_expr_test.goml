@@ -32,3 +32,24 @@ fn missing_embedded_type_diagnostics_are_recovered_per_file() -> () {
     testing::assert_eq(result.diagnostics[1].start, first.start);
     testing::assert_eq(result.diagnostics[1].message, first.message)
 }
+
+#[test]
+fn preserves_first_field_positions_and_promoted_selection_paths() -> () {
+    check_source_diagnostics(
+        "package p\ntype T int\ntype V struct { _ int; _ string; *T; T, A int; A, T string }\n",
+    );
+    let result = check_source(
+        "package p\ntype Inner struct { A, B int }\ntype Outer struct { C, D string; *Inner; E, F int }\nfunc read(t Outer) int { return t.B + t.F }\n",
+    );
+    testing::assert(result.diagnostics.is_empty());
+    testing::assert_eq(result.info.selections.len(), 2);
+    let promoted = result.info.selections[0];
+    testing::assert_eq(promoted.index.len(), 2);
+    testing::assert_eq(promoted.index[0], 2);
+    testing::assert_eq(promoted.index[1], 1);
+    testing::assert(promoted.indirect);
+    let direct = result.info.selections[1];
+    testing::assert_eq(direct.index.len(), 1);
+    testing::assert_eq(direct.index[0], 4);
+    testing::assert(!direct.indirect)
+}
