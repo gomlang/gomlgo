@@ -795,26 +795,32 @@ fn convertible_concrete(world: World, source: TypeId, target: TypeId) -> bool {
 fn convertible_inner(world: World, source: TypeId, target: TypeId) -> bool {
     let source_parameter = is_type_parameter(world, source);
     let target_parameter = is_type_parameter(world, target);
-    if source_parameter && is_interface(world, target) && implements(world, source, target) {
+    if source_parameter && target_parameter && identical(world, source, target) {
+        true
+    } else if source_parameter && is_interface(world, target) && implements(world, source, target) {
         true
     } else if source_parameter {
         let source_types = type_set_specific_types(world, source);
         if source_types.is_empty() {
             return false
         }
-        for source_type in source_types {
-            if target_parameter {
-                let target_types = type_set_specific_types(world, target);
-                if target_types.is_empty() {
-                    return false
-                }
+        if target_parameter {
+            let target_types = type_set_specific_types(world, target);
+            if target_types.is_empty() {
+                return false
+            }
+            for source_type in source_types {
                 for target_type in target_types {
                     if !convertible_concrete(world, source_type, target_type) {
                         return false
                     }
                 }
-            } else if !convertible_concrete(world, source_type, target) {
-                return false
+            }
+        } else {
+            for source_type in source_types {
+                if !convertible_concrete(world, source_type, target) {
+                    return false
+                }
             }
         }
         true
@@ -840,6 +846,9 @@ pub fn convertible_types(world: World, source: TypeId, target: TypeId) -> bool {
 
 pub fn conversion_minimum_minor(world: World, source: TypeId, target: TypeId) -> isize {
     let source_types = if is_type_parameter(world, source) {
+        if identical(world, source, target) {
+            return 0
+        }
         type_set_specific_types(world, source)
     } else {
         Vec::from_array([source])
