@@ -1,6 +1,5 @@
 package parser;
 
-use gomlgo::token;
 use std::num;
 use std::text;
 
@@ -143,26 +142,4 @@ fn build_constraint_version(value: string) -> string {
             f"go1.{version}"
         }
     }
-}
-
-fn token_metadata(tokens: Vec[token::Token]) -> (string, bool) {
-    let mut result = "";
-    let mut index = 0;
-    while index < tokens.len() && token::equal(tokens[index].kind, token::Kind::Comment) {
-        let version = build_constraint_version(tokens[index].literal);
-        if version != "" {
-            result = version;
-        }
-        index += 1;
-    }
-    if index > 0 {
-        return (result, true)
-    }
-    while index < tokens.len() {
-        if token::equal(tokens[index].kind, token::Kind::Comment) {
-            return (result, true)
-        }
-        index += 1;
-    };
-    (result, false)
 }

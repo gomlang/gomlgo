@@ -221,7 +221,7 @@ fn parse_declaration(parser: Parser) -> ast::Node {
     declaration
 }
 
-fn parse_file_node(parser: Parser) -> ast::Node {
+fn parse_source_file(parser: Parser) -> ast::Node {
     let initial_errors = parser.diagnostics.len();
     let package_keyword = expect_and_advance(parser, token::Kind::Package);
     let name = parse_ident(parser);
@@ -264,13 +264,30 @@ fn parse_file_node(parser: Parser) -> ast::Node {
             } else {
                 Option::Some(parser.imports)
             },
-            comments: match parser.comments {
-                Some(data) => Option::Some(data.nodes),
-                None => Option::None,
-            },
+            comments: file_comments(parser),
             go_version: parser.go_version,
         },
     )
+}
+
+fn parse_file_node(parser: Parser) -> ast::Node {
+    let file = parse_source_file(parser);
+    let Some(data) = parser.comments else {
+        return file
+    };
+    let scanned = scanner::cursor_diagnostics(parser.scanner_cursor);
+    let last_incomplete = parser.last_incomplete_error.get();
+    if last_incomplete == 0 || scanned.len() + last_incomplete <= DIAGNOSTIC_LIMIT {
+        return file
+    }
+    let limited = parser_new(data.source);
+    for index in 0..scanned.len() {
+        if index >= DIAGNOSTIC_LIMIT {
+            break
+        }
+        limited.diagnostics.push(scanned[index])
+    }
+    parse_source_file(limited)
 }
 
 pub fn parse_file_bytes(source: bytes::Bytes) -> ParseResult {
@@ -285,7 +302,7 @@ pub fn parse_file_with_source_text(source: bytes::Bytes, skip_function_bodies: b
 ) {
     let parser = parser_new_with_mode(source, false, skip_function_bodies);
     let root = parse_file_node(parser);
-    let text = parser.scanner_cursor.and_then(|cursor| scanner::cursor_source_text(cursor));
+    let text = scanner::cursor_source_text(parser.scanner_cursor);
     (result(parser, Option::Some(root)), text)
 }
 

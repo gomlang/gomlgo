@@ -24,7 +24,7 @@ pub struct ParseResult {
 
 struct Parser {
     tokens: Vec[token::Token],
-    scanner_cursor: Option[scanner::Scanner],
+    scanner_cursor: scanner::Scanner,
     scan_finished: Ref[bool],
     cursor: Ref[isize],
     buffer_offset: Ref[isize],
@@ -32,7 +32,7 @@ struct Parser {
     nesting: Ref[isize],
     expr_level: Ref[isize],
     depth_limit_hit: Ref[bool],
-    diagnostic_limit_hit: Ref[bool],
+    last_incomplete_error: Ref[isize],
     diagnostics: Vec[diagnostic::Diagnostic],
     imports: Vec[ast::Node],
     comments: Option[CommentData],
@@ -43,57 +43,43 @@ struct Parser {
 
 fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_function_bodies: bool) -> Parser {
     let source_len = source.len();
-    let scanner_cursor = if retain_comments {
-        Option::None
+    let scanner_cursor = scanner::new_cursor(source);
+    let tokens = Vec::with_capacity(TOKEN_WINDOW);
+    let comments = if retain_comments {
+        Option::Some(comment_data(source))
     } else {
-        Option::Some(scanner::new_cursor(source))
+        Option::None
     };
-    let scanned = match scanner_cursor {
-        Some(_) => scanner::ScanResult {
-            tokens: Vec::with_capacity(TOKEN_WINDOW),
-            diagnostics: Vec::new(),
-        },
-        None => scanner::scan_bytes(source),
-    };
-    let (go_version, has_comments) = match scanner_cursor {
-        Some(cursor) => {
-            let mut version = "";
-            loop {
-                let value = scanner::next_token(cursor);
-                if token::equal(value.kind, token::Kind::Comment) {
-                    let found = build_constraint_version(value.literal);
-                    if found != "" {
-                        version = found;
-                    }
-                } else {
-                    scanned.tokens.push(value);
-                    break
+    let mut first = scanner::next_token(scanner_cursor);
+    let mut go_version = "";
+    if token::equal(first.kind, token::Kind::Comment) {
+        if let Some(data) = comments {
+            let initial = scan_comment_groups(scanner_cursor, data, tokens, first);
+            first = initial.0;
+            go_version = initial.1;
+        } else {
+            while token::equal(first.kind, token::Kind::Comment) {
+                let found = build_constraint_version(first.literal);
+                if found != "" {
+                    go_version = found;
                 }
+                first = scanner::next_token(scanner_cursor);
             }
-            let metadata = (version, false);
-            metadata
-        },
-        None => token_metadata(scanned.tokens),
-    };
-    let comments = if has_comments {
-        Option::Some(analyze_comments(source, scanned.tokens))
-    } else {
-        Option::None
-    };
+        }
+    }
+    tokens.push(first);
     Parser {
-        tokens: scanned.tokens,
+        tokens,
         scanner_cursor,
-        scan_finished: Ref::new(
-            token::equal(scanned.tokens[scanned.tokens.len() - 1].kind, token::Kind::Eof),
-        ),
+        scan_finished: Ref::new(token::equal(first.kind, token::Kind::Eof)),
         cursor: Ref::new(0),
         buffer_offset: Ref::new(0),
         fuel: Ref::new(CURSOR_FUEL),
         nesting: Ref::new(0),
         expr_level: Ref::new(0),
         depth_limit_hit: Ref::new(false),
-        diagnostic_limit_hit: Ref::new(false),
-        diagnostics: scanned.diagnostics,
+        last_incomplete_error: Ref::new(0),
+        diagnostics: Vec::new(),
         imports: Vec::new(),
         comments,
         go_version,
@@ -107,21 +93,23 @@ fn parser_new(source: bytes::Bytes) -> Parser {
 }
 
 fn fill_tokens(parser: Parser, index: isize) -> () {
-    if let Some(cursor) = parser.scanner_cursor {
-        let target = if parser.skip_function_bodies {
-            (index / SIGNATURE_WINDOW + 1) * SIGNATURE_WINDOW
-        } else {
-            (index / TOKEN_WINDOW + 1) * TOKEN_WINDOW
-        };
-        while parser.tokens.len() < target && !parser.scan_finished.get() {
-            let value = scanner::next_token(cursor);
-            if token::equal(value.kind, token::Kind::Eof) {
-                parser.scan_finished.set(true)
-            }
-            if !token::equal(value.kind, token::Kind::Comment) {
-                parser.tokens.push(value)
-            }
+    let target = if parser.skip_function_bodies {
+        (index / SIGNATURE_WINDOW + 1) * SIGNATURE_WINDOW
+    } else {
+        (index / TOKEN_WINDOW + 1) * TOKEN_WINDOW
+    };
+    while parser.tokens.len() < target && !parser.scan_finished.get() {
+        let mut value = scanner::next_token(parser.scanner_cursor);
+        if token::equal(value.kind, token::Kind::Comment) {
+            let Some(data) = parser.comments else {
+                continue
+            };
+            value = scan_comment_groups(parser.scanner_cursor, data, parser.tokens, value).0;
         }
+        if token::equal(value.kind, token::Kind::Eof) {
+            parser.scan_finished.set(true)
+        }
+        parser.tokens.push(value)
     }
 }
 
@@ -216,13 +204,19 @@ fn advance(parser: Parser) -> token::Token {
     let consumed = parser.cursor.get();
     if consumed >= TOKEN_WINDOW && !parser.scan_finished.get()
         && consumed * 2 >= parser.tokens.len() {
-        let remaining = parser.tokens.len() - consumed;
+        let keep = if parser.comments.is_some() {
+            2
+        } else {
+            0
+        };
+        let dropped = consumed - keep;
+        let remaining = parser.tokens.len() - dropped;
         for index in 0..remaining {
-            parser.tokens[index] = parser.tokens[index + consumed];
+            parser.tokens[index] = parser.tokens[index + dropped];
         }
         parser.tokens.truncate(remaining);
-        parser.buffer_offset.set(parser.buffer_offset.get() + consumed);
-        parser.cursor.set(0)
+        parser.buffer_offset.set(parser.buffer_offset.get() + dropped);
+        parser.cursor.set(keep)
     }
     result
 }
@@ -293,9 +287,8 @@ fn report(parser: Parser, offset: isize, message: string) -> () {
     let offset = bounded_source_offset(parser, offset);
     if parser.diagnostics.len() < DIAGNOSTIC_LIMIT {
         parser.diagnostics.push(diagnostic::make(message, offset))
-    } else if !parser.diagnostic_limit_hit.get() {
-        parser.diagnostics.push(diagnostic::make("too many parser diagnostics", offset));
-        parser.diagnostic_limit_hit.set(true)
+    } else if parser.diagnostics.len() == DIAGNOSTIC_LIMIT {
+        parser.diagnostics.push(diagnostic::make("too many parser diagnostics", offset))
     }
 }
 
@@ -431,33 +424,27 @@ fn compare_diagnostic(left: diagnostic::Diagnostic, right: diagnostic::Diagnosti
 }
 
 fn result(parser: Parser, root: Option[ast::Node]) -> ParseResult {
-    let diagnostics = match parser.scanner_cursor {
-        Some(cursor) => {
-            while !parser.scan_finished.get() {
-                let value = scanner::next_token(cursor);
-                if token::equal(value.kind, token::Kind::Eof) {
-                    parser.scan_finished.set(true)
-                }
-            }
-            let scanned = scanner::cursor_diagnostics(cursor);
-            let available = if scanned.len() < DIAGNOSTIC_LIMIT {
-                DIAGNOSTIC_LIMIT - scanned.len()
-            } else {
-                0
-            };
-            for index in 0..parser.diagnostics.len() {
-                let value = parser.diagnostics[index];
-                if index < available {
-                    scanned.push(value)
-                } else {
-                    scanned.push(diagnostic::make("too many parser diagnostics", value.offset));
-                    break
-                }
-            }
-            scanned
-        },
-        None => parser.diagnostics,
+    while !parser.scan_finished.get() {
+        let value = scanner::next_token(parser.scanner_cursor);
+        if token::equal(value.kind, token::Kind::Eof) {
+            parser.scan_finished.set(true)
+        }
+    }
+    let diagnostics = scanner::cursor_diagnostics(parser.scanner_cursor);
+    let available = if diagnostics.len() < DIAGNOSTIC_LIMIT {
+        DIAGNOSTIC_LIMIT - diagnostics.len()
+    } else {
+        0
     };
+    for index in 0..parser.diagnostics.len() {
+        let value = parser.diagnostics[index];
+        if index < available {
+            diagnostics.push(value)
+        } else {
+            diagnostics.push(diagnostic::make("too many parser diagnostics", value.offset));
+            break
+        }
+    }
     collections::stable_sort_by(diagnostics, compare_diagnostic);
     ParseResult { root, diagnostics }
 }

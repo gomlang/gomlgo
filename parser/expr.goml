@@ -310,6 +310,10 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node], in_rhs
     }
     let right = expect(parser, token::Kind::Rbrace);
     parser.expr_level.set(saved_level);
+    let incomplete = parser.diagnostics.len() > errors;
+    if incomplete && errors > parser.last_incomplete_error.get() {
+        parser.last_incomplete_error.set(errors)
+    }
     let start = match type_value {
         Some(value) => value.span.start,
         None => left.start,
@@ -327,7 +331,7 @@ fn parse_composite_literal(parser: Parser, type_value: Option[ast::Node], in_rhs
                 Option::Some(elements)
             },
             rbrace: right.start,
-            incomplete: parser.diagnostics.len() > errors,
+            incomplete,
         },
     )
 }

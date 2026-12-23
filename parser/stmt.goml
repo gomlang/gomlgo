@@ -180,10 +180,8 @@ fn skip_block_statement(parser: Parser) -> ast::Node {
             let buffered = parser.tokens[index];
             index += 1;
             buffered
-        } else if let Some(cursor) = parser.scanner_cursor {
-            scanner::next_brace(cursor)
         } else {
-            break
+            scanner::next_brace(parser.scanner_cursor)
         };
         match value.kind {
             Lbrace => {
