@@ -66,13 +66,21 @@ fn multiply_complex_values(left: ConstValue, right: ConstValue) -> ConstValue {
     }
 }
 
+fn complex_denominator(value: (ConstValue, ConstValue)) -> ConstValue {
+    constant_add(constant_mul(value.0, value.0), constant_mul(value.1, value.1))
+}
+
+pub fn complex_divisor_is_zero(value: ConstValue) -> bool {
+    match complex_parts(value) {
+        Some(parts) => constant_sign(complex_denominator(parts)).unwrap_or(1) == 0,
+        None => false,
+    }
+}
+
 fn divide_complex_values(left: ConstValue, right: ConstValue) -> ConstValue {
     match (complex_parts(left), complex_parts(right)) {
         (Some(left), Some(right)) => {
-            let denominator = constant_add(
-                constant_mul(right.0, right.0),
-                constant_mul(right.1, right.1),
-            );
+            let denominator = complex_denominator(right);
             let denominator = match denominator {
                 ConstValue::Int(integer) => ConstValue::Rat(rational_from_integer(integer)),
                 value => value,

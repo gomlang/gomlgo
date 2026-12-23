@@ -580,12 +580,7 @@ fn check_sequence_literal(
             match length {
                 Some(length) => if next_index.to_i64() >= length {
                     match key_value_nodes(state, element) {
-                        Some((key, _)) => report_index_out_of_bounds(
-                            state,
-                            key,
-                            next_index,
-                            next_index.to_i64(),
-                        ),
+                        Some((key, _)) => report_index_out_of_bounds(state, key, next_index, length),
                         None => diagnostic(
                             state,
                             element,
@@ -1107,21 +1102,21 @@ fn check_slice_bounds(
         Some(length) => {
             match (low_node, low) {
                 (Some(node), Some(value)) => if value.to_i64() > length {
-                    report_index_out_of_bounds(state, node, value, value.to_i64());
+                    report_index_out_of_bounds(state, node, value, length + 1);
                     out_of_bounds = true;
                 },
                 _ => {},
             }
             match (high_node, high) {
                 (Some(node), Some(value)) => if value.to_i64() > length {
-                    report_index_out_of_bounds(state, node, value, value.to_i64());
+                    report_index_out_of_bounds(state, node, value, length + 1);
                     out_of_bounds = true;
                 },
                 _ => {},
             }
             match (max_node, max) {
                 (Some(node), Some(value)) => if value.to_i64() > length {
-                    report_index_out_of_bounds(state, node, value, value.to_i64());
+                    report_index_out_of_bounds(state, node, value, length + 1);
                     out_of_bounds = true;
                 },
                 _ => {},
@@ -1134,7 +1129,8 @@ fn check_slice_bounds(
     }
     match (low, high_node, high) {
         (Some(low), Some(node), Some(high)) => if high < low {
-            diagnostic(state, node, f"invalid slice indices: {high} < {low}", false)
+            diagnostic(state, node, f"invalid slice indices: {high} < {low}", false);
+            return
         },
         _ => {},
     }
@@ -1220,7 +1216,9 @@ fn check_slice_expression(
     slice3: bool,
 ) -> Operand {
     let base = check_expression(state, scope, expression);
-    if type_contains_invalid(state, base.type_id) && !type_contains_active_type(state, base.type_id) {
+    if !valid_value_arity(state, expression, base, false, "value")
+        || (type_contains_invalid(state, base.type_id)
+            && !type_contains_active_type(state, base.type_id)) {
         match low {
             Some(value) => {
                 let _ = check_expression(state, scope, value);
@@ -1245,7 +1243,17 @@ fn check_slice_expression(
     if recursive {
         omit_indirect_cycle_facts(state, node, expression)
     }
-    let check_indices = sliceable_type(state, base.type_id, slice3) > 0
+    let classification = sliceable_type(state, base.type_id, slice3);
+    if classification == 1 && !base.addressable {
+        diagnostic(
+            state,
+            expression,
+            "cannot slice unaddressable value " + operand_string(state, expression, base),
+            false,
+        );
+        return invalid_operand(state)
+    }
+    let check_indices = classification > 0
         || (go_types::is_type_parameter(state.world, base.type_id)
             && type_parameter_slice_indices_valid(state, base.type_id, slice3));
     let low_value = if check_indices {
@@ -1266,13 +1274,8 @@ fn check_slice_expression(
     let base_type = core_type_id(state, base.type_id);
     let array = pointer_array(state, base_type);
     let resolved = array.unwrap_or(base_type);
-    let pointer_to_array = array.is_some();
     match go_types::get_type(state.world, resolved) {
-        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length, element } }) => if !base.addressable
-            && !pointer_to_array {
-            diagnostic(state, node, "slice of unaddressable array", false);
-            invalid_operand(state)
-        } else {
+        Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length, element } }) => {
             check_slice_bounds(
                 state,
                 low,
@@ -1410,7 +1413,12 @@ fn check_slice_expression(
                 );
                 invalid_operand(state)
             } else if requires_addressable && !base.addressable {
-                diagnostic(state, node, "slice of unaddressable array", false);
+                diagnostic(
+                    state,
+                    expression,
+                    "cannot slice unaddressable value " + operand_string(state, expression, base),
+                    false,
+                );
                 invalid_operand(state)
             } else {
                 let result = match first_type {
@@ -1453,6 +1461,10 @@ fn check_type_assertion(
     type_node: Option[syntax::NodeId],
 ) -> Operand {
     let source = check_expression(state, scope, expression);
+    if !valid_value_arity(state, expression, source, false, "value")
+        || source.type_id.value == state.world.invalid.value {
+        return invalid_operand(state)
+    }
     if type_node.is_none() {
         diagnostic(state, node, "use of .(type) outside type switch", false);
         return invalid_operand(state)

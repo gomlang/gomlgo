@@ -53,7 +53,7 @@ fn literal_name(prefix: i32) -> string {
     }
 }
 
-fn invalid_separator(literal: string) -> isize {
+pub fn invalid_separator(literal: string) -> isize {
     let mut prefix = b' ';
     let mut previous = b'.';
     let mut index = 0;

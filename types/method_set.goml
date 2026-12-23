@@ -332,6 +332,9 @@ fn search_underlying(
 }
 
 pub fn lookup_field_or_method_detailed(world: World, value: TypeId, addressable: bool, name: string) -> FieldOrMethodLookup {
+    if name == "_" {
+        return FieldOrMethodLookup::Missing
+    }
     let receiver = match type_data(world, unalias(world, value)).kind {
         TypeKind::Named { object: _, underlying: _, type_params: _, type_args: _, methods: _ } => {
             let base = underlying(world, value);

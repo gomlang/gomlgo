@@ -1,6 +1,7 @@
 package checker;
 
 use gomlgo::constant;
+use gomlgo::scanner;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
 use std::num;
@@ -46,7 +47,7 @@ fn exported_spelling(name: string) -> string {
 }
 
 fn similar_selector_object(state: CheckState, object: go_types::Object, name: string) -> bool {
-    if unicode::lowercase(object.name) != unicode::lowercase(name) {
+    if name == "_" || unicode::lowercase(object.name) != unicode::lowercase(name) {
         false
     } else if selector_object_accessible(state, object) {
         match object.owner {
@@ -1120,10 +1121,20 @@ fn literal_operand(state: CheckState, node: syntax::NodeId, token: string, value
         INT_LITERAL_TOKEN => constant::parse_integer_literal(value),
         FLOAT_LITERAL_TOKEN => constant::parse_float_literal(value),
         IMAG_LITERAL_TOKEN => constant::parse_imaginary_literal(value),
-        CHAR_LITERAL_TOKEN => constant::parse_rune_literal(value),
+        CHAR_LITERAL_TOKEN => constant::parse_scanned_rune_literal(value),
         STRING_LITERAL_TOKEN => constant::parse_string_literal(value),
         _ => Result::Err("unsupported literal kind " + token),
     };
+    let parsed = if parsed.is_err() && floating_literal_token(token) {
+        constant::recover_scanned_float(value)
+    } else {
+        parsed
+    };
+    if parsed.is_ok() && numeric_literal_token(token) && value.contains("_")
+        && scanner::invalid_separator(value) >= 0 {
+        diagnostic(state, node, "malformed constant: " + value, false);
+        return invalid_operand(state)
+    }
     let type_id = match token {
         INT_LITERAL_TOKEN => basic_type_id(state, "untyped int"),
         FLOAT_LITERAL_TOKEN => basic_type_id(state, "untyped float"),
@@ -1150,10 +1161,10 @@ fn literal_operand(state: CheckState, node: syntax::NodeId, token: string, value
                 state,
                 node,
                 "malformed constant: "
-                    + if message == "exponent is too large" {
-                        value
-                    } else {
+                    + if message == "excessively long constant" {
                         message
+                    } else {
+                        value
                     },
                 false,
             );
@@ -1269,7 +1280,16 @@ fn identifier_operand(
             }
         },
         None => {
-            diagnostic(state, node, "undefined: " + name, false);
+            diagnostic(
+                state,
+                node,
+                if name == "_" {
+                    "cannot use _ as value or type"
+                } else {
+                    "undefined: " + name
+                },
+                false,
+            );
             invalid_operand(state)
         },
     }
@@ -2755,8 +2775,7 @@ fn check_call(
                 match active_function {
                     Some(object) => match go_types::get_object(state.world, object) {
                         Some(object) => {
-                            if !state.reported_recursive_calls.contains(function_node.value) {
-                                let _ = state.reported_recursive_calls.insert(function_node.value);
+                            if state.reported_recursive_calls.insert(node.value) {
                                 diagnostic(
                                     state,
                                     function_node,
@@ -2836,8 +2855,7 @@ fn check_call(
             }
             match active_function {
                 Some(object) => match go_types::get_object(state.world, object) {
-                    Some(object) => if !state.reported_recursive_calls.contains(function_node.value) {
-                        let _ = state.reported_recursive_calls.insert(function_node.value);
+                    Some(object) => if state.reported_recursive_calls.insert(node.value) {
                         diagnostic(
                             state,
                             function_node,
@@ -3303,8 +3321,9 @@ fn report_binary_operand_overflow(
         } else {
             constant::constant_representable(value, basic_kind(state, target), state.config.sizes)
         }) {
-            let integer_source = go_types::is_integer(state.world, operand.type_id);
-            let diagnostic_target = if integer_source {
+            let overflow = !go_types::is_integer(state.world, target)
+                || go_types::is_integer(state.world, operand.type_id);
+            let diagnostic_target = if overflow {
                 target
             } else {
                 find_basic_kind(state, basic_kind(state, target))
@@ -3317,7 +3336,7 @@ fn report_binary_operand_overflow(
                         + diagnostic_type_string(state, target)
                 } else {
                     operand_string(state, node, operand)
-                        + if integer_source {
+                        + if overflow {
                             " overflows "
                         } else {
                             " truncated to "
@@ -5075,9 +5094,10 @@ fn check_binary(
         );
         return invalid_operand(state)
     }
+    let right_value = binary_constant_value(state, right, result_type);
     if (op == DIVIDE_OPERATOR || op == REMAINDER_OPERATOR)
         && (go_types::is_integer(state.world, result_type) || left.value.is_some())
-        && match right.value {
+        && match right_value {
             Some(value) => constant::constant_sign(value).unwrap_or(1) == 0,
             None => false,
         } {
@@ -5086,7 +5106,7 @@ fn check_binary(
     }
     let value: Option[constant::ConstValue] = match (
         binary_constant_value(state, left, result_type),
-        binary_constant_value(state, right, result_type),
+        right_value,
     ) {
         (Some(left), Some(right)) => Option::Some(constant_binary_value(op, left, right)),
         _ => Option::None,
@@ -5101,6 +5121,18 @@ fn check_binary(
             },
         None => false,
     } {
+        if op == DIVIDE_OPERATOR
+            && match basic_kind(state, result_type) {
+                go_types::BasicKind::Complex64 | go_types::BasicKind::Complex128 | go_types::BasicKind::UntypedComplex => true,
+                _ => false,
+            } {
+            if let Some(divisor) = right_value {
+                if constant::complex_divisor_is_zero(divisor) {
+                    diagnostic(state, right_node, "invalid operation: division by zero", false);
+                    return invalid_operand(state)
+                }
+            }
+        }
         let position = match syntax::get_kind(state.syntax.arena, node) {
             Some(syntax::SyntaxKind::BinaryExpr { left: _, op_pos, op: _, right: _ }) => op_pos,
             _ => node_start(state, node),

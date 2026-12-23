@@ -4592,6 +4592,7 @@ fn declaration_operand(
                 operand.type_id,
             );
             match operand.value {
+                Some(constant::ConstValue::Unknown) => (type_id, operand.value),
                 Some(value) => match constant::round_constant(
                     value,
                     basic_kind(state, type_id),

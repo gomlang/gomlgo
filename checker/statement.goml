@@ -683,6 +683,37 @@ fn comma_ok_boolean(
     Operand { type_id: bool_type, value: Option::None, addressable: false, assignable: false }
 }
 
+fn valid_value_arity(
+    state: CheckState,
+    node: syntax::NodeId,
+    operand: Operand,
+    allow_multiple: bool,
+    context: string,
+) -> bool {
+    if !allow_multiple && tuple_arity(state, operand.type_id) > 1 {
+        diagnostic(
+            state,
+            node,
+            "multiple-value " + operand_string(state, node, operand) + " in single-value context",
+            false,
+        );
+        return false
+    }
+    if node_is_void(state, node) {
+        if state.reported_recursive_calls.contains(unparenthesized_expression(state, node).value) {
+            return false
+        }
+        diagnostic(
+            state,
+            node,
+            expression_source_text(state, node) + " (no value) used as " + context,
+            false,
+        );
+        return false
+    }
+    true
+}
+
 fn assignment_expression(
     state: CheckState,
     scope: go_types::ScopeId,
@@ -708,22 +739,8 @@ fn assignment_expression(
         None => check_expression(state, scope, node),
     };
     state.target_inference_description.set(previous);
-    if !allow_multiple && tuple_arity(state, operand.type_id) > 1 {
-        diagnostic(
-            state,
-            node,
-            "multiple-value " + operand_string(state, node, operand) + " in single-value context",
-            false,
-        );
+    if !valid_value_arity(state, node, operand, allow_multiple, "value") {
         return invalid_operand(state)
-    }
-    if node_is_void(state, node) {
-        diagnostic(
-            state,
-            node,
-            expression_source_text(state, node) + " (no value) used as value",
-            false,
-        )
     }
     if let Some(target) = target {
         let diagnostic_count = state.diagnostics.len();

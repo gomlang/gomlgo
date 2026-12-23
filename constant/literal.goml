@@ -182,6 +182,13 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
         value,
         -LITERAL_EXPONENT_LIMIT,
     )?;
+    float_from_parts(magnitude, scaled_exponent, hexadecimal)
+}
+
+fn float_from_parts(magnitude: Natural, scaled_exponent: isize, hexadecimal: bool) -> Result[
+    ConstValue,
+    string,
+] {
     if natural_is_zero(magnitude) {
         return Result::Ok(ConstValue::Rat(rational_zero()))
     }
@@ -240,11 +247,78 @@ pub fn parse_imaginary_literal(value: string) -> Result[ConstValue, string] {
     } else {
         parse_float_literal(number)?
     };
+    imaginary_from_constant(parsed)
+}
+
+fn imaginary_from_constant(parsed: ConstValue) -> Result[ConstValue, string] {
     match component_from_constant(parsed) {
         Some(imaginary) => Result::Ok(
             ConstValue::Complex { real: NumericComponent::Integer(integer_zero()), imaginary },
         ),
         None => Result::Err("invalid imaginary literal"),
+    }
+}
+
+pub fn recover_scanned_float(value: string) -> Result[ConstValue, string] {
+    if value.byte_len() > LITERAL_LENGTH_LIMIT {
+        return Result::Err("excessively long constant")
+    }
+    let imaginary = value.ends_with("i");
+    let number = without_underscores(
+        if imaginary {
+            value.byte_slice(0, value.byte_len() - 1)
+        } else {
+            value
+        },
+    );
+    let (radix, bits) = if number.starts_with("0b") || number.starts_with("0B") {
+        (2, 1)
+    } else if number.starts_with("0o") || number.starts_with("0O") {
+        (8, 3)
+    } else if number.starts_with("0x") || number.starts_with("0X") {
+        (16, 4)
+    } else {
+        (10, 0)
+    };
+    let start = if bits == 0 {
+        0
+    } else {
+        2
+    };
+    let p = exponent_marker(number, true);
+    let marker = if radix == 16 || p.is_some() {
+        p
+    } else {
+        exponent_marker(number, false)
+    };
+    let end = marker.unwrap_or_else(|| number.byte_len());
+    let exponent = match marker {
+        Some(index) => parse_exponent(
+            number.byte_slice(index + 1, number.byte_len()),
+            -LITERAL_EXPONENT_LIMIT,
+        )?,
+        None => 0,
+    };
+    let (magnitude, fraction) = parse_mantissa(number.byte_slice(start, end), radix.to_u32())?;
+    let scale = if bits == 0 {
+        fraction
+    } else {
+        bits * fraction
+    };
+    let parsed = if marker.is_none() || p.is_some() == (bits != 0) {
+        float_from_parts(magnitude, exponent - scale, bits != 0)?
+    } else if scale == 0 {
+        float_from_parts(magnitude, exponent, p.is_some())?
+    } else {
+        constant_mul(
+            float_from_parts(magnitude, -scale, bits != 0)?,
+            float_from_parts(natural_one(), exponent, p.is_some())?,
+        )
+    };
+    if imaginary {
+        imaginary_from_constant(parsed)
+    } else {
+        Result::Ok(parsed)
     }
 }
 
@@ -381,15 +455,23 @@ pub fn parse_string_literal(value: string) -> Result[ConstValue, string] {
 }
 
 pub fn parse_rune_literal(value: string) -> Result[ConstValue, string] {
+    decode_rune_literal(value, true)
+}
+
+pub fn parse_scanned_rune_literal(value: string) -> Result[ConstValue, string] {
+    decode_rune_literal(value, false)
+}
+
+fn decode_rune_literal(value: string, strict: bool) -> Result[ConstValue, string] {
     if value.byte_len() < 3 || value.byte_get(0) != b'\''
-        || value.byte_get(value.byte_len() - 1) != b'\'' {
+        || (strict && value.byte_get(value.byte_len() - 1) != b'\'') {
         return Result::Err("illegal rune literal")
     }
     let content = value.byte_slice(1, value.byte_len() - 1);
     let codepoint = if content.byte_get(0) == b'\\' {
         let builder = text::StringBuilder::new();
         let end = parse_escape(content, 1, b'\'', builder)?;
-        if end != content.byte_len() {
+        if strict && end != content.byte_len() {
             return Result::Err("illegal rune literal")
         }
         if builder.values.len() == 1 {
@@ -406,7 +488,7 @@ pub fn parse_rune_literal(value: string) -> Result[ConstValue, string] {
         }
     } else {
         match content.decode_at(0) {
-            Some((character, width)) => if width == content.byte_len() {
+            Some((character, width)) => if !strict || width == content.byte_len() {
                 character.to_u32()
             } else {
                 return Result::Err("illegal rune literal")

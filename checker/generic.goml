@@ -3664,7 +3664,8 @@ fn check_explicit_instance(
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() + 1);
     let origin = check_expression(state, scope, expression);
     state.generic_function_context_depth.set(state.generic_function_context_depth.get() - 1);
-    if origin.type_id.value == state.world.invalid.value {
+    if !valid_value_arity(state, expression, origin, false, "value or type")
+        || origin.type_id.value == state.world.invalid.value {
         if incomplete_import_selector(state, scope, expression) {
             for argument in argument_nodes {
                 let _ = resolve_type(state, scope, argument);
