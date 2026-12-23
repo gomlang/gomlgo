@@ -744,3 +744,50 @@ func TestChannelInvocationUnbufferedSend(t *testing.T) {
 		t.Fatal("completed rendezvous was canceled")
 	}
 }
+
+func TestInvokeChannelClose(t *testing.T) {
+	channel := make(chan int, 1)
+	channel <- 17
+	call := InvokeChannelClose(ValueOf((chan<- int)(channel)))
+	if !InvocationReady(call) || InvocationError(call) != "" || InvocationPanicked(call) || InvocationStart(call) {
+		t.Fatalf("unexpected close result %v", call)
+	}
+	if value, open := <-channel; !open || value != 17 {
+		t.Fatalf("buffered value %d, open %t", value, open)
+	}
+	if value, open := <-channel; open || value != 0 {
+		t.Fatalf("closed value %d, open %t", value, open)
+	}
+	for ch, want := range map[chan int]string{channel: "close of closed channel", nil: "close of nil channel"} {
+		call := InvokeChannelClose(ValueOf(ch))
+		if InvocationError(call) != "" || !InvocationPanicked(call) || ValueText(InvocationPanic(call)) != want {
+			t.Fatalf("expected %q, got %v", want, call)
+		}
+	}
+	for _, value := range []any{nil, ValueOf(1), ValueOf((<-chan int)(channel))} {
+		call := InvokeChannelClose(value)
+		if InvocationError(call) == "" || InvocationPanicked(call) {
+			t.Fatalf("invalid close %v: %v", value, call)
+		}
+	}
+}
+
+func TestChannelInvocationSendsTo(t *testing.T) {
+	send := make(chan int)
+	receive := make(chan int)
+	invocation := NewChannelInvocation()
+	if !ChannelInvocationAppendReceive(invocation, ValueOf(receive)) ||
+		!ChannelInvocationAppendSend(invocation, ValueOf((chan<- int)(send)), ValueOf(5)) ||
+		!ChannelInvocationAppendSend(invocation, ValueOf((chan int)(nil)), ValueOf(6)) ||
+		!ChannelInvocationAppendDefault(invocation) {
+		t.Fatal("cases rejected")
+	}
+	if !ChannelInvocationSendsTo(invocation, ValueOf(send)) {
+		t.Fatal("missing concurrent send")
+	}
+	for _, value := range []any{ValueOf(receive), ValueOf((chan int)(nil)), ValueOf(make(chan int)), ValueOf(1), nil} {
+		if ChannelInvocationSendsTo(invocation, value) {
+			t.Fatalf("unexpected send to %v", value)
+		}
+	}
+}

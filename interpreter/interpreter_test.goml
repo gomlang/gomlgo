@@ -991,7 +991,16 @@ extern fn test_native_nil_int_channel() -> HostValueRef;
 
 #[test]
 fn native_sends_and_mixed_selects_match_go() -> () {
-    let name = "native_send_select";
+    assert_native_channels_match_go("native_send_select")
+}
+
+#[test]
+fn native_and_local_channel_closes_match_go() -> () {
+    assert_matches_go("native_close");
+    assert_native_channels_match_go("native_close")
+}
+
+fn assert_native_channels_match_go(name: string) -> () {
     let program = load_bytecode(name);
     let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
     for index in 0..program.globals.len() {
@@ -999,6 +1008,8 @@ fn native_sends_and_mixed_selects_match_go() -> () {
         let object = program.world.objects[global.object.value];
         let host = if object.name == "channel" {
             Option::Some(test_native_int_channel(1, false))
+        } else if object.name == "deferredChannel" || object.name == "spawnedChannel" {
+            Option::Some(test_native_int_channel(0, false))
         } else if object.name == "closedChannel" {
             Option::Some(test_native_int_channel(0, true))
         } else if object.name == "nilChannel" {
@@ -1069,4 +1080,49 @@ fn scheduler_errors_join_pending_native_sends() -> () {
         }
     }
     testing::assert_eq(pending_count, 1)
+}
+
+#[test]
+fn closing_native_channel_retries_blocked_send_without_recounting_it() -> () {
+    let program = load_bytecode("native_waiter_cleanup");
+    let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
+    let channel = Value::Host {
+        type_id: program.globals[0].type_id,
+        value: test_native_int_channel(0, false),
+    };
+    testing::expect_ok(store_cell(state.memory, state.globals[0], channel), "injection failed");
+    let scheduler = new_scheduler(state);
+    testing::expect_ok(start_scheduler(scheduler), "scheduler failed");
+    for _ in 0..1000 {
+        let index = next_runnable(scheduler);
+        testing::assert(index >= 0);
+        testing::expect_ok(execute_scheduled_step(scheduler, index), "step failed");
+        if scheduler.goroutines.len() > 1 && scheduler.goroutines[1].native_channel.get().is_some() {
+            break
+        }
+    }
+    testing::assert_eq(scheduler.goroutines.len(), 2);
+    let sender = scheduler.goroutines[1];
+    let pending = testing::expect_some(sender.native_channel.get(), "send did not block");
+    let steps = state.steps.get();
+    testing::assert(
+        testing::expect_ok(close_scheduled_channel(scheduler, channel), "close failed").is_none(),
+    );
+    testing::assert(native_channel_invocation_ready_value(pending.invocation.value));
+    testing::assert_eq(native_channel_invocation_index_value(pending.invocation.value), -1);
+    testing::assert(sender.native_channel.get().is_none());
+    testing::assert_eq(sender.state.get(), 0);
+    testing::expect_ok(execute_scheduled_step(scheduler, 1), "retry failed");
+    testing::assert_eq(state.steps.get(), steps);
+    let retry = testing::expect_some(sender.native_channel.get(), "send not retried");
+    testing::assert(wait_native_channel_invocation_value(retry.invocation.value));
+    testing::expect_ok(poll_scheduled_native_channels(scheduler), "completion failed");
+    match testing::expect_ok(execute_scheduled_step(scheduler, 1), "finish failed") {
+        Some(InvocationOutcome::Panicked(payload)) => testing::assert_eq(
+            testing::expect_ok(unhandled_panic_message(payload), "missing panic"),
+            "panic: send on closed channel",
+        ),
+        _ => testing::fail("closed send did not panic"),
+    }
+    close_native_completions(scheduler.native_completions)
 }
