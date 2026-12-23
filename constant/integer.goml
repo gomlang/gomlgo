@@ -111,18 +111,11 @@ pub fn integer_shift_left(value: BigInt, amount: isize) -> BigInt {
 }
 
 pub fn integer_shift_right(value: BigInt, amount: isize) -> BigInt {
-    if value.sign >= 0 {
-        integer_from_parts(value.sign, natural_shift_right(value.magnitude, amount))
-    } else if amount <= 0 {
-        integer_copy(value)
+    let shifted = natural_shift_right(value.magnitude, amount);
+    if value.sign < 0 && low_bits_nonzero(value.magnitude, amount) {
+        integer_from_parts(-1, natural_add_small(shifted, 1.to_u32()))
     } else {
-        let adjustment = natural_sub(natural_shift_left(natural_one(), amount), natural_one()).unwrap_or(
-            natural_zero(),
-        );
-        integer_from_parts(
-            -1,
-            natural_shift_right(natural_add(value.magnitude, adjustment), amount),
-        )
+        integer_from_parts(value.sign, shifted)
     }
 }
 

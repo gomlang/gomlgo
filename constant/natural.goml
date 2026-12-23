@@ -173,6 +173,9 @@ pub fn natural_mul_small(value: Natural, multiplier: u32) -> Natural {
 }
 
 pub fn natural_add_small(value: Natural, addend: u32) -> Natural {
+    if value.limbs.len() <= 1 {
+        return natural_from_uint64(natural_low64(value) + addend.to_u64())
+    }
     natural_add(value, natural_from_uint64(addend.to_u64()))
 }
 
