@@ -3215,51 +3215,6 @@ fn resized_slice(slice: SliceValue, start: isize, length: isize) -> SliceValue {
     }
 }
 
-fn appended_slice(
-    state: VmState,
-    type_id: go_types::TypeId,
-    source: SliceValue,
-    arguments: Vec[Value],
-    variadic: bool,
-) -> Result[Value, string] {
-    let amount = if !variadic {
-        arguments.len() - 1
-    } else if arguments.len() != 2 {
-        return Result::Err("variadic append has an invalid call shape")
-    } else {
-        match arguments[1] {
-            Value::Local(LocalValue::Slice(value)) => value.length,
-            Value::Local(LocalValue::String(value)) => value.byte_len(),
-            _ => return Result::Err("variadic append source is not a slice or string"),
-        }
-    };
-    let length = source.length + amount;
-    if length < source.length {
-        return Result::Err(GROWTH_ERROR)
-    }
-    let slice = if length <= source.capacity {
-        resized_slice(source, 0, length)
-    } else {
-        let capacity = slice_growth_capacity(state, source, length)?;
-        let result = make_slice(state, type_id, length, capacity)?;
-        let Value::Local(LocalValue::Slice(slice)) = result else {
-            return Result::Err("new append backing is not a slice")
-        };
-        let _ = copy_builtin(state, slice, Value::Local(LocalValue::Slice(source)))?;
-        slice
-    };
-    if variadic {
-        let _ = copy_builtin(state, resized_slice(slice, source.length, amount), arguments[1])?;
-    } else if amount > 0 {
-        let values: Vec[Value] = Vec::with_capacity(amount);
-        for index in 1..arguments.len() {
-            values.push(arguments[index])
-        }
-        write_slice_values(state.memory, slice, source.length, values)?
-    }
-    Result::Ok(Value::Local(LocalValue::Slice(slice)))
-}
-
 fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, amount: isize) -> Result[
     Value,
     string,
@@ -3846,7 +3801,6 @@ fn execute_builtin(
     kind: bytecode::BuiltinKind,
     arguments: Vec[Value],
     results: Vec[bytecode::RegisterId],
-    variadic: bool,
 ) -> Result[Vec[Value], string] {
     match kind {
         bytecode::BuiltinKind::Print => {
@@ -3887,26 +3841,7 @@ fn execute_builtin(
         } else {
             Result::Err("cap has an invalid call shape")
         },
-        bytecode::BuiltinKind::Append => if !arguments.is_empty() && results.len() == 1 {
-            match arguments[0] {
-                Value::Local(LocalValue::Slice(slice)) => Result::Ok(
-                    Vec::from_array(
-                        [
-                            appended_slice(
-                                state,
-                                result_type(state, frame, results, 0)?,
-                                slice,
-                                arguments,
-                                variadic,
-                            )?,
-                        ],
-                    ),
-                ),
-                _ => Result::Err("append destination is not a slice"),
-            }
-        } else {
-            Result::Err("append has an invalid call shape")
-        },
+        bytecode::BuiltinKind::Append => Result::Err("append has an invalid call shape"),
         bytecode::BuiltinKind::SliceGrow => if arguments.len() == 2 && results.len() == 1 {
             match arguments[0] {
                 Value::Local(LocalValue::Slice(slice)) => Result::Ok(
@@ -6185,7 +6120,7 @@ fn invoke_prepared(
             Result::Ok(InvocationOutcome::Returned(Vec::new()))
         },
         PreparedTarget::Builtin(kind) => {
-            let _ = execute_builtin(state, caller, kind, call.arguments, Vec::new(), call.variadic)?;
+            let _ = execute_builtin(state, caller, kind, call.arguments, Vec::new())?;
             Result::Ok(InvocationOutcome::Returned(Vec::new()))
         },
         PreparedTarget::Native(id) => invoke_native(state, id, call.arguments),
@@ -6875,6 +6810,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Len) => {
                 execute_size_builtin(state, frame, arguments, results, false)
             },
+            bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Append) => {
+                execute_append(state, frame, arguments, results, variadic)
+            },
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Cap) => {
                 execute_size_builtin(state, frame, arguments, results, true)
             },
@@ -6886,7 +6824,6 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         kind,
                         block_argument_values(frame, arguments)?,
                         results,
-                        variadic,
                     )?,
                     _ => {
                         let mut captures = state.empty_captures;

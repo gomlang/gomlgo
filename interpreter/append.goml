@@ -1,0 +1,76 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+fn append_registers(
+    state: VmState,
+    frame: Frame,
+    slice: SliceValue,
+    start: isize,
+    arguments: Vec[bytecode::RegisterId],
+) -> Result[(), string] {
+    let backing = slice.backing.ok_or("slice backing is missing")?;
+    if let Some(storage) = element_storage(state.memory, backing) {
+        for index in 1..arguments.len() {
+            let place = ElementPlace { backing, storage, index: slice.offset + start + index - 1 };
+            store_element_register(frame, place, arguments[index])?
+        }
+        return Result::Ok(())
+    }
+    let values: Vec[Value] = Vec::with_capacity(arguments.len() - 1);
+    for index in 1..arguments.len() {
+        values.push(register(frame, arguments[index])?)
+    }
+    write_slice_values(state.memory, slice, start, values)
+}
+
+fn execute_append(
+    state: VmState,
+    frame: Frame,
+    arguments: Vec[bytecode::RegisterId],
+    results: Vec[bytecode::RegisterId],
+    variadic: bool,
+) -> Result[(), string] {
+    if arguments.is_empty() || results.len() != 1 {
+        return Result::Err("append has an invalid call shape")
+    }
+    let Value::Local(LocalValue::Slice(source)) = register(frame, arguments[0])? else {
+        return Result::Err("append destination is not a slice")
+    };
+    let spread = if !variadic {
+        Option::None
+    } else if arguments.len() == 2 {
+        Option::Some(register(frame, arguments[1])?)
+    } else {
+        return Result::Err("variadic append has an invalid call shape")
+    };
+    let amount = match spread {
+        None => arguments.len() - 1,
+        Some(Value::Local(LocalValue::Slice(value))) => value.length,
+        Some(Value::Local(LocalValue::String(value))) => value.byte_len(),
+        _ => return Result::Err("variadic append source is not a slice or string"),
+    };
+    let length = source.length + amount;
+    if length < source.length {
+        return Result::Err(GROWTH_ERROR)
+    }
+    let slice = if length <= source.capacity {
+        resized_slice(source, 0, length)
+    } else {
+        let capacity = slice_growth_capacity(state, source, length)?;
+        let result = make_slice(state, result_type(state, frame, results, 0)?, length, capacity)?;
+        let Value::Local(LocalValue::Slice(slice)) = result else {
+            return Result::Err("new append backing is not a slice")
+        };
+        let _ = copy_builtin(state, slice, Value::Local(LocalValue::Slice(source)))?;
+        slice
+    };
+    if amount > 0 {
+        if let Some(value) = spread {
+            let _ = copy_builtin(state, resized_slice(slice, source.length, amount), value)?;
+        } else {
+            append_registers(state, frame, slice, source.length, arguments)?
+        }
+    }
+    set_register(frame, results[0], Value::Local(LocalValue::Slice(slice)))
+}
