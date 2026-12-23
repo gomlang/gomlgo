@@ -113,6 +113,12 @@ fn close_native_completions(queue: NativeCompletionQueue) -> () {
     close_native_completion_queue(queue.value)
 }
 
+#[go_ffi("gomlgo/nativebridge", "ConvertChannelDirection")]
+extern fn convert_native_channel_direction(value: HostValueRef, direction: isize) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "SameChannel")]
+extern fn same_native_channel(left: HostValueRef, right: HostValueRef) -> bool;
+
 #[go_ffi("gomlgo/nativebridge", "NewChannelInvocation")]
 extern fn new_native_channel_invocation_value() -> HostValueRef;
 
@@ -697,6 +703,24 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
         },
         (Value::Local(LocalValue::Channel(left)), Value::Local(LocalValue::Channel(right))) => {
             Result::Ok(left == right)
+        },
+        (
+            Value::Host { type_id: left_type, value: left },
+            Value::Host { type_id: right_type, value: right },
+        ) => {
+            if channel_element_type(world, left_type).is_ok()
+                && channel_element_type(world, right_type).is_ok() {
+                Result::Ok(same_native_channel(left, right))
+            } else {
+                Result::Err("values are not comparable")
+            }
+        },
+        (Value::Host { type_id, value }, Value::Local(LocalValue::Channel(id))) | (
+            Value::Local(LocalValue::Channel(id)),
+            Value::Host { type_id, value },
+        ) => {
+            let _ = channel_element_type(world, type_id)?;
+            Result::Ok(id < 0 && native_value_nil(value))
         },
         (
             Value::Local(LocalValue::Function(Option::None)),

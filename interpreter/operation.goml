@@ -979,7 +979,15 @@ pub fn convert_value(
             ),
             _ => Result::Err("value cannot be converted to aggregate"),
         },
-        go_types::TypeData { id: _, kind: go_types::TypeKind::Chan { direction: _, element: _ } } => return match value {
+        go_types::TypeData { id: _, kind: go_types::TypeKind::Chan { direction, element: _ } } => return match value {
+            Value::Host { type_id: _, value } => {
+                let directed = convert_native_channel_direction(value, direction);
+                if native_host_value_valid(directed) {
+                    Result::Ok(Value::Host { type_id: target, value: directed })
+                } else {
+                    Result::Err("invalid native channel direction conversion")
+                }
+            },
             Value::Local(LocalValue::Channel(id)) => Result::Ok(
                 Value::Local(LocalValue::Channel(id)),
             ),

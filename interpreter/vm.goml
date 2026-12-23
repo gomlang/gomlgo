@@ -3264,6 +3264,10 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
             }
             Result::Ok(count)
         },
+        Value::Host { type_id, value } => {
+            let _ = channel_element_type(state.program.world, type_id)?;
+            Result::Ok(native_value_length(value))
+        },
         Value::Local(LocalValue::Channel(id)) => if id < 0 {
             Result::Ok(0)
         } else if id >= state.channels.len() {
@@ -3281,6 +3285,10 @@ fn value_capacity(state: VmState, value: Value) -> Result[isize, string] {
         Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }) => Result::Ok(
             elements.len(),
         ),
+        Value::Host { type_id, value } => {
+            let _ = channel_element_type(state.program.world, type_id)?;
+            Result::Ok(native_value_capacity(value))
+        },
         Value::Local(LocalValue::Channel(id)) => if id < 0 {
             Result::Ok(0)
         } else if id >= state.channels.len() {

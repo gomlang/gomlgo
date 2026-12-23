@@ -602,7 +602,7 @@ func ValueStringText(value any) string {
 
 func ValueLength(value any) int {
 	ref, ok := reflectedValue(value)
-	if !ok || ref.Kind() != reflect.Slice {
+	if !ok || (ref.Kind() != reflect.Slice && ref.Kind() != reflect.Chan) {
 		return 0
 	}
 	return ref.Len()
@@ -610,7 +610,7 @@ func ValueLength(value any) int {
 
 func ValueCapacity(value any) int {
 	ref, ok := reflectedValue(value)
-	if !ok || ref.Kind() != reflect.Slice {
+	if !ok || (ref.Kind() != reflect.Slice && ref.Kind() != reflect.Chan) {
 		return 0
 	}
 	return ref.Cap()

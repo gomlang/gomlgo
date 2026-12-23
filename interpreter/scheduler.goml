@@ -1123,6 +1123,21 @@ fn native_channel_panic(state: VmState, value: HostValueRef) -> Result[PanicPayl
     )
 }
 
+fn native_channel_receive_value(
+    state: VmState,
+    value: HostValueRef,
+    element_type: go_types::TypeId,
+    open: bool,
+) -> Result[Value, string] {
+    if !open {
+        return runtime_zero_value(state, element_type)
+    }
+    match runtime_native_type_key(state, element_type) {
+        Ok(key) => native_result(state, value, element_type, key),
+        Err(_) => Result::Ok(Value::Host { type_id: element_type, value }),
+    }
+}
+
 fn complete_native_channel(
     scheduler: Scheduler,
     goroutine_index: isize,
@@ -1154,7 +1169,7 @@ fn complete_native_channel(
             set_register(
                 pending.owner.frame,
                 value,
-                Value::Host { type_id: element_type, value: host },
+                native_channel_receive_value(scheduler.state, host, element_type, open)?,
             )?;
             if let Some(target) = ok {
                 set_register(pending.owner.frame, target, Value::Local(LocalValue::Bool(open)))?
@@ -1173,13 +1188,12 @@ fn complete_native_channel(
                     set_register(
                         pending.owner.frame,
                         value,
-                        Value::Host {
-                            type_id: channel_element_type(
-                                scheduler.state.program.world,
-                                channel_type,
-                            )?,
-                            value: host,
-                        },
+                        native_channel_receive_value(
+                            scheduler.state,
+                            host,
+                            channel_element_type(scheduler.state.program.world, channel_type)?,
+                            open,
+                        )?,
                     )?;
                     if let Some(register_id) = ok {
                         set_register(

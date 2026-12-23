@@ -1295,6 +1295,36 @@ func nilableValue(value reflect.Value) bool {
 	}
 }
 
+func ConvertChannelDirection(value any, direction int) any {
+	channel, ok := reflectedValue(value)
+	if !ok || channel.Kind() != reflect.Chan {
+		return reflect.Value{}
+	}
+	var target reflect.ChanDir
+	switch direction {
+	case 1:
+		target = reflect.SendDir
+	case 2:
+		target = reflect.RecvDir
+	case 3:
+		target = reflect.BothDir
+	default:
+		return reflect.Value{}
+	}
+	directed := reflect.ChanOf(target, channel.Type().Elem())
+	if !channel.CanConvert(directed) {
+		return reflect.Value{}
+	}
+	return channel.Convert(directed)
+}
+
+func SameChannel(left, right any) bool {
+	a, validA := reflectedValue(left)
+	b, validB := reflectedValue(right)
+	return validA && validB && a.Kind() == reflect.Chan && b.Kind() == reflect.Chan &&
+		a.Type().Elem() == b.Type().Elem() && a.Pointer() == b.Pointer()
+}
+
 func MakeChannel(channelType reflect.Type, capacity int) (ValueRef, error) {
 	if channelType == nil || channelType.Kind() != reflect.Chan {
 		return reflect.Value{}, fmt.Errorf("native channel type is not chan")
