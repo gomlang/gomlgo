@@ -2211,7 +2211,13 @@ fn callback_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
     match go_types::get_type(world, go_types::unalias(world, type_id)) {
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Signature { .. } }) => true,
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Named { underlying, .. } }) => {
-            go_types::is_interface(world, underlying)
+            match go_types::get_type(world, go_types::underlying(world, underlying)) {
+                Some(go_types::TypeData { kind: go_types::TypeKind::Signature { .. }, .. }) | Some(go_types::TypeData {
+                    kind: go_types::TypeKind::Interface { .. },
+                    ..,
+                }) => true,
+                _ => false,
+            }
         },
         _ => false,
     }
