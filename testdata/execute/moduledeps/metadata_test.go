@@ -47,6 +47,19 @@ func TestExplicitFileOverlayImports(t *testing.T) {
 	if out, err := run("."); err != nil || string(out) != "42\n" {
 		t.Fatalf("directory should ignore GOFLAGS: %v\n%s", err, out)
 	}
+	write("replacement.txt", "package main\nfunc main() { println(37) }\n")
+	if out, err := run("./main.go"); err != nil || string(out) != "37\n" {
+		t.Fatalf("persisted source overlay: %v\n%s", err, out)
+	}
+	write("relative overlay.json", `{"Replace":{"./main.go":"./replacement.txt"}}`)
+	t.Setenv("GOFLAGS", `-overlay=ignored.json '-tags=one two' "--overlay=relative overlay.json"`)
+	if out, err := run("./main.go"); err != nil || string(out) != "37\n" {
+		t.Fatalf("quoted source overlay: %v\n%s", err, out)
+	}
+	write("replacement.txt", "package main\nfunc main() { println(unknown) }\n")
+	if out, err := run("./main.go"); err == nil || !strings.Contains(string(out), main+":") || !strings.Contains(string(out), "undefined: unknown") {
+		t.Fatalf("source overlay diagnostic: %v\n%s", err, out)
+	}
 }
 
 func TestImportFreeToolchainVersion(t *testing.T) {
