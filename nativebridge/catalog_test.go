@@ -236,7 +236,7 @@ func TestCatalogCoversPipelineTypesAndGlobals(t *testing.T) {
 		t.Fatal("catalog accepted an unsupported global")
 	}
 	for _, importPath := range []string{
-		"bytes", "context", "crypto/sha256", "errors", "fmt", "hash", "io", "io/fs", "math", "os", "os/exec", "path", "path/filepath", "reflect", "runtime", "slices", "strconv", "strings", "sync", "syscall", "time",
+		"bytes", "context", "crypto/sha256", "errors", "fmt", "hash", "io", "io/fs", "iter", "maps", "math", "os", "os/exec", "path", "path/filepath", "reflect", "runtime", "slices", "strconv", "strings", "sync", "syscall", "time",
 	} {
 		if !CatalogSupportsPackage(importPath) {
 			t.Fatalf("catalog rejected package %s", importPath)
