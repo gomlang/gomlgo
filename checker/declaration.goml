@@ -5611,7 +5611,8 @@ fn prepare_file_methods(state: CheckState, file_index: isize) -> () {
     }
 }
 
-fn check_file_missing_method_receivers(state: CheckState, file_index: isize) -> () {
+fn check_file_method_receivers(state: CheckState, file_index: isize) -> isize {
+    let mut recovered = 0;
     let file = state.syntax.files[file_index];
     match syntax::get_kind(state.syntax.arena, file.root) {
         Some(syntax::SyntaxKind::File {
@@ -5627,12 +5628,15 @@ fn check_file_missing_method_receivers(state: CheckState, file_index: isize) -> 
                     name: _,
                     type_node: _,
                     body: _,
-                }) => check_missing_method_receiver(state, receiver),
+                }) => {
+                    recovered += check_method_receiver_syntax(state, receiver);
+                },
                 _ => {},
             }
         },
         _ => {},
     }
+    recovered
 }
 
 fn initialize_file(state: CheckState, file_index: isize, expected_name: string) -> () {
@@ -6357,8 +6361,16 @@ fn check_prepared_package(
         for index in 0..state.syntax.files.len() {
             process_file_imports(state, index)
         }
+        let mut recovered_receivers = 0;
         for index in 0..state.syntax.files.len() {
-            check_file_missing_method_receivers(state, index)
+            recovered_receivers += check_file_method_receivers(state, index);
+        }
+        if recovered_receivers > 0 {
+            let nodes = Vec::with_capacity(state.syntax.arena.nodes.len() + recovered_receivers);
+            for node in state.syntax.arena.nodes {
+                nodes.push(node)
+            }
+            state.syntax.arena.nodes = nodes;
         }
         for index in 0..state.syntax.files.len() {
             predeclare_file(state, index)

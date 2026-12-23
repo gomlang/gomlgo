@@ -1105,10 +1105,24 @@ fn check_field_method_collisions(state: CheckState) -> () {
     }
 }
 
-fn check_missing_method_receiver(state: CheckState, node: syntax::NodeId) -> () {
-    if field_list_nodes(state, node).is_empty() {
-        diagnostic(state, node, "method has no receiver", false)
+fn check_method_receiver_syntax(state: CheckState, node: syntax::NodeId) -> isize {
+    let fields = field_list_nodes(state, node);
+    if fields.is_empty() {
+        diagnostic(state, node, "method has no receiver", false);
+        return 0
     }
+    let mut recovered = 0;
+    if let Some(syntax::SyntaxKind::Field { names: _, type_node, tag: _ }) = syntax::get_kind(
+        state.syntax.arena,
+        fields[0],
+    ) {
+        for parameter in receiver_type_parts(state, type_node).1 {
+            if identifier(state, parameter).unwrap_or("") == "" {
+                recovered += 1;
+            }
+        }
+    }
+    recovered
 }
 
 fn empty_method_signature(state: CheckState, receiver_name: string, resolution: ReceiverResolution) -> go_types::TypeId {
