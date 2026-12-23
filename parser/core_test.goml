@@ -118,3 +118,20 @@ fn sorts_nearly_ordered_and_reversed_diagnostics_by_offset_then_message() -> () 
         }
     }
 }
+
+#[test]
+fn retries_synchronization_only_at_the_same_token() -> () {
+    let parser = parser_new(bytes::Bytes::from_string("} x } y"));
+    let recovery = Vec::from_array([token::Kind::Rbrace]);
+    for _ in 0..(RECOVERY_RETRIES + 1) {
+        let before = cursor_position(parser);
+        recover_until(parser, recovery);
+        testing::assert_eq(current(parser).start, 0);
+        testing::assert(ensure_progress(parser, before, "test"))
+    }
+    recover_until(parser, recovery);
+    testing::assert_eq(current(parser).start, 4);
+    recover_until(parser, recovery);
+    testing::assert_eq(current(parser).start, 4);
+    testing::assert(parser.diagnostics.is_empty())
+}

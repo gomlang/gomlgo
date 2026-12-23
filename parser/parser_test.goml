@@ -1150,3 +1150,33 @@ fn keeps_late_parameter_errors_when_scanner_errors_reduce_the_budget() -> () {
     );
     testing::assert_eq(result.diagnostics[DIAGNOSTIC_LIMIT].message, "illegal character NUL")
 }
+
+#[test]
+fn matches_go_when_import_recovery_stops_at_a_closing_brace() -> () {
+    for declaration in[
+        "import (}; \"fmt\")",
+        "import (\"fmt\"; alias }; _ \"bytes\")",
+        "import (\"fmt\"; } } } \"bytes\")",
+    ] {
+        let source = "package p\n" + declaration + "\nvar tail int\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn stops_retrying_recovery_after_the_diagnostic_limit() -> () {
+    let count = DIAGNOSTIC_LIMIT * 4;
+    let source = "package p\nimport (" + "} ".repeat(count) + "; \"fmt\")\nvar tail int\n";
+    let result = parse_file(source);
+    testing::assert_eq(result.diagnostics.len(), DIAGNOSTIC_LIMIT + 1);
+    let file = testing::expect_some(result.root, "missing file");
+    testing::assert_eq(ast::get_nodes(file, "decls").len(), 2);
+    let imports = ast::get_nodes(file, "imports");
+    testing::assert(imports.len() <= count + DIAGNOSTIC_LIMIT);
+    let last = testing::expect_some(
+        ast::get_node(imports[imports.len() - 1], "path"),
+        "missing import path",
+    );
+    testing::assert_eq(ast::get_string(last, "value").unwrap_or(""), "\"fmt\"")
+}
