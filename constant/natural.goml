@@ -3,6 +3,12 @@ package constant;
 use std::math::bits;
 use std::text;
 
+#[go_ffi("strconv", "FormatInt")]
+extern fn format_int(value: i64, base: isize) -> string;
+
+#[go_ffi("strconv", "FormatUint")]
+extern fn format_uint(value: u64, base: isize) -> string;
+
 pub struct Natural {
     pub limbs: Vec[u32],
 }
@@ -699,13 +705,23 @@ pub fn natural_pow_small(base: u32, exponent: isize) -> Natural {
 }
 
 pub fn natural_to_string(value: Natural) -> string {
+    decimal_magnitude(value, false)
+}
+
+fn decimal_magnitude(value: Natural, negative: bool) -> string {
     if natural_is_zero(value) {
         return "0"
     }
     if value.limbs.len() <= 2 {
-        return natural_low64(value).to_string()
+        let word = natural_low64(value);
+        if !negative {
+            return format_uint(word, 10)
+        } else if word <= 1.to_u64() << 63 {
+            return format_int((0.to_u64() - word).to_i64(), 10)
+        }
+        return "-" + format_uint(word, 10)
     }
-    let parts: Vec[u32] = Vec::new();
+    let result = text::StringBuilder::with_capacity(value.limbs.len() * 10);
     let current = natural_copy(value);
     while !natural_is_zero(current) {
         let mut remainder = 0.to_u64();
@@ -717,19 +733,18 @@ pub fn natural_to_string(value: Natural) -> string {
             remainder = dividend % 1000000000.to_u64();
         }
         let _ = normalized(current.limbs);
-        parts.push(remainder.to_u32());
-    }
-    let mut index = parts.len();
-    index -= 1;
-    let result = text::StringBuilder::with_capacity(parts.len() * 9);
-    result.write_string(parts[index].to_string());
-    while index > 0 {
-        index -= 1;
-        let part = parts[index].to_string();
-        for _ in part.byte_len()..9 {
-            result.write_char('0')
+        let last = natural_is_zero(current);
+        for _ in 0..9 {
+            result.values.push(b'0' + (remainder % 10.to_u64()).to_u8());
+            remainder /= 10.to_u64();
+            if last && remainder == 0.to_u64() {
+                break
+            }
         }
-        result.write_string(part)
     }
+    if negative {
+        result.values.push(b'-')
+    }
+    result.values.reverse();
     result.finish()
 }

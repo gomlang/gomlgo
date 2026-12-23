@@ -298,9 +298,5 @@ pub fn integer_parse(value: string) -> Result[BigInt, string] {
 }
 
 pub fn integer_to_string(value: BigInt) -> string {
-    if value.sign < 0 {
-        "-" + natural_to_string(value.magnitude)
-    } else {
-        natural_to_string(value.magnitude)
-    }
+    decimal_magnitude(value.magnitude, value.sign < 0)
 }
