@@ -213,17 +213,33 @@ fn block_separator(value: byte) -> bool {
 
 pub fn next_brace(cursor: Scanner) -> token::Token {
     loop {
-        let current = cursor.current.get();
-        if current > 0 && current < 0x80 && block_separator(current.to_u8()) {
-            next(cursor);
-        } else if is_letter(current) {
-            let _ = scan_identifier(cursor);
-        } else {
-            let value = scan_one(cursor);
-            match value.kind {
-                Lbrace | Rbrace | Eof => return value,
-                _ => (),
+        let start = cursor.offset.get();
+        let mut index = start;
+        let mut in_identifier = false;
+        while index < cursor.source.len() {
+            let value = cursor.source[index];
+            if is_ascii_letter(value) || (in_identifier && value >= b'0' && value <= b'9') {
+                in_identifier = true;
+            } else if block_separator(value)
+                || (value == b'.' && index + 1 < cursor.source.len()
+                    && is_ascii_letter(cursor.source[index + 1])) {
+                in_identifier = false;
+            } else {
+                break
             }
+            index += 1;
+        }
+        if index > start {
+            cursor.read_offset.set(index);
+            next(cursor);
+            if in_identifier && is_digit(cursor.current.get()) {
+                let _ = scan_identifier(cursor);
+            }
+        }
+        let value = scan_one(cursor);
+        match value.kind {
+            Lbrace | Rbrace | Eof => return value,
+            _ => (),
         }
     }
 }

@@ -13,6 +13,10 @@ const DIAGNOSTIC_LIMIT: isize = 100;
 
 const CURSOR_FUEL: isize = 256;
 
+const TOKEN_WINDOW: isize = 64;
+
+const SIGNATURE_WINDOW: isize = 8;
+
 pub struct ParseResult {
     pub root: Option[ast::Node],
     pub diagnostics: Vec[diagnostic::Diagnostic],
@@ -45,7 +49,10 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
         Option::Some(scanner::new_cursor(source))
     };
     let scanned = match scanner_cursor {
-        Some(_) => scanner::ScanResult { tokens: Vec::with_capacity(64), diagnostics: Vec::new() },
+        Some(_) => scanner::ScanResult {
+            tokens: Vec::with_capacity(TOKEN_WINDOW),
+            diagnostics: Vec::new(),
+        },
         None => scanner::scan_bytes(source),
     };
     let (go_version, has_comments) = match scanner_cursor {
@@ -101,7 +108,11 @@ fn parser_new(source: bytes::Bytes) -> Parser {
 
 fn fill_tokens(parser: Parser, index: isize) -> () {
     if let Some(cursor) = parser.scanner_cursor {
-        let target = (index / 64 + 1) * 64;
+        let target = if parser.skip_function_bodies {
+            (index / SIGNATURE_WINDOW + 1) * SIGNATURE_WINDOW
+        } else {
+            (index / TOKEN_WINDOW + 1) * TOKEN_WINDOW
+        };
         while parser.tokens.len() < target && !parser.scan_finished.get() {
             let value = scanner::next_token(cursor);
             if token::equal(value.kind, token::Kind::Eof) {
@@ -127,7 +138,7 @@ fn significant_index(parser: Parser, distance: isize) -> isize {
 }
 
 fn cursor_position(parser: Parser) -> isize {
-    parser.buffer_offset.get() + significant_index(parser, 0)
+    parser.buffer_offset.get() + parser.cursor.get()
 }
 
 fn eof_token(parser: Parser) -> token::Token {
@@ -202,16 +213,14 @@ fn advance(parser: Parser) -> token::Token {
         parser.cursor.set(index + 1)
     }
     parser.fuel.set(CURSOR_FUEL);
-    if parser.scanner_cursor.is_some() && parser.cursor.get() >= 64
-        && parser.cursor.get() * 2 >= parser.tokens.len() {
-        let consumed = parser.cursor.get();
+    let consumed = parser.cursor.get();
+    if consumed >= TOKEN_WINDOW && !parser.scan_finished.get()
+        && consumed * 2 >= parser.tokens.len() {
         let remaining = parser.tokens.len() - consumed;
         for index in 0..remaining {
             parser.tokens[index] = parser.tokens[index + consumed];
         }
-        while parser.tokens.len() > remaining {
-            let _ = parser.tokens.pop();
-        }
+        parser.tokens.truncate(remaining);
         parser.buffer_offset.set(parser.buffer_offset.get() + consumed);
         parser.cursor.set(0)
     }

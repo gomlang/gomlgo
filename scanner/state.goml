@@ -264,15 +264,18 @@ fn is_digit(value: i32) -> bool {
         }
 }
 
+fn is_ascii_letter(value: byte) -> bool {
+    let lower = value | 0x20;
+    (lower >= b'a' && lower <= b'z') || value == b'_'
+}
+
 fn scan_identifier(scanner: Scanner) -> string {
     let start = scanner.offset.get();
     loop {
         let mut index = scanner.read_offset.get();
         while index < scanner.source.len() {
             let value = scanner.source[index];
-            if (value >= b'a' && value <= b'z') || (value >= b'A' && value <= b'Z')
-                || (value >= b'0' && value <= b'9')
-                || value == b'_' {
+            if is_ascii_letter(value) || (value >= b'0' && value <= b'9') {
                 index += 1;
             } else {
                 break
