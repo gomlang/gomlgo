@@ -1002,3 +1002,45 @@ fn reports_invalid_call_ends_within_source_bounds() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn distinguishes_embedded_instances_from_invalid_generic_methods() -> () {
+    let source = "package p\ntype S interface { E[T]; E[T,U]; E[*T]; E[T[U]]; E[pkg.T]; pkg.E[T]; M(a T) T }\n";
+    let _ = assert_valid_file(source);
+    assert_streamed_diagnostics(source);
+    for declaration in[
+        "type I interface { M[T any]() }",
+        "type I interface { P[T; M() }",
+        "type I interface { P[T=; M() }",
+        "type A[K ...int | string, V any] = map[K]*V",
+        "func f[T any, U ...int | ~uint]() {}",
+    ] {
+        let source = "package p\n" + declaration + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn preserves_expression_context_inside_composite_elements() -> () {
+    for statement in[
+        "T{x = 1}",
+        "_ = T{x = 1}",
+        "T{K: {x = 1}}",
+        "a, T{x = y} = c, d",
+        "x := []T{{x = 1}}",
+    ] {
+        let source = "package p\nfunc f() { " + statement + " }\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn recovers_call_boundaries_after_selectors_and_variadic_arguments() -> () {
+    for source in["func f() { defer x.}() }", "func f() { g(xs... }", "func f() { defer g(xs... }"] {
+        let source = "package p\n" + source + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}

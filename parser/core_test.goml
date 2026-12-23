@@ -78,3 +78,18 @@ fn streamed_cursor_preserves_lookahead_while_reusing_tokens() -> () {
         testing::assert(parser.diagnostics.is_empty())
     }
 }
+
+#[test]
+fn bounds_recovered_identifiers_and_delimiters_at_inserted_semicolons() -> () {
+    let source = bytes::Bytes::from_string("π");
+    for comments in[false, true] {
+        let parser = parser_new_with_mode(source, comments, false);
+        let _ = advance(parser);
+        testing::assert(current(parser).synthetic);
+        let missing = expect_and_advance(parser, token::Kind::Rparen);
+        testing::assert_eq(missing.start, source.len());
+        testing::assert_eq(missing.end, source.len());
+        testing::assert_eq(parse_ident(parser).span.end, source.len());
+        testing::assert(eof(parser))
+    }
+}
