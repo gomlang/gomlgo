@@ -27,3 +27,31 @@ fn preserves_token_literals_and_synthetic_semicolons_in_scan_output() -> () {
         "IDENT\tπ\t0\t2\tfalse\n;\t\n\t2\t2\ttrue\nCOMMENT\t/* a\tb */\t3\t12\tfalse\nEOF\t\t12\t12\tfalse\n",
     )
 }
+
+#[test]
+fn streams_large_literals_and_diagnostics_across_chunks() -> () {
+    let result = text::StringBuilder::new();
+    let chunks = Ref::new(0);
+    let writer = LineWriter::new(
+        |chunk| {
+            testing::assert(!chunk.is_empty());
+            testing::assert(chunk.len() <= LINE_CHUNK_SIZE + 64);
+            chunks.set(chunks.get() + 1);
+            for byte in chunk.as_slice() {
+                result.values.push(byte)
+            }
+        },
+    );
+    let literal = "雪\t".repeat(LINE_CHUNK_SIZE);
+    let value = make(Kind::Comment, literal, 7, 7 + literal.byte_len(), false);
+    writer.write_token(value);
+    writer.write_diagnostic(8, literal);
+    writer.write_diagnostic(9, "illegal character NUL");
+    writer.flush();
+    writer.flush();
+    let expected = text::StringBuilder::new();
+    append_scan_line(expected, value);
+    expected.write_string("8\t" + literal + "\n9\tillegal character NUL\n");
+    testing::assert_eq(result.finish(), expected.finish());
+    testing::assert(chunks.get() > 4)
+}
