@@ -214,11 +214,11 @@ fn start_scheduler(scheduler: Scheduler) -> Result[(), string] {
     Result::Ok(())
 }
 
-fn scheduled_top(goroutine: ScheduledGoroutine) -> Result[ScheduledFrame, string] {
+fn scheduled_top_index(goroutine: ScheduledGoroutine) -> Result[isize, string] {
     if goroutine.frames.is_empty() {
         Result::Err("goroutine has no frame")
     } else {
-        Result::Ok(goroutine.frames[goroutine.frames.len() - 1])
+        Result::Ok(goroutine.frames.len() - 1)
     }
 }
 
@@ -393,15 +393,15 @@ fn scheduled_instruction(scheduled: ScheduledFrame) -> ScheduledInstruction {
     }
 }
 
-fn scheduled_current_instruction(scheduled: ScheduledFrame) -> Result[
-    Option[bytecode::Instruction],
+fn scheduled_current_operation(scheduled: ScheduledFrame) -> Result[
+    Option[bytecode::InstructionKind],
     string,
 ] {
     let current = scheduled_instruction(scheduled);
     if current.message != "" {
         Result::Err(current.message)
     } else if current.present {
-        Result::Ok(Option::Some(current.instructions[current.index]))
+        Result::Ok(Option::Some(current.instructions[current.index].kind))
     } else {
         Result::Ok(Option::None)
     }
@@ -425,11 +425,11 @@ fn scheduled_channel_matches(frame: Frame, register_id: bytecode::RegisterId, ta
     }
 }
 
-fn checked_channel(state: VmState, id: isize) -> Result[ChannelValue, string] {
+fn check_channel_id(state: VmState, id: isize) -> Result[(), string] {
     if id < 0 || id >= state.channels.len() {
         Result::Err(f"invalid channel {id}")
     } else {
-        Result::Ok(state.channels[id])
+        Result::Ok(())
     }
 }
 
@@ -440,28 +440,21 @@ fn instruction_channel_matches(
     receive: bool,
     choose: bool,
 ) -> Result[isize, string] {
-    let scheduled = scheduled_top(goroutine)?;
-    match scheduled_current_instruction(scheduled)? {
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Send { channel, value: _ },
-            location: _,
-        }) => if !receive && scheduled_channel_matches(scheduled.frame, channel, target)? {
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
+    match scheduled_current_operation(scheduled)? {
+        Some(bytecode::InstructionKind::Send { channel, value: _ }) => if !receive
+            && scheduled_channel_matches(scheduled.frame, channel, target)? {
             Result::Ok(-1)
         } else {
             Result::Ok(-2)
         },
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Receive { value: _, ok: _, channel },
-            location: _,
-        }) => if receive && scheduled_channel_matches(scheduled.frame, channel, target)? {
+        Some(bytecode::InstructionKind::Receive { value: _, ok: _, channel }) => if receive
+            && scheduled_channel_matches(scheduled.frame, channel, target)? {
             Result::Ok(-1)
         } else {
             Result::Ok(-2)
         },
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Select { chosen: _, cases },
-            location: _,
-        }) => {
+        Some(bytecode::InstructionKind::Select { chosen: _, cases }) => {
             let matches: Vec[isize] = Vec::new();
             for index in 0..cases.len() {
                 let matched = match cases[index].operation {
@@ -573,12 +566,9 @@ fn complete_waiting_receive(scheduler: Scheduler, waiting: WaitingOperation, val
     string,
 ] {
     let goroutine = scheduler.goroutines[waiting.goroutine];
-    let scheduled = scheduled_top(goroutine)?;
-    match scheduled_current_instruction(scheduled)? {
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Receive { value: target, ok, channel: _ },
-            location: _,
-        }) => {
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
+    match scheduled_current_operation(scheduled)? {
+        Some(bytecode::InstructionKind::Receive { value: target, ok, channel: _ }) => {
             set_register(scheduled.frame, target, value)?;
             if let Some(target) = ok {
                 set_register(scheduled.frame, target, Value::Local(LocalValue::Bool(true)))?
@@ -588,10 +578,7 @@ fn complete_waiting_receive(scheduler: Scheduler, waiting: WaitingOperation, val
             goroutine.state.set(0);
             Result::Ok(())
         },
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Select { chosen, cases },
-            location: _,
-        }) => match cases[waiting.case_index].operation {
+        Some(bytecode::InstructionKind::Select { chosen, cases }) => match cases[waiting.case_index].operation {
             bytecode::SelectOperation::Receive { channel: _, value: target, ok } => {
                 set_register(scheduled.frame, target, value)?;
                 if let Some(target) = ok {
@@ -614,22 +601,16 @@ fn complete_waiting_receive(scheduler: Scheduler, waiting: WaitingOperation, val
 
 fn complete_waiting_send(scheduler: Scheduler, waiting: WaitingOperation) -> Result[Value, string] {
     let goroutine = scheduler.goroutines[waiting.goroutine];
-    let scheduled = scheduled_top(goroutine)?;
-    match scheduled_current_instruction(scheduled)? {
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Send { channel: _, value },
-            location: _,
-        }) => {
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
+    match scheduled_current_operation(scheduled)? {
+        Some(bytecode::InstructionKind::Send { channel: _, value }) => {
             let result = register(scheduled.frame, value)?;
             scheduled.instruction.set(scheduled.instruction.get() + 1);
             scheduled.waiting.set(false);
             goroutine.state.set(0);
             Result::Ok(result)
         },
-        Some(bytecode::Instruction {
-            kind: bytecode::InstructionKind::Select { chosen, cases },
-            location: _,
-        }) => match cases[waiting.case_index].operation {
+        Some(bytecode::InstructionKind::Select { chosen, cases }) => match cases[waiting.case_index].operation {
             bytecode::SelectOperation::Send { channel: _, value } => {
                 let result = register(scheduled.frame, value)?;
                 select_case_enter(
@@ -655,7 +636,8 @@ fn attempt_send(scheduler: Scheduler, current: isize, channel_id: isize, value: 
     if channel_id < 0 {
         return Result::Ok(SendAttempt::Blocked)
     }
-    let channel = checked_channel(scheduler.state, channel_id)?;
+    check_channel_id(scheduler.state, channel_id)?;
+    let channel = scheduler.state.channels[channel_id];
     if channel.closed.get() {
         return Result::Ok(
             SendAttempt::Panicked(runtime_fault_payload(scheduler.state, "send on closed channel")?),
@@ -682,7 +664,8 @@ fn attempt_receive(scheduler: Scheduler, current: isize, channel_id: isize) -> R
     if channel_id < 0 {
         return Result::Ok(ReceiveAttempt::Blocked)
     }
-    let channel = checked_channel(scheduler.state, channel_id)?;
+    check_channel_id(scheduler.state, channel_id)?;
+    let channel = scheduler.state.channels[channel_id];
     if channel_has_value(channel) {
         return Result::Ok(
             ReceiveAttempt::Received { value: channel_buffer_receive(channel)?, ok: true },
@@ -748,7 +731,8 @@ fn select_case_ready(
             if channel_id < 0 {
                 Result::Ok(false)
             } else {
-                let channel = checked_channel(scheduler.state, channel_id)?;
+                check_channel_id(scheduler.state, channel_id)?;
+                let channel = scheduler.state.channels[channel_id];
                 Result::Ok(
                     channel.closed.get() || channel_can_buffer_send(channel)
                         || has_waiting_channel_operation(scheduler, current, channel_id, true)?,
@@ -760,7 +744,8 @@ fn select_case_ready(
             if channel_id < 0 {
                 Result::Ok(false)
             } else {
-                let channel = checked_channel(scheduler.state, channel_id)?;
+                check_channel_id(scheduler.state, channel_id)?;
+                let channel = scheduler.state.channels[channel_id];
                 Result::Ok(
                     channel.closed.get() || channel_has_value(channel)
                         || has_waiting_channel_operation(scheduler, current, channel_id, false)?,
@@ -1251,7 +1236,8 @@ fn close_scheduled_channel(scheduler: Scheduler, value: Value) -> Result[
                     Option::Some(runtime_fault_payload(scheduler.state, "close of nil channel")?),
                 )
             }
-            if let Err(message) = channel_close(checked_channel(scheduler.state, channel_id)?) {
+            check_channel_id(scheduler.state, channel_id)?;
+            if let Err(message) = channel_close(scheduler.state.channels[channel_id]) {
                 return Result::Ok(Option::Some(runtime_fault_payload(scheduler.state, message)?))
             }
             wake_channel(scheduler, channel_id)?
@@ -1317,7 +1303,7 @@ fn complete_scheduled_frame(
     outcome: InvocationOutcome,
 ) -> Result[Option[InvocationOutcome], string] {
     let goroutine = scheduler.goroutines[goroutine_index];
-    let completed = scheduled_top(goroutine)?;
+    let completed = goroutine.frames[scheduled_top_index(goroutine)?];
     let _ = goroutine.frames.pop().ok_or("scheduled frame stack is empty")?;
     release_frame_slots(scheduler.state, completed.frame);
     if let Some(callback) = completed.callback.get() {
@@ -1346,7 +1332,7 @@ fn complete_scheduled_frame(
                 Result::Ok(Option::None)
             }
         } else {
-            let caller = scheduled_top(goroutine)?;
+            let caller = goroutine.frames[scheduled_top_index(goroutine)?];
             if completed.deferred && caller.finishing.get() {
                 let _ = update_scheduled_panic(caller, InvocationOutcome::Returned(values));
                 resume_scheduled_finish(scheduler, goroutine_index)
@@ -1365,7 +1351,7 @@ fn complete_scheduled_frame(
             goroutine.state.set(2);
             Result::Ok(Option::Some(InvocationOutcome::Panicked(payload)))
         } else {
-            let caller = scheduled_top(goroutine)?;
+            let caller = goroutine.frames[scheduled_top_index(goroutine)?];
             if completed.deferred && caller.finishing.get() {
                 let _ = update_scheduled_panic(caller, InvocationOutcome::Panicked(payload));
                 resume_scheduled_finish(scheduler, goroutine_index)
@@ -1381,7 +1367,7 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
     string,
 ] {
     let goroutine = scheduler.goroutines[goroutine_index];
-    let scheduled = scheduled_top(goroutine)?;
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
     loop {
         if scheduled.frame.deferred.is_empty() {
             let function = scheduler.state.program.functions[scheduled.frame.function.value];
@@ -1464,7 +1450,8 @@ fn begin_scheduled_finish(scheduler: Scheduler, goroutine_index: isize, panic: O
     Option[InvocationOutcome],
     string,
 ] {
-    let scheduled = scheduled_top(scheduler.goroutines[goroutine_index])?;
+    let goroutine = scheduler.goroutines[goroutine_index];
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
     if panic.is_some() {
         unwind_ranges(scheduler.state, scheduled.frame)
     }
@@ -1484,7 +1471,8 @@ fn return_scheduled(scheduler: Scheduler, goroutine_index: isize, values: Vec[Va
     Option[InvocationOutcome],
     string,
 ] {
-    let scheduled = scheduled_top(scheduler.goroutines[goroutine_index])?;
+    let goroutine = scheduler.goroutines[goroutine_index];
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
     let function = scheduler.state.program.functions[scheduled.frame.function.value];
     commit_function_results(scheduler.state, scheduled.frame, function, values)?;
     begin_scheduled_finish(scheduler, goroutine_index, Option::None)
@@ -2062,7 +2050,7 @@ fn execute_scheduled_step(scheduler: Scheduler, goroutine_index: isize) -> Resul
         },
         None => {},
     }
-    let scheduled = scheduled_top(goroutine)?;
+    let scheduled = goroutine.frames[scheduled_top_index(goroutine)?];
     if scheduled.finishing.get() {
         return resume_scheduled_finish(scheduler, goroutine_index)
     }
