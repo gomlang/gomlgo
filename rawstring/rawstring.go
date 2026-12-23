@@ -11,3 +11,11 @@ func Slice(value string, start, end int) string {
 func Copy(destination []byte, source string) int {
 	return copy(destination, source)
 }
+
+func Runes(text string) []int32 {
+	return []rune(text)
+}
+
+func FromRunes(data []int32) string {
+	return string(data)
+}

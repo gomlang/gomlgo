@@ -661,6 +661,18 @@ func MakeByteStorage(length int) []byte {
 	return makeStorage[byte](length)
 }
 
+func MakeUint16Storage(length int) []uint16 {
+	return makeStorage[uint16](length)
+}
+
+func MakeInt32Storage(length int) []int32 {
+	return makeStorage[int32](length)
+}
+
+func MakeUint64Storage(length int) []uint64 {
+	return makeStorage[uint64](length)
+}
+
 func MakeBoolStorage(length int) []bool {
 	return makeStorage[bool](length)
 }

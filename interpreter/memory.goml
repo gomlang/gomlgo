@@ -96,18 +96,22 @@ fn set_cell_value(memory: Memory, index: isize, value: Value) -> () {
     }
 }
 
-fn bool_backing(memory: Memory, place: Place) -> Option[MutSlice[bool]] {
-    let root = match place.projections {
-        Some(projections) => projections.is_empty(),
-        None => true,
-    };
-    if !root {
-        Option::None
-    } else {
-        match root_value(memory, place)? {
-            Value::Local(LocalValue::BoolBacking(elements)) => Option::Some(elements),
-            _ => Option::None,
+fn direct_backing(memory: Memory, place: Place) -> Option[LocalValue] {
+    if let Some(projections) = place.projections {
+        if !projections.is_empty() {
+            return Option::None
         }
+    }
+    match root_value(memory, place)? {
+        Value::Local(value) => Option::Some(value),
+        _ => Option::None,
+    }
+}
+
+fn bool_backing(memory: Memory, place: Place) -> Option[MutSlice[bool]] {
+    match direct_backing(memory, place)? {
+        LocalValue::BoolBacking(elements) => Option::Some(elements),
+        _ => Option::None,
     }
 }
 
@@ -321,6 +325,12 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
             let nested = borrow_place(memory, place)?;
             borrow_projection(memory, nested, projections, offset + 1)
         },
+        (Value::Local(LocalValue::NumericBacking(storage)), Projection::Index(index)) => {
+            if index < 0 || index >= numeric_len(storage) {
+                return Result::Err("aggregate index out of range")
+            }
+            borrow_projection(memory, numeric_element(storage, index), projections, offset + 1)
+        },
         (Value::Local(LocalValue::ByteBacking(elements)), Projection::Index(index)) => {
             let byte_value = elements.get_checked(index).ok_or("aggregate index out of range")?;
             borrow_projection(
@@ -413,6 +423,16 @@ fn store_projection(
                 )?;
             }
             Result::Ok(local_aggregate(type_id, updated))
+        },
+        (Value::Local(LocalValue::NumericBacking(storage)), Projection::Index(index)) => {
+            if offset + 1 != projections.len() {
+                return Result::Err("place projection does not match stored value")
+            }
+            if index < 0 || index >= numeric_len(storage) {
+                return Result::Err("aggregate index out of range")
+            }
+            set_numeric_element(storage, index, value)?;
+            Result::Ok(current)
         },
         (Value::Local(LocalValue::ByteBacking(elements)), Projection::Index(index)) => {
             if offset + 1 != projections.len() {

@@ -3020,18 +3020,18 @@ fn string_to_slice(state: VmState, value: string, type_id: go_types::TypeId) -> 
     } else if element_kind != Option::Some(go_types::BasicKind::Int32) {
         return Result::Err("string conversion target is not a byte or rune slice")
     }
-    let elements: Vec[Value] = Vec::with_capacity(value.byte_len());
-    let mut offset = 0;
-    while offset < value.byte_len() {
-        let (codepoint, width) = decoded_rune(value, offset)?;
-        elements.push(integer_value(codepoint.to_u64(), 32, true));
-        offset += width;
-    }
+    let elements = string_runes(value);
+    let backing = NumericBacking {
+        buffer: NumericBuffer::Bits32(elements),
+        width: 32,
+        signed: true,
+        floating: false,
+    };
     Result::Ok(
         slice_with_backing(
             state.memory,
             element,
-            LocalValue::SliceBacking(elements),
+            LocalValue::NumericBacking(backing),
             elements.len(),
             elements.len(),
         ),
@@ -3068,6 +3068,14 @@ fn slice_to_string(state: VmState, value: SliceValue) -> Result[Value, string] {
     if let Some(elements) = byte_backing(state.memory, value) {
         let data = elements.as_slice().sub(value.offset, value.offset + value.length);
         return Result::Ok(Value::Local(LocalValue::String(string_from_bytes(data))))
+    }
+    if let Some(place) = value.backing {
+        if let Some(LocalValue::NumericBacking(storage)) = direct_backing(state.memory, place) {
+            if let NumericBuffer::Bits32(data) = storage.buffer {
+                let runes = data.as_slice().sub(value.offset, value.offset + value.length);
+                return Result::Ok(Value::Local(LocalValue::String(string_from_runes(runes))))
+            }
+        }
     }
     let result = bytes::Bytes::with_capacity(value.length);
     for element in loaded_slice_values(state, value)? {
@@ -3241,47 +3249,26 @@ fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, am
 }
 
 fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Result[isize, string] {
-    if let Some(elements) = byte_backing(state.memory, destination) {
-        match source {
-            Value::Local(LocalValue::String(text)) => {
-                let target = elements.sub_checked(
-                    destination.offset,
-                    destination.offset + destination.length,
-                ).ok_or("slice bounds out of range")?;
-                return Result::Ok(copy_string_bytes(target, text))
-            },
-            Value::Local(LocalValue::Slice(slice)) => {
-                if let Some(bytes) = byte_backing(state.memory, slice) {
-                    let count = if slice.length < destination.length {
-                        slice.length
-                    } else {
-                        destination.length
-                    };
-                    let data = bytes.as_slice().sub_checked(slice.offset, slice.offset + count).ok_or(
-                        "slice bounds out of range",
-                    )?;
-                    if !elements.copy_from(destination.offset, data) {
-                        return Result::Err("slice bounds out of range")
-                    }
-                    return Result::Ok(count)
-                }
-            },
-            _ => {},
-        }
-    }
     let values = match source {
         Value::Local(LocalValue::Slice(value)) => {
-            if let Some(count) = copy_bool_slice(state.memory, destination, value) {
-                return Result::Ok(count)
-            }
             let count = if value.length < destination.length {
                 value.length
             } else {
                 destination.length
             };
+            if let Some(copied) = copy_primitive_slice(state.memory, destination, value, count) {
+                return Result::Ok(copied)
+            }
             slice_values(state.memory, value, count)?
         },
         Value::Local(LocalValue::String(value)) => {
+            if let Some(elements) = byte_backing(state.memory, destination) {
+                let target = elements.sub_checked(
+                    destination.offset,
+                    destination.offset + destination.length,
+                ).ok_or("slice bounds out of range")?;
+                return Result::Ok(copy_string_bytes(target, value))
+            }
             let count = if value.byte_len() < destination.length {
                 value.byte_len()
             } else {
@@ -3647,9 +3634,13 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
         return Result::Ok(())
     }
     let place = value.backing.ok_or("slice backing is missing")?;
-    let zero = runtime_zero_value(state, value.element_type)?;
     match borrow_place(state.memory, place)? {
+        Value::Local(LocalValue::NumericBacking(storage)) => {
+            clear_numeric(storage, value.offset, value.offset + value.length);
+            Result::Ok(())
+        },
         Value::Local(LocalValue::SliceBacking(elements)) => {
+            let zero = runtime_zero_value(state, value.element_type)?;
             for index in value.offset..value.offset + value.length {
                 elements[index] = copy_value(zero);
             }
@@ -3664,6 +3655,7 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             Result::Ok(())
         },
         _ => {
+            let zero = runtime_zero_value(state, value.element_type)?;
             let values: Vec[Value] = Vec::with_capacity(value.length);
             for _ in 0..value.length {
                 values.push(zero)
@@ -4278,6 +4270,9 @@ fn aggregate_value(
                     LocalValue::BoolBacking(elements) => {
                         elements.set(value.index, boolean_value(item)?);
                     },
+                    LocalValue::NumericBacking(storage) => {
+                        set_numeric_element(storage, value.index, item)?
+                    },
                     LocalValue::ByteBacking(elements) => {
                         let (bits, _, _) = integer_bits(item)?;
                         elements.set(value.index, bits.to_u8())
@@ -4380,7 +4375,12 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, capacity: isize
             }
             LocalValue::ByteBacking(elements)
         },
-        _ => {
+        kind => {
+            if let Some(kind) = kind {
+                if let Some(storage) = make_numeric_backing(kind, capacity)? {
+                    return Result::Ok(LocalValue::NumericBacking(storage))
+                }
+            }
             let elements: Vec[Value] = Vec::with_capacity(capacity);
             if capacity > 0 {
                 let zero = runtime_zero_value(state, element)?;

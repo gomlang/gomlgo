@@ -27,6 +27,14 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
                 result.push(copy_value(elements[index]))
             }
         },
+        Value::Local(LocalValue::NumericBacking(storage)) => {
+            if start < 0 || count > numeric_len(storage) - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in start..start + count {
+                result.push(numeric_element(storage, index))
+            }
+        },
         Value::Local(LocalValue::ByteBacking(elements)) => {
             let data = elements.as_slice().sub_checked(start, start + count).ok_or(
                 "slice bounds out of range",
@@ -56,6 +64,15 @@ fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[V
             }
             for index in 0..values.len() {
                 elements[start + index] = copy_value(values[index]);
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::NumericBacking(storage)) => {
+            if start < 0 || values.len() > numeric_len(storage) - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in 0..values.len() {
+                set_numeric_element(storage, start + index, values[index])?
             }
             Result::Ok(backing)
         },
@@ -131,31 +148,55 @@ fn slice_with_backing(
     )
 }
 
-fn copy_bool_slice(memory: Memory, destination: SliceValue, source: SliceValue) -> Option[isize] {
-    let target = bool_backing(memory, destination.backing?)?;
-    let data = bool_backing(memory, source.backing?)?;
-    let count = if source.length < destination.length {
-        source.length
-    } else {
-        destination.length
-    };
-    let values = data.as_slice().sub_checked(source.offset, source.offset + count)?;
-    if target.copy_from(destination.offset, values) {
+fn copy_storage[T](
+    target: MutSlice[T],
+    destination: isize,
+    data: MutSlice[T],
+    start: isize,
+    count: isize,
+) -> Option[isize] {
+    let values = data.as_slice().sub_checked(start, start + count)?;
+    if target.copy_from(destination, values) {
         Option::Some(count)
     } else {
         Option::None
     }
 }
 
-fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {
-    let Some(place) = slice.backing else {
-        return Option::None
-    };
-    if place.projections.is_some() {
-        return Option::None
+fn copy_primitive_slice(memory: Memory, destination: SliceValue, source: SliceValue, count: isize) -> Option[
+    isize,
+] {
+    let target = direct_backing(memory, destination.backing?)?;
+    let data = direct_backing(memory, source.backing?)?;
+    match (target, data) {
+        (LocalValue::ByteBacking(target), LocalValue::ByteBacking(data)) => copy_storage(
+            target,
+            destination.offset,
+            data,
+            source.offset,
+            count,
+        ),
+        (LocalValue::BoolBacking(target), LocalValue::BoolBacking(data)) => copy_storage(
+            target,
+            destination.offset,
+            data,
+            source.offset,
+            count,
+        ),
+        (LocalValue::NumericBacking(target), LocalValue::NumericBacking(data)) => copy_numeric(
+            target,
+            destination.offset,
+            data,
+            source.offset,
+            count,
+        ),
+        _ => Option::None,
     }
-    match root_value(memory, place)? {
-        Value::Local(LocalValue::ByteBacking(elements)) => Option::Some(elements),
+}
+
+fn byte_backing(memory: Memory, slice: SliceValue) -> Option[MutSlice[byte]] {
+    match direct_backing(memory, slice.backing?)? {
+        LocalValue::ByteBacking(elements) => Option::Some(elements),
         _ => Option::None,
     }
 }

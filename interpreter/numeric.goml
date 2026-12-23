@@ -1,0 +1,153 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+#[go_ffi("gomlgo/nativebridge", "MakeUint16Storage")]
+extern fn make_uint16_storage(length: isize) -> MutSlice[u16];
+
+#[go_ffi("gomlgo/nativebridge", "MakeInt32Storage")]
+extern fn make_int32_storage(length: isize) -> MutSlice[i32];
+
+#[go_ffi("gomlgo/nativebridge", "MakeUint64Storage")]
+extern fn make_uint64_storage(length: isize) -> MutSlice[u64];
+
+#[go_ffi("gomlgo/rawstring", "Runes")]
+extern fn string_runes(text: string) -> MutSlice[i32];
+
+#[go_ffi("gomlgo/rawstring", "FromRunes")]
+extern fn string_from_runes(data: Slice[i32]) -> string;
+
+enum NumericBuffer {
+    Bits8(MutSlice[byte]),
+    Bits16(MutSlice[u16]),
+    Bits32(MutSlice[i32]),
+    Bits64(MutSlice[u64]),
+}
+
+pub struct NumericBacking {
+    buffer: NumericBuffer,
+    width: isize,
+    signed: bool,
+    floating: bool,
+}
+
+fn numeric_len(storage: NumericBacking) -> isize {
+    match storage.buffer {
+        NumericBuffer::Bits8(data) => data.len(),
+        NumericBuffer::Bits16(data) => data.len(),
+        NumericBuffer::Bits32(data) => data.len(),
+        NumericBuffer::Bits64(data) => data.len(),
+    }
+}
+
+fn make_numeric_backing(kind: go_types::BasicKind, capacity: isize) -> Result[
+    Option[NumericBacking],
+    string,
+] {
+    let (width, signed, floating) = match kind {
+        go_types::BasicKind::Float32 => (32, false, true),
+        go_types::BasicKind::Float64 => (64, false, true),
+        _ => match integer_layout(kind) {
+            Some((width, signed)) => (width, signed, false),
+            None => return Result::Ok(Option::None),
+        },
+    };
+    let buffer = match width {
+        8 => NumericBuffer::Bits8(make_byte_storage(capacity)),
+        16 => NumericBuffer::Bits16(make_uint16_storage(capacity)),
+        32 => NumericBuffer::Bits32(make_int32_storage(capacity)),
+        64 => NumericBuffer::Bits64(make_uint64_storage(capacity)),
+        _ => return Result::Err("invalid numeric slice width"),
+    };
+    let backing = NumericBacking { buffer, width, signed, floating };
+    if numeric_len(backing) != capacity {
+        return Result::Err("makeslice: len out of range")
+    }
+    Result::Ok(Option::Some(backing))
+}
+
+fn numeric_bits(storage: NumericBacking, index: isize) -> u64 {
+    match storage.buffer {
+        NumericBuffer::Bits8(data) => data.get(index).to_u64(),
+        NumericBuffer::Bits16(data) => data.get(index).to_u64(),
+        NumericBuffer::Bits32(data) => data.get(index).to_u32().to_u64(),
+        NumericBuffer::Bits64(data) => data.get(index),
+    }
+}
+
+fn numeric_element(storage: NumericBacking, index: isize) -> Value {
+    let bits = numeric_bits(storage, index);
+    if storage.floating {
+        Value::Local(LocalValue::Float { bits, width: storage.width })
+    } else {
+        Value::Local(LocalValue::Integer { bits, width: storage.width, signed: storage.signed })
+    }
+}
+
+fn set_numeric_bits(storage: NumericBacking, index: isize, bits: u64) -> () {
+    match storage.buffer {
+        NumericBuffer::Bits8(data) => data.set(index, bits.to_u8()),
+        NumericBuffer::Bits16(data) => data.set(index, bits.to_u16()),
+        NumericBuffer::Bits32(data) => data.set(index, bits.to_i32()),
+        NumericBuffer::Bits64(data) => data.set(index, bits),
+    }
+}
+
+fn set_numeric_element(storage: NumericBacking, index: isize, value: Value) -> Result[(), string] {
+    let bits = match value {
+        Value::Local(LocalValue::Integer { bits, .. }) if !storage.floating => bits,
+        Value::Local(LocalValue::Float { bits, .. }) if storage.floating => bits,
+        _ => return Result::Err("invalid numeric slice element"),
+    };
+    set_numeric_bits(storage, index, bits);
+    Result::Ok(())
+}
+
+fn clear_numeric(storage: NumericBacking, start: isize, end: isize) -> () {
+    match storage.buffer {
+        NumericBuffer::Bits8(data) => data.sub(start, end).fill(0.to_u8()),
+        NumericBuffer::Bits16(data) => data.sub(start, end).fill(0.to_u16()),
+        NumericBuffer::Bits32(data) => data.sub(start, end).fill(0.to_i32()),
+        NumericBuffer::Bits64(data) => data.sub(start, end).fill(0.to_u64()),
+    }
+}
+
+fn copy_numeric(
+    target: NumericBacking,
+    destination: isize,
+    source: NumericBacking,
+    start: isize,
+    count: isize,
+) -> Option[isize] {
+    match (target.buffer, source.buffer) {
+        (NumericBuffer::Bits8(to), NumericBuffer::Bits8(from)) => copy_storage(
+            to,
+            destination,
+            from,
+            start,
+            count,
+        ),
+        (NumericBuffer::Bits16(to), NumericBuffer::Bits16(from)) => copy_storage(
+            to,
+            destination,
+            from,
+            start,
+            count,
+        ),
+        (NumericBuffer::Bits32(to), NumericBuffer::Bits32(from)) => copy_storage(
+            to,
+            destination,
+            from,
+            start,
+            count,
+        ),
+        (NumericBuffer::Bits64(to), NumericBuffer::Bits64(from)) => copy_storage(
+            to,
+            destination,
+            from,
+            start,
+            count,
+        ),
+        _ => Option::None,
+    }
+}
