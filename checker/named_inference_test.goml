@@ -1,0 +1,46 @@
+package checker;
+
+use gomlgo::typecheck_diff;
+use gomlgo::types as go_types;
+use std::testing;
+
+fn check_named_inference(source: string, valid: bool) -> CheckResult {
+    let result = check_source(source);
+    let oracle = expect_oracle(
+        typecheck_diff::run_check(
+            typecheck_diff::request(
+                "example/p",
+                Vec::from_array([typecheck_diff::SourceFile { name: "a.go", source }]),
+            ),
+        ),
+    );
+    testing::assert_eq(oracle.ok, valid);
+    testing::assert_eq(result.diagnostics.is_empty(), oracle.ok);
+    result
+}
+
+#[test]
+fn infers_type_arguments_across_named_and_unnamed_parameters() -> () {
+    let source = "package p\ntype Seq[T any] func(func(T) bool)\ntype Table[T any] map[string]T\nfunc Collect[T any](seq Seq[T]) []T { return nil }\nfunc Receive[T any](seq func(func(T) bool)) []T { return nil }\nfunc Values[T any](data Table[T]) []T { return nil }\nfunc Send(yield func(int) bool) {}\nvar Named Seq[byte]\nvar A = Collect(Send)\nvar B = Receive(Named)\nvar C = Values(map[string]bool{})\n";
+    let result = check_named_inference(source, true);
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "A").type_id),
+        "[]int",
+    );
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "B").type_id),
+        "[]byte",
+    );
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "C").type_id),
+        "[]bool",
+    )
+}
+
+#[test]
+fn keeps_named_generic_components_and_distinct_definitions_exact() -> () {
+    let source = "package p\ntype Seq[T any] func(func(T) bool)\ntype Other[T any] func(func(T) bool)\nfunc Collect[T any](seq Seq[T]) {}\nvar Named Other[int]\nfunc F(){ Collect(Named) }\n";
+    let _ = check_named_inference(source, false);
+    let nested = "package p\ntype Seq[T any] func(func(T) bool)\nfunc Collect[T any](seq []Seq[T]) {}\nfunc F(){ Collect([]func(func(int) bool){}) }\n";
+    let _ = check_named_inference(nested, false);
+}
