@@ -26,6 +26,8 @@ const CHECK_PACKAGE_COMMAND: string = "check-package";
 
 const SCAN_COMMAND: string = "scan";
 
+const SCAN_BUFFER_SIZE: isize = 65536;
+
 const PARSE_COMMAND: string = "parse";
 
 const PARSE_EXPR_COMMAND: string = "parse-expr";
@@ -75,18 +77,33 @@ fn print_diagnostics(result: parser::ParseResult) -> () {
     }
 }
 
-fn scan_file(file: string) -> () {
-    let result = scanner::scan_bytes(read_source(file));
-    for value in result.tokens {
-        println(
-            token::name(value.kind)
-                + f"\t{value.literal}\t{value.start}\t{value.end}\t{value.synthetic}",
-        )
+fn write_output(data: bytes::Bytes) -> () {
+    match io::write_stdout_structured(data) {
+        Ok(()) => {},
+        Err(error) => fail(error.to_string()),
     }
-    for value in result.diagnostics {
+}
+
+fn scan_file(file: string) -> () {
+    let cursor = scanner::new_cursor(read_source(file));
+    let buffer = text::StringBuilder::with_capacity(SCAN_BUFFER_SIZE);
+    loop {
+        let value = scanner::next_token(cursor);
+        token::append_scan_line(buffer, value);
+        let finished = token::equal(value.kind, token::Kind::Eof);
+        if finished || buffer.len() >= SCAN_BUFFER_SIZE {
+            write_output(bytes::Bytes::from_vec(buffer.values));
+            buffer.clear()
+        }
+        if finished {
+            break
+        }
+    }
+    let diagnostics = scanner::cursor_diagnostics(cursor);
+    for value in diagnostics {
         println(f"{value.offset}\t{value.message}")
     }
-    if !result.diagnostics.is_empty() {
+    if !diagnostics.is_empty() {
         process::exit(1)
     }
 }

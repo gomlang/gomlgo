@@ -1,0 +1,45 @@
+package token;
+
+use std::text;
+
+pub fn append_offset(buffer: text::StringBuilder, offset: isize) -> () {
+    let mut number = if offset < 0 {
+        buffer.values.push(b'-');
+        (-(offset + 1)).to_u64() + 1.to_u64()
+    } else {
+        offset.to_u64()
+    };
+    let mut left = buffer.len();
+    loop {
+        buffer.values.push(b'0' + (number % 10.to_u64()).to_u8());
+        number /= 10.to_u64();
+        if number == 0.to_u64() {
+            break
+        }
+    }
+    let mut right = buffer.len() - 1;
+    while left < right {
+        let digit = buffer.values[left];
+        buffer.values[left] = buffer.values[right];
+        buffer.values[right] = digit;
+        left += 1;
+        right -= 1;
+    }
+}
+
+pub fn append_scan_line(buffer: text::StringBuilder, value: Token) -> () {
+    buffer.write_string(name(value.kind));
+    buffer.values.push(b'\t');
+    buffer.write_string(value.literal);
+    buffer.values.push(b'\t');
+    append_offset(buffer, value.start);
+    buffer.values.push(b'\t');
+    append_offset(buffer, value.end);
+    buffer.write_string(
+        if value.synthetic {
+            "\ttrue\n"
+        } else {
+            "\tfalse\n"
+        },
+    )
+}
