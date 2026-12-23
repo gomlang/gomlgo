@@ -1421,175 +1421,6 @@ fn check_condition(
     }
 }
 
-fn label_start(state: CheckState) -> isize {
-    if state.label_starts.is_empty() {
-        state.labels.len()
-    } else {
-        state.label_starts[state.label_starts.len() - 1]
-    }
-}
-
-fn active_label_start(state: CheckState) -> isize {
-    if state.active_label_starts.is_empty() {
-        state.active_labels.len()
-    } else {
-        state.active_label_starts[state.active_label_starts.len() - 1]
-    }
-}
-
-fn label_index(state: CheckState, name: string) -> Option[isize] {
-    let start = label_start(state);
-    for index in start..state.labels.len() {
-        if state.labels[index].name == name {
-            return Option::Some(index)
-        }
-    }
-    Option::None
-}
-
-fn declare_label(state: CheckState, node: syntax::NodeId) -> () {
-    let name = identifier(state, node).unwrap_or("");
-    if name == "_" {
-        return
-    } else if name == "" {
-        diagnostic(state, node, "invalid label", false);
-        return
-    }
-    match label_index(state, name) {
-        Some(index) => {
-            diagnostic(state, node, "label " + name + " already declared", true);
-            secondary_diagnostic(state, state.labels[index].node, "\tother declaration of " + name);
-            state.diagnostics[state.diagnostics.len() - 1].soft = true;
-            return
-        },
-        None => {},
-    }
-    let object = go_types::add_object(
-        state.world,
-        go_types::ObjectKind::Label,
-        name,
-        Option::Some(state.package_id),
-        node_file(state, node),
-        Option::Some(node),
-        node_start(state, node),
-        state.world.invalid,
-    );
-    state.labels.push(LabelBinding { name, object, node, used: false });
-    state.info.defs.push(ObjectFact { node, object: Option::Some(object) })
-}
-
-fn collect_labels(state: CheckState, node: syntax::NodeId) -> () {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::LabeledStmt { label, colon: _, statement }) => {
-            declare_label(state, label);
-            collect_labels(state, statement)
-        },
-        Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => for statement in list {
-            collect_labels(state, statement)
-        },
-        Some(syntax::SyntaxKind::IfStmt { if_pos: _, init: _, condition: _, body, else_branch }) => {
-            collect_labels(state, body);
-            if let Some(value) = else_branch {
-                collect_labels(state, value)
-            }
-        },
-        Some(syntax::SyntaxKind::ForStmt { for_pos: _, init: _, condition: _, post: _, body }) | Some(syntax::SyntaxKind::RangeStmt {
-            for_pos: _,
-            key: _,
-            value: _,
-            token_pos: _,
-            token: _,
-            range_pos: _,
-            expression: _,
-            body,
-        }) | Some(syntax::SyntaxKind::SwitchStmt { switch_pos: _, init: _, tag: _, body }) | Some(syntax::SyntaxKind::TypeSwitchStmt {
-            switch_pos: _,
-            init: _,
-            assignment: _,
-            body,
-        }) | Some(syntax::SyntaxKind::SelectStmt { select_pos: _, body }) => collect_labels(
-            state,
-            body,
-        ),
-        Some(syntax::SyntaxKind::CaseClause { case_pos: _, list: _, colon: _, body }) | Some(syntax::SyntaxKind::CommClause {
-            case_pos: _,
-            communication: _,
-            colon: _,
-            body,
-        }) => for statement in body {
-            collect_labels(state, statement)
-        },
-        _ => {},
-    }
-}
-
-fn labeled_statement_context(state: CheckState, node: syntax::NodeId) -> ActiveLabel {
-    match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::ForStmt { for_pos: _, init: _, condition: _, post: _, body: _ } | syntax::SyntaxKind::RangeStmt {
-            for_pos: _,
-            key: _,
-            value: _,
-            token_pos: _,
-            token: _,
-            range_pos: _,
-            expression: _,
-            body: _,
-        }) => ActiveLabel { name: "", breakable: true, continuable: true },
-        Some(syntax::SyntaxKind::SwitchStmt { switch_pos: _, init: _, tag: _, body: _ } | syntax::SyntaxKind::TypeSwitchStmt {
-            switch_pos: _,
-            init: _,
-            assignment: _,
-            body: _,
-        } | syntax::SyntaxKind::SelectStmt { select_pos: _, body: _ }) => ActiveLabel {
-            name: "",
-            breakable: true,
-            continuable: false,
-        },
-        _ => ActiveLabel { name: "", breakable: false, continuable: false },
-    }
-}
-
-fn use_branch_label(state: CheckState, token: string, node: syntax::NodeId, name: string) -> () {
-    let binding = match label_index(state, name) {
-        Some(index) => index,
-        None => {
-            diagnostic(
-                state,
-                node,
-                if token == GOTO_KEYWORD {
-                    "label " + name + " not declared"
-                } else {
-                    "invalid " + token + " label " + name
-                },
-                false,
-            );
-            return
-        },
-    };
-    if token == GOTO_KEYWORD {
-        record_use(state, node, state.labels[binding].object);
-        state.labels[binding].used = true;
-        return
-    }
-    let mut allowed = false;
-    let start = active_label_start(state);
-    for index in start..state.active_labels.len() {
-        if state.active_labels[index].name == name {
-            allowed = if token == CONTINUE_KEYWORD {
-                state.active_labels[index].continuable
-            } else {
-                state.active_labels[index].breakable
-            };
-        }
-    }
-    if !allowed {
-        diagnostic(state, node, "invalid " + token + " label " + name, false)
-    } else {
-        record_use(state, node, state.labels[binding].object);
-        state.labels[binding].used = true;
-    }
-}
-
 fn check_branch_statement(
     state: CheckState,
     node: syntax::NodeId,
@@ -1597,7 +1428,7 @@ fn check_branch_statement(
     label: Option[syntax::NodeId],
 ) -> bool {
     match label {
-        Some(label) => use_branch_label(state, token, label, identifier(state, label).unwrap_or("")),
+        Some(_) => state.needs_label_check.set(true),
         None => if token == BREAK_KEYWORD && state.breakable_depth == 0 {
             diagnostic(state, node, "break not in for, switch, or select statement", false)
         } else if token == CONTINUE_KEYWORD && state.loop_depth == 0 {
@@ -3699,18 +3530,9 @@ fn check_statement(
             check_go_or_defer(state, scope, call, "defer");
             false
         },
-        Some(syntax::SyntaxKind::LabeledStmt { label, colon: _, statement }) => {
-            let context = labeled_statement_context(state, statement);
-            state.active_labels.push(
-                ActiveLabel {
-                    name: identifier(state, label).unwrap_or(""),
-                    breakable: context.breakable,
-                    continuable: context.continuable,
-                },
-            );
-            let result = check_statement(state, scope, statement, signature);
-            let _ = state.active_labels.pop();
-            result
+        Some(syntax::SyntaxKind::LabeledStmt { label: _, colon: _, statement }) => {
+            state.needs_label_check.set(true);
+            check_statement(state, scope, statement, signature)
         },
         Some(syntax::SyntaxKind::BranchStmt { token_pos: _, token, label }) => check_branch_statement(
             state,
@@ -3838,181 +3660,44 @@ fn report_unused_locals(state: CheckState, function_id: isize, start: isize) -> 
     }
 }
 
-struct FlowLabel {
+struct LabelBinding {
+    name: string,
+    object: go_types::ObjectId,
+    node: syntax::NodeId,
+    block: isize,
+    used: bool,
+}
+
+struct ActiveLabel {
+    name: string,
+    breakable: bool,
+    continuable: bool,
+}
+
+struct LabelBlock {
+    parent: isize,
+    declaration: Option[syntax::NodeId],
+}
+
+struct PendingJump {
     name: string,
     node: syntax::NodeId,
-    position: isize,
-    blocks: Vec[syntax::NodeId],
+    block: isize,
+    resolved: bool,
 }
 
-struct FlowGoto {
-    name: string,
-    node: syntax::NodeId,
-    position: isize,
-    blocks: Vec[syntax::NodeId],
+struct FunctionLabels {
+    bindings: Vec[LabelBinding],
+    indices: HashMap[string, isize],
+    active: Vec[ActiveLabel],
+    blocks: Vec[LabelBlock],
+    jumps: Vec[PendingJump],
+    pending: HashMap[string, Vec[isize]],
 }
 
-struct FlowDeclaration {
-    node: syntax::NodeId,
-    position: isize,
-    blocks: Vec[syntax::NodeId],
-}
-
-fn copied_node_ids(values: Vec[syntax::NodeId]) -> Vec[syntax::NodeId] {
-    let result: Vec[syntax::NodeId] = Vec::new();
-    for value in values {
-        result.push(value)
-    }
-    result
-}
-
-fn nested_flow_blocks(values: Vec[syntax::NodeId], block: syntax::NodeId) -> Vec[syntax::NodeId] {
-    let result = copied_node_ids(values);
-    result.push(block);
-    result
-}
-
-fn record_flow_declaration(
-    state: CheckState,
-    declaration: syntax::NodeId,
-    blocks: Vec[syntax::NodeId],
-    declarations: Vec[FlowDeclaration],
-) -> () {
-    match syntax::get_kind(state.syntax.arena, declaration) {
-        Some(syntax::SyntaxKind::GenDecl { token_pos: _, token, lparen: _, specs, rparen: _ }) => if token
-            == VAR_KEYWORD {
-            for spec in specs {
-                declarations.push(
-                    FlowDeclaration {
-                        node: spec,
-                        position: node_end(state, spec),
-                        blocks: copied_node_ids(blocks),
-                    },
-                )
-            }
-        },
-        _ => {},
-    }
-}
-
-fn collect_flow_points(
-    state: CheckState,
-    node: syntax::NodeId,
-    blocks: Vec[syntax::NodeId],
-    labels: Vec[FlowLabel],
-    gotos: Vec[FlowGoto],
-    declarations: Vec[FlowDeclaration],
-) -> () {
+fn labeled_statement_context(state: CheckState, node: syntax::NodeId) -> ActiveLabel {
     match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
-            let nested = nested_flow_blocks(blocks, node);
-            for statement in list {
-                collect_flow_points(state, statement, nested, labels, gotos, declarations)
-            }
-        },
-        Some(syntax::SyntaxKind::LabeledStmt { label, colon: _, statement }) => {
-            let name = identifier(state, label).unwrap_or("");
-            let mut duplicate = false;
-            for existing in labels {
-                if existing.name == name {
-                    duplicate = true;
-                }
-            }
-            if !duplicate {
-                labels.push(
-                    FlowLabel {
-                        name,
-                        node: label,
-                        position: node_start(state, label),
-                        blocks: copied_node_ids(blocks),
-                    },
-                )
-            }
-            collect_flow_points(state, statement, blocks, labels, gotos, declarations)
-        },
-        Some(syntax::SyntaxKind::BranchStmt { token_pos: _, token, label }) => if token
-            == GOTO_KEYWORD {
-            match label {
-                Some(label) => gotos.push(
-                    FlowGoto {
-                        name: identifier(state, label).unwrap_or(""),
-                        node: label,
-                        position: node_start(state, node),
-                        blocks: copied_node_ids(blocks),
-                    },
-                ),
-                None => {},
-            }
-        },
-        Some(syntax::SyntaxKind::DeclStmt { declaration }) => record_flow_declaration(
-            state,
-            declaration,
-            blocks,
-            declarations,
-        ),
-        Some(syntax::SyntaxKind::AssignStmt { left: _, token_pos: _, token, right: _ }) => if token
-            == DEFINE_OPERATOR {
-            declarations.push(
-                FlowDeclaration {
-                    node,
-                    position: node_end(state, node),
-                    blocks: copied_node_ids(blocks),
-                },
-            )
-        },
-        Some(syntax::SyntaxKind::IfStmt { if_pos: _, init, condition: _, body, else_branch }) => {
-            let init_blocks = nested_flow_blocks(blocks, node);
-            match init {
-                Some(value) => collect_flow_points(
-                    state,
-                    value,
-                    init_blocks,
-                    labels,
-                    gotos,
-                    declarations,
-                ),
-                None => {},
-            }
-            collect_flow_points(state, body, blocks, labels, gotos, declarations);
-            match else_branch {
-                Some(value) => collect_flow_points(
-                    state,
-                    value,
-                    blocks,
-                    labels,
-                    gotos,
-                    declarations,
-                ),
-                None => {},
-            }
-        },
-        Some(syntax::SyntaxKind::ForStmt { for_pos: _, init, condition: _, post, body }) => {
-            let init_blocks = nested_flow_blocks(blocks, node);
-            match init {
-                Some(value) => collect_flow_points(
-                    state,
-                    value,
-                    init_blocks,
-                    labels,
-                    gotos,
-                    declarations,
-                ),
-                None => {},
-            }
-            match post {
-                Some(value) => collect_flow_points(
-                    state,
-                    value,
-                    blocks,
-                    labels,
-                    gotos,
-                    declarations,
-                ),
-                None => {},
-            }
-            collect_flow_points(state, body, blocks, labels, gotos, declarations)
-        },
-        Some(syntax::SyntaxKind::RangeStmt {
+        Some(syntax::SyntaxKind::ForStmt { for_pos: _, init: _, condition: _, post: _, body: _ } | syntax::SyntaxKind::RangeStmt {
             for_pos: _,
             key: _,
             value: _,
@@ -4020,61 +3705,20 @@ fn collect_flow_points(
             token: _,
             range_pos: _,
             expression: _,
-            body,
-        }) => collect_flow_points(state, body, blocks, labels, gotos, declarations),
-        Some(syntax::SyntaxKind::SwitchStmt { switch_pos: _, init, tag: _, body }) | Some(syntax::SyntaxKind::TypeSwitchStmt {
+            body: _,
+        }) => ActiveLabel { name: "", breakable: true, continuable: true },
+        Some(syntax::SyntaxKind::SwitchStmt { switch_pos: _, init: _, tag: _, body: _ } | syntax::SyntaxKind::TypeSwitchStmt {
             switch_pos: _,
-            init,
+            init: _,
             assignment: _,
-            body,
-        }) => {
-            let init_blocks = nested_flow_blocks(blocks, node);
-            match init {
-                Some(value) => collect_flow_points(
-                    state,
-                    value,
-                    init_blocks,
-                    labels,
-                    gotos,
-                    declarations,
-                ),
-                None => {},
-            }
-            collect_flow_points(state, body, blocks, labels, gotos, declarations)
+            body: _,
+        } | syntax::SyntaxKind::SelectStmt { select_pos: _, body: _ }) => ActiveLabel {
+            name: "",
+            breakable: true,
+            continuable: false,
         },
-        Some(syntax::SyntaxKind::SelectStmt { select_pos: _, body }) => collect_flow_points(
-            state,
-            body,
-            blocks,
-            labels,
-            gotos,
-            declarations,
-        ),
-        Some(syntax::SyntaxKind::CaseClause { case_pos: _, list: _, colon: _, body }) | Some(syntax::SyntaxKind::CommClause {
-            case_pos: _,
-            communication: _,
-            colon: _,
-            body,
-        }) => {
-            let nested = nested_flow_blocks(blocks, node);
-            for statement in body {
-                collect_flow_points(state, statement, nested, labels, gotos, declarations)
-            }
-        },
-        _ => {},
+        _ => ActiveLabel { name: "", breakable: false, continuable: false },
     }
-}
-
-fn flow_blocks_prefix(prefix: Vec[syntax::NodeId], value: Vec[syntax::NodeId]) -> bool {
-    if prefix.len() > value.len() {
-        return false
-    }
-    for index in 0..prefix.len() {
-        if prefix[index].value != value[index].value {
-            return false
-        }
-    }
-    true
 }
 
 fn source_line(state: CheckState, node: syntax::NodeId) -> isize {
@@ -4105,39 +3749,254 @@ fn source_line(state: CheckState, node: syntax::NodeId) -> isize {
     }
 }
 
-fn check_goto_restrictions(state: CheckState, body: syntax::NodeId) -> () {
-    let labels: Vec[FlowLabel] = Vec::new();
-    let gotos: Vec[FlowGoto] = Vec::new();
-    let declarations: Vec[FlowDeclaration] = Vec::new();
-    collect_flow_points(state, body, Vec::new(), labels, gotos, declarations);
-    for value in gotos {
-        for label in labels {
-            if value.name == label.name {
-                if !flow_blocks_prefix(label.blocks, value.blocks) {
-                    let _ = state.omitted_use_fact_nodes.insert(value.node.value);
-                    diagnostic(state, value.node, "goto " + value.name + " jumps into block", false)
-                } else if value.position < label.position {
-                    let mut crossed: Option[FlowDeclaration] = Option::None;
-                    for declaration in declarations {
-                        if value.position < declaration.position
-                            && declaration.position < label.position
-                            && flow_blocks_prefix(declaration.blocks, label.blocks) {
-                            crossed = Option::Some(declaration);
-                        }
+fn label_block_contains(labels: FunctionLabels, parent: isize, child: isize) -> bool {
+    let mut current = child;
+    while current >= 0 {
+        if current == parent {
+            return true
+        }
+        current = labels.blocks[current].parent;
+    }
+    false
+}
+
+fn declare_label(
+    state: CheckState,
+    labels: FunctionLabels,
+    block: isize,
+    node: syntax::NodeId,
+    name: string,
+) -> () {
+    if name == "_" {
+        return
+    } else if name == "" {
+        diagnostic(state, node, "invalid label", false);
+        return
+    }
+    let object = go_types::add_object(
+        state.world,
+        go_types::ObjectKind::Label,
+        name,
+        Option::Some(state.package_id),
+        node_file(state, node),
+        Option::Some(node),
+        node_start(state, node),
+        state.world.invalid,
+    );
+    let index = labels.bindings.len();
+    let duplicate = labels.indices[name];
+    match duplicate {
+        Some(existing) => {
+            diagnostic(state, node, "label " + name + " already declared", true);
+            secondary_diagnostic(
+                state,
+                labels.bindings[existing].node,
+                "\tother declaration of " + name,
+            );
+            state.diagnostics[state.diagnostics.len() - 1].soft = true;
+        },
+        None => {
+            labels.indices[name] = index;
+            labels.bindings.push(LabelBinding { name, object, node, block, used: false });
+            state.info.defs.push(ObjectFact { node, object: Option::Some(object) });
+        },
+    }
+    let Some(pending) = labels.pending[name] else {
+        return;
+    };
+    let mut line = 0;
+    for jump_index in pending {
+        let jump = labels.jumps[jump_index];
+        if !jump.resolved && label_block_contains(labels, block, jump.block) {
+            labels.jumps[jump_index].resolved = true;
+            record_use(state, jump.node, object);
+            if duplicate.is_none() {
+                labels.bindings[index].used = true;
+            }
+            if let Some(declaration) = labels.blocks[block].declaration {
+                if node_start(state, jump.node) < node_start(state, declaration) {
+                    if line == 0 {
+                        line = source_line(state, declaration);
                     }
-                    match crossed {
-                        Some(declaration) => {
-                            diagnostic(
-                                state,
-                                value.node,
-                                f"goto {value.name} jumps over variable declaration at line {source_line(state, declaration.node)}",
-                                true,
-                            );
-                        },
-                        None => {},
-                    }
+                    diagnostic(
+                        state,
+                        jump.node,
+                        f"goto {name} jumps over variable declaration at line {line}",
+                        true,
+                    )
                 }
             }
+        }
+    }
+}
+
+fn use_branch_label(
+    state: CheckState,
+    labels: FunctionLabels,
+    block: isize,
+    token: string,
+    node: syntax::NodeId,
+) -> () {
+    let name = identifier(state, node).unwrap_or("");
+    let binding = labels.indices[name];
+    if token == GOTO_KEYWORD {
+        if let Some(index) = binding {
+            if label_block_contains(labels, labels.bindings[index].block, block) {
+                labels.bindings[index].used = true;
+                record_use(state, node, labels.bindings[index].object);
+                return
+            }
+        }
+        let pending = labels.pending.get_or_insert_with(name, || Vec::new());
+        pending.push(labels.jumps.len());
+        labels.jumps.push(PendingJump { name, node, block, resolved: false });
+        return
+    }
+    let mut allowed = false;
+    for target in labels.active {
+        if target.name == name {
+            allowed = if token == CONTINUE_KEYWORD {
+                target.continuable
+            } else {
+                target.breakable
+            };
+        }
+    }
+    if allowed {
+        if let Some(index) = binding {
+            labels.bindings[index].used = true;
+            record_use(state, node, labels.bindings[index].object);
+            return
+        }
+    }
+    diagnostic(state, node, "invalid " + token + " label " + name, false)
+}
+
+fn check_block_labels(
+    state: CheckState,
+    labels: FunctionLabels,
+    parent: isize,
+    statements: Vec[syntax::NodeId],
+) -> () {
+    let block = labels.blocks.len();
+    labels.blocks.push(LabelBlock { parent, declaration: Option::None });
+    for statement in statements {
+        check_statement_labels(state, labels, block, statement)
+    }
+}
+
+fn check_statement_labels(
+    state: CheckState,
+    labels: FunctionLabels,
+    block: isize,
+    node: syntax::NodeId,
+) -> () {
+    match syntax::get_kind(state.syntax.arena, node) {
+        Some(syntax::SyntaxKind::LabeledStmt { label, colon: _, statement }) => {
+            let name = identifier(state, label).unwrap_or("");
+            declare_label(state, labels, block, label, name);
+            let context = labeled_statement_context(state, statement);
+            context.name = name;
+            labels.active.push(context);
+            check_statement_labels(state, labels, block, statement);
+            let _ = labels.active.pop();
+        },
+        Some(syntax::SyntaxKind::BranchStmt { token_pos: _, token, label: Some(label) }) => {
+            use_branch_label(state, labels, block, token, label)
+        },
+        Some(syntax::SyntaxKind::DeclStmt { declaration }) => {
+            if let Some(syntax::SyntaxKind::GenDecl {
+                token_pos: _,
+                token,
+                lparen: _,
+                specs: _,
+                rparen: _,
+            }) = syntax::get_kind(state.syntax.arena, declaration) {
+                if token == VAR_KEYWORD {
+                    labels.blocks[block].declaration = Option::Some(declaration);
+                }
+            }
+        },
+        Some(syntax::SyntaxKind::AssignStmt { left: _, token_pos: _, token, right: _ }) => if token
+            == DEFINE_OPERATOR {
+            labels.blocks[block].declaration = Option::Some(node);
+        },
+        Some(syntax::SyntaxKind::IfStmt { if_pos: _, init: _, condition: _, body, else_branch }) => {
+            check_statement_labels(state, labels, block, body);
+            if let Some(other) = else_branch {
+                check_statement_labels(state, labels, block, other)
+            }
+        },
+        Some(syntax::SyntaxKind::ForStmt { for_pos: _, init: _, condition: _, post: _, body }) | Some(syntax::SyntaxKind::RangeStmt {
+            for_pos: _,
+            key: _,
+            value: _,
+            token_pos: _,
+            token: _,
+            range_pos: _,
+            expression: _,
+            body,
+        }) | Some(syntax::SyntaxKind::SwitchStmt { switch_pos: _, init: _, tag: _, body }) | Some(syntax::SyntaxKind::TypeSwitchStmt {
+            switch_pos: _,
+            init: _,
+            assignment: _,
+            body,
+        }) | Some(syntax::SyntaxKind::SelectStmt { select_pos: _, body }) => check_statement_labels(
+            state,
+            labels,
+            block,
+            body,
+        ),
+        Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => check_block_labels(
+            state,
+            labels,
+            block,
+            list,
+        ),
+        Some(syntax::SyntaxKind::CaseClause { case_pos: _, list: _, colon: _, body }) | Some(syntax::SyntaxKind::CommClause {
+            case_pos: _,
+            communication: _,
+            colon: _,
+            body,
+        }) => check_block_labels(state, labels, block, body),
+        _ => {},
+    }
+}
+
+fn check_function_labels(state: CheckState, body: syntax::NodeId) -> () {
+    let labels = FunctionLabels {
+        bindings: Vec::new(),
+        indices: HashMap::new(),
+        active: Vec::new(),
+        blocks: Vec::new(),
+        jumps: Vec::new(),
+        pending: HashMap::new(),
+    };
+    if let Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) = syntax::get_kind(
+        state.syntax.arena,
+        body,
+    ) {
+        check_block_labels(state, labels, -1, list)
+    }
+    for jump in labels.jumps {
+        if !jump.resolved {
+            match labels.indices[jump.name] {
+                Some(existing) => {
+                    labels.bindings[existing].used = true;
+                    diagnostic(state, jump.node, "goto " + jump.name + " jumps into block", false)
+                },
+                None => diagnostic(state, jump.node, "label " + jump.name + " not declared", false),
+            }
+        }
+    }
+    for binding in labels.bindings {
+        if !binding.used {
+            diagnostic(
+                state,
+                binding.node,
+                "label " + binding.name + " declared and not used",
+                true,
+            )
         }
     }
 }
@@ -4209,16 +4068,8 @@ fn check_function_body(
                     diagnostic_parameters: function_parameters,
                 },
             );
-            let labels_start = state.labels.len();
-            let active_start = state.active_labels.len();
-            state.label_starts.push(labels_start);
-            state.active_label_starts.push(active_start);
-            if state.statement_labels.len() > 0 {
-                collect_labels(state, body);
-                if state.has_goto_statements {
-                    check_goto_restrictions(state, body)
-                }
-            }
+            let outer_label_check = state.needs_label_check.get();
+            state.needs_label_check.set(false);
             let previous_loop_depth = state.loop_depth;
             let previous_breakable_depth = state.breakable_depth;
             let previous_fallthrough = state.fallthrough_allowed;
@@ -4228,6 +4079,10 @@ fn check_function_body(
             state.fallthrough_allowed = false;
             state.fallthrough_context = 0;
             let terminating = check_function_block(state, scope, body, signature);
+            if state.needs_label_check.get() {
+                check_function_labels(state, body)
+            }
+            state.needs_label_check.set(outer_label_check);
             if !signature_results(state, signature).is_empty() && !terminating {
                 let position = match syntax::get_kind(state.syntax.arena, body) {
                     Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list: _, rbrace }) => rbrace,
@@ -4235,23 +4090,11 @@ fn check_function_body(
                 };
                 diagnostic_at_position(state, body, position, "missing return", false)
             }
-            for index in labels_start..state.labels.len() {
-                if !state.labels[index].used {
-                    diagnostic(
-                        state,
-                        state.labels[index].node,
-                        "label " + state.labels[index].name + " declared and not used",
-                        true,
-                    )
-                }
-            }
             report_unused_locals(state, function_id, locals_start);
             state.loop_depth = previous_loop_depth;
             state.breakable_depth = previous_breakable_depth;
             state.fallthrough_allowed = previous_fallthrough;
             state.fallthrough_context = previous_fallthrough_context;
-            let _ = state.label_starts.pop();
-            let _ = state.active_label_starts.pop();
             let _ = state.active_instantiations.pop();
             let _ = state.function_ids.pop();
         },

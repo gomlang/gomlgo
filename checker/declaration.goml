@@ -95,19 +95,6 @@ struct ImportBinding {
     ignored: bool,
 }
 
-struct LabelBinding {
-    name: string,
-    object: go_types::ObjectId,
-    node: syntax::NodeId,
-    used: bool,
-}
-
-struct ActiveLabel {
-    name: string,
-    breakable: bool,
-    continuable: bool,
-}
-
 struct LocalBinding {
     object: go_types::ObjectId,
     node: syntax::NodeId,
@@ -186,7 +173,7 @@ struct CheckState {
     info: TypeInfo,
     function_scope_ends: HashMap[isize, isize],
     statement_labels: HashMap[isize, string],
-    has_goto_statements: bool,
+    needs_label_check: Ref[bool],
     implicit_fact_nodes: collections::BitSet,
     duplicate_implicit_facts: HashMap[isize, isize],
     scope_fact_indices: HashMap[isize, isize],
@@ -265,10 +252,6 @@ struct CheckState {
     constraint_type_depth: isize,
     imports: Vec[ImportBinding],
     dot_import_indices: HashMap[isize, Vec[isize]],
-    labels: Vec[LabelBinding],
-    label_starts: Vec[isize],
-    active_labels: Vec[ActiveLabel],
-    active_label_starts: Vec[isize],
     loop_depth: isize,
     breakable_depth: isize,
     fallthrough_allowed: bool,
@@ -6154,7 +6137,6 @@ fn check_prepared_package(
     let function_dependencies_enabled = !config.ignore_func_bodies;
     let function_scope_ends: HashMap[isize, isize] = HashMap::new();
     let statement_labels: HashMap[isize, string] = HashMap::new();
-    let mut has_goto_statements = false;
     let mut declared_names = 0;
     let mut identifier_count = 0;
     let identifier_counts: Vec[isize] = Vec::new();
@@ -6205,10 +6187,6 @@ fn check_prepared_package(
                 },
                 _ => {},
             },
-            syntax::SyntaxKind::BranchStmt { token_pos: _, token, label: _ } => if token
-                == GOTO_KEYWORD {
-                has_goto_statements = true;
-            },
             _ => {},
         }
     }
@@ -6233,7 +6211,7 @@ fn check_prepared_package(
         info,
         function_scope_ends,
         statement_labels,
-        has_goto_statements,
+        needs_label_check: Ref::new(false),
         implicit_fact_nodes: collections::BitSet::new(),
         duplicate_implicit_facts: HashMap::new(),
         scope_fact_indices: HashMap::new(),
@@ -6312,10 +6290,6 @@ fn check_prepared_package(
         constraint_type_depth: 0,
         imports: Vec::new(),
         dot_import_indices: HashMap::new(),
-        labels: Vec::new(),
-        label_starts: Vec::new(),
-        active_labels: Vec::new(),
-        active_label_starts: Vec::new(),
         loop_depth: 0,
         breakable_depth: 0,
         fallthrough_allowed: false,
