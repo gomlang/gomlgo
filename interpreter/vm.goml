@@ -4,6 +4,7 @@ use gomlgo::bytecode;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
 use std::bytes;
+use std::math::bits as math_bits;
 
 pub struct VmConfig {
     pub max_steps: i64,
@@ -148,7 +149,9 @@ struct MapEntry {
 
 struct MapValue {
     entries: Vec[MapEntry],
-    free: Vec[isize],
+    deleted: Vec[u64],
+    free_head: isize,
+    size: isize,
     buckets: Vec[isize],
     generation: isize,
 }
@@ -3259,8 +3262,7 @@ fn value_length(state: VmState, value: Value) -> Result[isize, string] {
         } else if id >= state.maps.len() {
             Result::Err("invalid map")
         } else {
-            let map = state.maps[id];
-            Result::Ok(map.entries.len() - map.free.len())
+            Result::Ok(state.maps[id].size)
         },
         Value::Host { type_id, value } => {
             let _ = channel_element_type(state.program.world, type_id)?;
@@ -3641,7 +3643,9 @@ fn new_map(state: VmState, type_id: go_types::TypeId, capacity: isize) -> Result
     state.maps.push(
         MapValue {
             entries: Vec::with_capacity(hint),
-            free: Vec::new(),
+            deleted: Vec::new(),
+            free_head: -1,
+            size: 0,
             buckets: Vec::new(),
             generation: 0,
         },
@@ -3794,12 +3798,18 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: Option[u64])
     (isize, isize),
     string,
 ] {
-    if map.buckets.is_empty() {
-        return Result::Ok((-1, -1))
-    }
     let Some(bits) = hash else {
         return Result::Ok((-1, -1))
     };
+    if map.buckets.is_empty() {
+        for index in 0..map.entries.len() {
+            let entry = map.entries[index];
+            if entry.hash == hash && values_equal(state.program.world, entry.key, key)? {
+                return Result::Ok((index, -1))
+            }
+        }
+        return Result::Ok((-1, -1))
+    }
     let mut index = map.buckets[map_bucket(map, bits)];
     let mut previous = -1;
     let mut visited = 0;
@@ -3827,7 +3837,7 @@ fn map_lookup(state: VmState, id: isize, key: Value, value_type: go_types::TypeI
         let map = checked_map(state, id)?;
         let (index, _) = map_entry_index(state, map, key, hash)?;
         if index >= 0 {
-            return Result::Ok((copy_value(map.entries[index].value), true))
+            return Result::Ok((map.entries[index].value, true))
         }
     }
     Result::Ok((runtime_zero_value(state, value_type)?, false))
@@ -3845,12 +3855,12 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         map.entries[index].value = copy_value(value);
         return Result::Ok(())
     }
-    if map.free.is_empty() && map.entries.len() == map.buckets.len() {
+    if map.size >= 4 && map.size >= map.buckets.len() {
         grow_map_buckets(map)
     }
     let bucket = match hash {
-        Some(bits) => map_bucket(map, bits),
-        None => -1,
+        Some(bits) if !map.buckets.is_empty() => map_bucket(map, bits),
+        _ => -1,
     };
     let generation = map.generation + 1;
     state.maps[id].generation = generation;
@@ -3865,17 +3875,18 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
             -1
         },
     };
-    let slot = match map.free.pop() {
-        Some(index) => {
-            map.entries[index] = entry;
-            index
-        },
-        None => {
-            let index = map.entries.len();
-            map.entries.push(entry);
-            index
-        },
+    let slot = if map.free_head >= 0 {
+        let index = map.free_head;
+        state.maps[id].free_head = map.entries[index].next;
+        map.deleted[index / 64] &= ~(1.to_u64() << (index % 64));
+        map.entries[index] = entry;
+        index
+    } else {
+        let index = map.entries.len();
+        map.entries.push(entry);
+        index
     };
+    state.maps[id].size = map.size + 1;
     if bucket >= 0 {
         map.buckets[bucket] = slot;
     }
@@ -3893,17 +3904,25 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
         let next = map.entries[index].next;
         if previous >= 0 {
             map.entries[previous].next = next;
-        } else if let Some(bits) = hash {
-            map.buckets[map_bucket(map, bits)] = next;
+        } else if !map.buckets.is_empty() {
+            if let Some(bits) = hash {
+                map.buckets[map_bucket(map, bits)] = next;
+            }
         }
         map.entries[index] = MapEntry {
             hash: Option::None,
             key: Value::Local(LocalValue::Unit),
             value: Value::Local(LocalValue::Unit),
             generation: 0,
-            next: -1,
+            next: map.free_head,
         };
-        map.free.push(index)
+        let word = index / 64;
+        while map.deleted.len() <= word {
+            map.deleted.push(0.to_u64())
+        }
+        map.deleted[word] |= 1.to_u64() << (index % 64);
+        state.maps[id].free_head = index;
+        state.maps[id].size = map.size - 1;
     }
     Result::Ok(())
 }
@@ -3911,10 +3930,12 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
 fn clear_map(state: VmState, id: isize) -> Result[(), string] {
     if id >= 0 {
         let map = checked_map(state, id)?;
-        if map.entries.len() > map.free.len() {
+        if map.size > 0 {
             map.entries.clear();
-            map.free.clear();
+            map.deleted.clear();
             map.buckets.clear();
+            state.maps[id].free_head = -1;
+            state.maps[id].size = 0;
         }
     }
     Result::Ok(())
@@ -3965,7 +3986,14 @@ fn new_map_iterator(
         (0, 0)
     } else {
         let map = checked_map(state, id)?;
-        (map.generation, map.entries.len())
+        (
+            map.generation,
+            if map.size > 0 {
+                map.entries.len()
+            } else {
+                0
+            },
+        )
     };
     let iterator = MapIterator {
         register,
@@ -4000,10 +4028,19 @@ fn map_iterator_next(state: VmState, frame: Frame, id: isize) -> Result[
         let mut index = iterator.cursor;
         while index < iterator.limit && index < map.entries.len() {
             let entry = map.entries[index];
+            if entry.generation == 0 {
+                let occupied = ~map.deleted[index / 64] >> (index % 64);
+                if occupied == 0 {
+                    index = (index / 64 + 1) * 64;
+                } else {
+                    index += math_bits::trailing_zeros64(occupied);
+                }
+                continue
+            }
             index += 1;
-            if entry.generation > 0 && entry.generation <= iterator.generation {
+            if entry.generation <= iterator.generation {
                 frame.map_iterators[id].cursor = index;
-                return Result::Ok((copy_value(entry.key), copy_value(entry.value), true))
+                return Result::Ok((entry.key, entry.value, true))
             }
         }
         frame.map_iterators[id].cursor = iterator.limit;
