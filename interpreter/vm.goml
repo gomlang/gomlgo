@@ -78,6 +78,7 @@ struct NativePrepared {
 
 enum RuntimePlace {
     Local(Place),
+    Fault(string),
     BoolElement {
         backing: Place,
         elements: Vec[bool],
@@ -2714,6 +2715,7 @@ fn set_bool_place(
 
 fn local_runtime_place(value: RuntimePlace) -> Result[Place, string] {
     match value {
+        RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(value) => Result::Ok(value),
         RuntimePlace::BoolElement { backing, elements: _, index } => {
             Result::Ok(index_place(backing, index))
@@ -4620,6 +4622,7 @@ fn projected_runtime_place(state: VmState, base: RuntimePlace, indices: Vec[isiz
     string,
 ] {
     match base {
+        RuntimePlace::Fault(_) => Result::Ok(base),
         RuntimePlace::Local(value) => Result::Ok(RuntimePlace::Local(field_place(value, indices))),
         RuntimePlace::BoolElement { .. } => {
             Result::Err("field selection on boolean slice element")
@@ -4651,6 +4654,7 @@ fn projected_frame_place(state: VmState, frame: Frame, base: bytecode::PlaceId, 
 
 fn load_runtime_place(state: VmState, value: RuntimePlace) -> Result[Value, string] {
     match value {
+        RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(value) => load_place(state.memory, value),
         RuntimePlace::BoolElement { backing: _, elements, index } => {
             Result::Ok(Value::Local(LocalValue::Bool(elements[index])))
@@ -4689,6 +4693,7 @@ fn load_frame_place_register(
 
 fn store_runtime_place(state: VmState, target: RuntimePlace, value: Value) -> Result[(), string] {
     match target {
+        RuntimePlace::Fault(message) => Result::Err(message),
         RuntimePlace::Local(target) => store_place(state.memory, target, value),
         RuntimePlace::BoolElement { backing: _, elements, index } => {
             elements[index] = boolean_value(value)?;
@@ -4736,6 +4741,10 @@ fn set_indexed_runtime_place(
                 Some(elements) => set_bool_place(frame, target, backing, elements, index),
                 None => set_place(frame, target, RuntimePlace::Local(index_place(backing, index))),
             }
+        },
+        Ok(Value::Local(LocalValue::Aggregate { elements, .. })) if index < 0
+            || index >= elements.len() => {
+            Result::Err(f"index out of range [{index}] with length {elements.len()}")
         },
         Ok(_) => set_place(frame, target, RuntimePlace::Local(index_place(base, index))),
         Err(message) => Result::Err(message),
@@ -6040,17 +6049,25 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
         bytecode::InstructionKind::FieldPlace { target, base, index } => {
             set_place(frame, target, projected_frame_place(state, frame, base, index)?)
         },
-        bytecode::InstructionKind::IndexPlace { target, base, index } => set_indexed_runtime_place(
-            state,
-            frame,
-            target,
-            base,
-            if !frame.scalar.is_empty() {
-                integer_register_index(frame, index)?
+        bytecode::InstructionKind::IndexPlace { target, base, index } => {
+            let index = if !frame.scalar.is_empty() {
+                integer_register_index(frame, index)
             } else {
-                integer_index(register(frame, index)?)?
-            },
-        ),
+                integer_index(register(frame, index)?)
+            };
+            let result = match index {
+                Ok(index) => set_indexed_runtime_place(state, frame, target, base, index),
+                Err(message) => Result::Err(message),
+            };
+            match result {
+                Err(message) if runtime_fault(message) => set_place(
+                    frame,
+                    target,
+                    RuntimePlace::Fault(message),
+                ),
+                _ => result,
+            }
+        },
         bytecode::InstructionKind::DereferencePlace { target, pointer } => match register(
             frame,
             pointer,
@@ -6062,8 +6079,10 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     set_place(frame, target, RuntimePlace::Local(place))
                 }
             },
-            Value::Local(LocalValue::Pointer(None)) => Result::Err(
-                "invalid memory address or nil pointer dereference",
+            Value::Local(LocalValue::Pointer(None)) => set_place(
+                frame,
+                target,
+                RuntimePlace::Fault("invalid memory address or nil pointer dereference"),
             ),
             Value::Host { type_id, value } => {
                 let indirect = indirect_native_value(value);
@@ -6077,7 +6096,11 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         },
                     )
                 } else {
-                    Result::Err("invalid memory address or nil pointer dereference")
+                    set_place(
+                        frame,
+                        target,
+                        RuntimePlace::Fault("invalid memory address or nil pointer dereference"),
+                    )
                 }
             },
             _ => Result::Err("dereference of non-pointer value"),
@@ -6151,6 +6174,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 Value::Local(LocalValue::Pointer(Option::Some(root_place(source)))),
             ),
             None => match place(frame, source)? {
+                RuntimePlace::Fault(message) => Result::Err(message),
                 RuntimePlace::Local(source) => set_register(
                     frame,
                     target,
@@ -7486,15 +7510,7 @@ fn execute_sequential_index_place(
                 let root = frame.place_roots[base];
                 if root != -1 && cell_valid(state.memory, root) {
                     match cell_value(state.memory, root) {
-                        Value::Local(LocalValue::Slice(slice)) => {
-                            if index < 0 || index >= slice.length {
-                                return sequential_error_at(
-                                    state,
-                                    frame,
-                                    instruction.location,
-                                    f"index out of range [{index}] with length {slice.length}",
-                                )
-                            }
+                        Value::Local(LocalValue::Slice(slice)) if index >= 0 && index < slice.length => {
                             match slice.backing {
                                 Some(backing) => match bool_backing(state.memory, backing) {
                                     Some(elements) => {
@@ -7523,7 +7539,7 @@ fn execute_sequential_index_place(
                     }
                 }
             },
-            Err(message) => return sequential_error_at(state, frame, instruction.location, message),
+            Err(_) => {},
         }
     }
     match execute_instruction_effect(state, frame, instruction) {

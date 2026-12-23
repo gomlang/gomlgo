@@ -3265,6 +3265,11 @@ fn lower_assignment(
             return Result::Err("compound assignment requires one target and one value")
         }
         let type_id = node_type(builder, left[0])?;
+        let early_operand = if !checker::type_fact_has_constant(node_fact(builder, right[0])?) {
+            Option::Some(lower_single_expression(builder, right[0])?)
+        } else {
+            Option::None
+        };
         let current = match targets[0] {
             AssignmentTarget::Place(Some(place)) => emit_load(builder, left[0], place, type_id)?,
             AssignmentTarget::Place(None) => {
@@ -3280,7 +3285,10 @@ fn lower_assignment(
                 target
             },
         };
-        let operand = lower_single_expression(builder, right[0])?;
+        let operand = match early_operand {
+            Some(operand) => operand,
+            None => lower_single_expression(builder, right[0])?,
+        };
         let result = new_register(builder, type_id);
         emit(
             builder,
