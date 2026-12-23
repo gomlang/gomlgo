@@ -8,6 +8,8 @@ import (
 func main() {
 	var instant time.Time
 	var address netip.Addr
-	println(any(instant) != nil, any(time.Time{}) != nil)
-	println(any(address) != nil, any(netip.Addr{}) != nil)
+	times := map[time.Time]int{instant: 3}
+	addresses := map[netip.Addr]int{address: 7}
+	println(instant == time.Time{}, times[time.Time{}])
+	println(address == netip.Addr{}, addresses[netip.Addr{}])
 }

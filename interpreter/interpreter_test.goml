@@ -1034,7 +1034,8 @@ fn assert_catalog_program_matches_go(name: string) -> () {
 #[test]
 fn native_globals_and_sentinel_errors_match_go() -> () {
     assert_catalog_program_matches_go("native_global_reads");
-    assert_catalog_program_matches_go("native_global_errors")
+    assert_catalog_program_matches_go("native_global_errors");
+    assert_catalog_program_matches_go("native_zero_types")
 }
 
 #[test]
