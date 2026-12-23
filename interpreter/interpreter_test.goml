@@ -614,6 +614,7 @@ fn matches_go126_for_m1_single_file_corpus() -> () {
     assert_matches_go("range_values");
     assert_matches_go("globals_init");
     assert_matches_go("maps");
+    assert_matches_go("nil_comparison");
     assert_matches_go("methods_interfaces");
     assert_matches_go("closures");
     assert_matches_go("type_switch");
