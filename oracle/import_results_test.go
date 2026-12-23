@@ -43,7 +43,7 @@ func TestImportedSignatureResultText(t *testing.T) {
 			t.Errorf("signature text = %q", got)
 		}
 	}
-	normalizer := &typeNormalizer{fset: token.NewFileSet(), packagePath: "example.org/p"}
+	normalizer := &typeNormalizer{fset: token.NewFileSet(), importFiles: token.NewFileSet(), packagePath: "example.org/p"}
 	if normalizer.sourceResults(original) != original {
 		t.Fatal("modified local result")
 	}
@@ -54,4 +54,18 @@ func TestImportedSignatureResultText(t *testing.T) {
 			t.Errorf("modified %q without source data", name)
 		}
 	}
+}
+
+func TestImportPositionsDoNotChangeLocalDiagnostics(t *testing.T) {
+	input := typeCheckInput(`[{"name":"p.go","source":"package p\nimport . \"reflect\"\ntype Value struct{}\n"}]`)
+	response := typeCheckPackage(input)
+	for _, diagnostic := range response.Diagnostics {
+		if diagnostic.Secondary && diagnostic.Message == "\tother declaration of Value" {
+			if diagnostic.File != "" || diagnostic.Start != 0 || diagnostic.End != 0 {
+				t.Fatalf("import position escaped into diagnostics: %+v", diagnostic)
+			}
+			return
+		}
+	}
+	t.Fatalf("missing secondary diagnostic: %+v", response.Diagnostics)
 }
