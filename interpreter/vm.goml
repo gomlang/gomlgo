@@ -717,6 +717,15 @@ fn sequential_single_operation(
             source: index.value,
             target: target.value,
         },
+        bytecode::InstructionKind::Convert { target, source, type_id } if !uses.scalar_locals.is_empty()
+            && sequential_integer_register(world, function, source)
+            && sequential_integer_register(world, function, target)
+            && function.register_types[target.value].value == type_id.value => SequentialOperation {
+            kind: 70,
+            place: 0,
+            source: source.value,
+            target: target.value,
+        },
         bytecode::InstructionKind::CloneLocal { local } if local.value >= 0
             && local.value < function.locals.len() => SequentialOperation {
             kind: if local.value < uses.scalar_locals.len()
@@ -7632,6 +7641,38 @@ fn execute_sequential_integer_binary(
     }
 }
 
+fn execute_sequential_integer_conversion(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    source: isize,
+    target: isize,
+) -> string {
+    let instruction = block.instructions[index];
+    if !count_step(state) {
+        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+    }
+    if !frame.scalar.is_empty() {
+        let code = frame.scalar[frame.registers.len() + source];
+        if code & 0x100.to_u64() != 0.to_u64() {
+            let bits = frame.scalar[source];
+            let converted = if code & 0x80.to_u64() != 0.to_u64() {
+                signed_integer(bits, (code & 0x7f.to_u64()).to_isize()).to_u64()
+            } else {
+                bits
+            };
+            if set_scalar_integer_register(frame, target, converted) {
+                return ""
+            }
+        }
+    }
+    match execute_instruction_effect(state, frame, instruction) {
+        Ok(_) => "",
+        Err(message) => sequential_error_at(state, frame, instruction.location, message),
+    }
+}
+
 fn execute_sequential_constant(
     state: VmState,
     frame: Frame,
@@ -9403,6 +9444,14 @@ fn execute_function(
                         instruction_index,
                         operation.kind,
                         operation.place,
+                        operation.source,
+                        operation.target,
+                    ),
+                    70 => execute_sequential_integer_conversion(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
                         operation.source,
                         operation.target,
                     ),
