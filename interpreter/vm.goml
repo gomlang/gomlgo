@@ -6661,25 +6661,62 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         results,
                         variadic,
                     )?,
-                    bytecode::CallTarget::Static(function) => match execute_fast_static_call(
-                        state,
-                        frame,
-                        function,
-                        arguments,
-                        results,
-                    ) {
-                        Some(result) => {
-                            result?;
-                            return Result::Ok(0)
-                        },
-                        None => match execute_function(
-                            state,
-                            function,
-                            block_argument_values(frame, arguments)?,
-                            state.empty_captures,
-                            Option::Some(frame_location(frame, instruction.location)),
-                            Option::None,
-                        )? {
+                    _ => {
+                        let mut captures = state.empty_captures;
+                        let direct = match target {
+                            bytecode::CallTarget::Static(function) => Option::Some(function),
+                            bytecode::CallTarget::Dynamic(id) => match register(frame, id)? {
+                                Value::Local(LocalValue::Function(Some(value))) if value.receiver.is_none() => match value.target {
+                                    FunctionTarget::Bytecode(function) => {
+                                        captures = value.captures;
+                                        Option::Some(function)
+                                    },
+                                    _ => Option::None,
+                                },
+                                _ => Option::None,
+                            },
+                            _ => Option::None,
+                        };
+                        let location = frame_location(frame, instruction.location);
+                        let outcome = match direct {
+                            Some(function) => {
+                                if captures.is_empty() {
+                                    if let Some(result) = execute_fast_static_call(
+                                        state,
+                                        frame,
+                                        function,
+                                        arguments,
+                                        results,
+                                    ) {
+                                        result?;
+                                        return Result::Ok(0)
+                                    }
+                                }
+                                execute_function(
+                                    state,
+                                    function,
+                                    block_argument_values(frame, arguments)?,
+                                    captures,
+                                    Option::Some(location),
+                                    Option::None,
+                                )?
+                            },
+                            None => invoke_prepared(
+                                state,
+                                frame,
+                                prepare_call(
+                                    state,
+                                    frame,
+                                    target,
+                                    arguments,
+                                    variadic,
+                                    location,
+                                    false,
+                                )?,
+                                Option::None,
+                            )?,
+                        };
+                        match outcome {
                             InvocationOutcome::Returned(values) => values,
                             InvocationOutcome::Panicked(payload) => {
                                 return Result::Ok(pending_instruction_panic(state, payload))
@@ -6687,29 +6724,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                             InvocationOutcome::Exited(code) => {
                                 return Result::Ok(pending_instruction_exit(state, code))
                             },
-                        },
-                    },
-                    _ => match invoke_prepared(
-                        state,
-                        frame,
-                        prepare_call(
-                            state,
-                            frame,
-                            target,
-                            arguments,
-                            variadic,
-                            frame_location(frame, instruction.location),
-                            false,
-                        )?,
-                        Option::None,
-                    )? {
-                        InvocationOutcome::Returned(values) => values,
-                        InvocationOutcome::Panicked(payload) => {
-                            return Result::Ok(pending_instruction_panic(state, payload))
-                        },
-                        InvocationOutcome::Exited(code) => {
-                            return Result::Ok(pending_instruction_exit(state, code))
-                        },
+                        }
                     },
                 };
                 if values.len() != results.len() {
