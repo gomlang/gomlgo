@@ -40,4 +40,6 @@ func shared() {
 	println(string(buf[:5]), string(result), string(b.Bytes()), cap(result), &result[0] == &buf[1])
 	refs := map[*byte]int{&buf[1]: 23}
 	println(refs[&result[0]])
+	arrays := map[*[2]byte]int{(*[2]byte)(buf[1:]): 29}
+	println((*[2]byte)(result) == (*[2]byte)(buf[1:]), arrays[(*[2]byte)(result)])
 }
