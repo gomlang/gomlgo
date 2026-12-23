@@ -1,0 +1,21 @@
+package scanner;
+
+use std::bytes;
+use std::testing;
+
+#[test]
+fn collects_directive_offsets_only_at_valid_comment_boundaries() -> () {
+    let head = "package p\nvar text = \"/*line ignored:9*/\"\n //line ignored:8\n//line input.go:21:7\r\n";
+    let body = "var n = /*line :42*/";
+    let source = head + body + "1\n//line invalid:0\n//line ignored:13\n";
+    let result = line_directives(bytes::Bytes::from_string(source));
+    testing::assert_eq(result.len(), 2);
+    testing::assert_eq(result[0].offset, head.byte_len());
+    testing::assert_eq(result[0].name, "input.go");
+    testing::assert_eq(result[0].line, 21);
+    testing::assert_eq(result[0].column, 7);
+    testing::assert_eq(result[1].offset, head.byte_len() + body.byte_len());
+    testing::assert_eq(result[1].name, "");
+    testing::assert_eq(result[1].line, 42);
+    testing::assert_eq(result[1].column, 0)
+}
