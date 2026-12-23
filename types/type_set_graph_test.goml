@@ -1,0 +1,29 @@
+package types;
+
+use std::testing;
+
+#[test]
+fn invalid_sets_reach_shared_types_and_cycles_after_graph_updates() -> () {
+    let world = empty_world();
+    let leaf = add_type(world, TypeKind::Pointer { element: world.invalid });
+    let mut shared = leaf;
+    for _ in 0..24 {
+        shared = add_type(world, TypeKind::Map { key: shared, value: shared });
+    }
+    let other = add_type(world, TypeKind::Slice { element: world.invalid });
+    let root = add_type(world, TypeKind::Map { key: shared, value: other });
+    testing::assert(!type_set_is_invalid(world, root));
+    testing::assert(set_type(world, leaf, TypeKind::Pointer { element: root }));
+    testing::assert(!type_set_is_invalid(world, root));
+    testing::assert(set_type(world, other, TypeKind::Slice { element: type_id(-1) }));
+    testing::assert(type_set_is_invalid(world, root));
+    testing::assert(set_type(world, other, TypeKind::Slice { element: world.invalid }));
+    testing::assert(!type_set_is_invalid(world, root));
+    mark_invalid_type_set(world, other);
+    testing::assert(type_set_is_invalid(world, root));
+    testing::assert(type_set_is_invalid(world, shared));
+    testing::assert(type_set_is_invalid(world, type_id(-1)));
+    testing::assert(!type_set_is_invalid(world, world.invalid));
+    mark_invalid_type_set(world, world.invalid);
+    testing::assert(type_set_is_invalid(world, world.invalid))
+}
