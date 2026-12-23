@@ -957,3 +957,48 @@ fn synchronizes_long_invalid_declarations_across_token_buffers() -> () {
     assert_parser_diagnostics(source);
     assert_streamed_diagnostics(source)
 }
+
+#[test]
+fn recovers_slice_type_assertion_and_statement_delimiters() -> () {
+    for statement in[
+        "_ = a[3:4::]",
+        "switch v := x.(;) {}",
+        "switch v := x.(type[ {}",
+        "if x { case 0: }",
+        "for i:=0; i]n; i++ {}",
+    ] {
+        let source = "package p\nfunc f() { " + statement + " }\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn recovers_embedded_fields_and_incomplete_type_terms() -> () {
+    for declaration in[
+        "type T struct { K ]; q []int }",
+        "type T struct { * []int }",
+        "type T struct { (T; *(U); (*V) }",
+        "type T interface { ~int | }",
+        "type T interface ; M() }",
+        "var x map;string]int",
+    ] {
+        let source = "package p\n" + declaration + "\n";
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
+
+#[test]
+fn reports_invalid_call_ends_within_source_bounds() -> () {
+    for statement in[
+        "go func(",
+        "go *(); defer g() }\n",
+        "go func(){()}(); defer func(x int) { x++ }(1) }\n",
+        "defer func(x [) { x++ }(1) }\n",
+    ] {
+        let source = "package p\nfunc f() { " + statement;
+        assert_parser_diagnostics(source);
+        assert_streamed_diagnostics(source)
+    }
+}
