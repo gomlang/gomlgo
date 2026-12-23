@@ -1,0 +1,25 @@
+package checker;
+
+#[test]
+fn scoped_type_checks_restore_conversion_and_constraint_context() -> () {
+    check_source_diagnostics(
+        "package p\ntype Box[T any] struct{ V T }\nfunc f[T ~int](x T){ type Local struct{ V T; Next *Local }; _ = Local{V:x}; _ = Box[T](Box[T]{x}); var _ Box }\n",
+    );
+    check_source_diagnostics(
+        "package p\nfunc f[T ~string | ~[]byte](x T){ _ = x[:]; _ = x[1:2:3] }\nfunc g[T ~[]byte | ~[]rune](x T){ _ = x[:] }\n",
+    )
+}
+
+#[test]
+fn nested_function_bodies_isolate_and_restore_branch_context() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(){ for { func(){ break; continue }(); break }; switch 1 {case 1: _ = func(){ fallthrough }; fallthrough; default:} }\n",
+    )
+}
+
+#[test]
+fn inherited_initializers_restore_iota_and_error_positions() -> () {
+    check_source_diagnostics(
+        "package p\nconst (A = iota; B; C = 1 / (iota - 3); D)\nfunc f(){ const (X = iota; Y; Z = 1 / (iota - 3); W); _ = iota }\n",
+    )
+}
