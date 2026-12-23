@@ -36,6 +36,12 @@ pub struct NativeChannelInvocation {
     pub value: HostValueRef,
 }
 
+#[go_ffi("gomlgo/nativebridge", "DynamicValue")]
+extern fn native_dynamic_value(value: HostValueRef) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "DynamicType")]
+extern fn native_dynamic_type_name(value: HostValueRef) -> (string, string);
+
 #[go_ffi("gomlgo/nativebridge", "EqualValues")]
 extern fn equal_native_values(left: HostValueRef, right: HostValueRef) -> (bool, string);
 
@@ -856,7 +862,18 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
             Value::Interface { dynamic_type: Some(right_type), static_type: _, value: Some(right) },
         ) => if left_type.value != right_type.value
             && !go_types::identical(world, left_type, right_type) {
-            Result::Ok(false)
+            match (left.get(), right.get()) {
+                (Value::Host { .. }, Value::Host { .. }) => if go_types::is_interface(
+                    world,
+                    left_type,
+                )
+                    || go_types::is_interface(world, right_type) {
+                    values_equal(world, left.get(), right.get())
+                } else {
+                    Result::Ok(false)
+                },
+                _ => Result::Ok(false),
+            }
         } else if !go_types::comparable(world, left_type) {
             Result::Err("comparing uncomparable type")
         } else {

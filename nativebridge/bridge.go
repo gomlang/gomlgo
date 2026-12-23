@@ -181,6 +181,27 @@ func NilValue(value any) bool {
 
 var nativeMapSeed = maphash.MakeSeed()
 
+func DynamicValue(value any) any {
+	ref, ok := reflectedValue(value)
+	if !ok {
+		return reflect.Value{}
+	}
+	current := indirectInterface(ref)
+	if current.Kind() == reflect.Interface {
+		return reflect.Value{}
+	}
+	return current
+}
+
+func DynamicType(value any) (string, string) {
+	ref, ok := reflectedValue(value)
+	if !ok {
+		return "", ""
+	}
+	t := ref.Type()
+	return t.PkgPath(), t.Name()
+}
+
 func EqualValues(left, right any) (equal bool, message string) {
 	a, validA := reflectedValue(left)
 	b, validB := reflectedValue(right)

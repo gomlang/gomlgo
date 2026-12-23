@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -370,6 +371,7 @@ var catalogFunctions = map[string]map[string]any{
 	"sync": {
 		"NewCond": sync.NewCond,
 	},
+	"sync/atomic": nil,
 	"syscall": {
 		"Kill": syscall.Kill,
 	},
@@ -530,6 +532,14 @@ func catalogMethod(importPath string, receiverName string, receiverPointer bool,
 		if receiverPointer {
 			return (*sync.WaitGroup).Wait
 		}
+	case "sync/atomic\x00Value\x00Load":
+		if receiverPointer {
+			return (*atomic.Value).Load
+		}
+	case "sync/atomic\x00Value\x00Store":
+		if receiverPointer {
+			return (*atomic.Value).Store
+		}
 	case "time\x00Time\x00UnixNano":
 		if !receiverPointer {
 			return time.Time.UnixNano
@@ -654,6 +664,8 @@ func catalogType(importPath string, name string) any {
 		return sync.RWMutex{}
 	case "sync\x00WaitGroup":
 		return sync.WaitGroup{}
+	case "sync/atomic\x00Value":
+		return atomic.Value{}
 	case "syscall\x00SysProcAttr":
 		return syscall.SysProcAttr{}
 	case "time\x00Time":

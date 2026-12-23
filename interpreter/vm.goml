@@ -5253,6 +5253,48 @@ fn native_aggregate_result(state: VmState, value: dyn HostValueMarker, type_id: 
     Result::Ok(local_aggregate(type_id, elements))
 }
 
+fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_types::TypeId] {
+    if name == "" {
+        return Option::None
+    }
+    if path == "" {
+        return go_types::basic_type(state.program.world, name)
+    }
+    for native in state.program.native_types {
+        if native.name == name && native.import_path == path {
+            return Option::Some(native.type_id)
+        }
+    }
+    Option::None
+}
+
+fn native_interface_result(
+    state: VmState,
+    value: dyn HostValueMarker,
+    static_type: go_types::TypeId,
+) -> Result[Value, string] {
+    let dynamic = native_dynamic_value(value);
+    if !native_host_value_valid(dynamic) {
+        return Result::Ok(
+            Value::Interface { static_type, dynamic_type: Option::None, value: Option::None },
+        )
+    }
+    let (path, name) = native_dynamic_type_name(dynamic);
+    let dynamic_type = native_dynamic_type(state, path, name).unwrap_or(static_type);
+    let concrete = if basic_kind(state.program.world, dynamic_type).is_some() {
+        native_result(state, dynamic, dynamic_type, name)?
+    } else {
+        Value::Host { type_id: dynamic_type, value: dynamic }
+    };
+    Result::Ok(
+        Value::Interface {
+            static_type,
+            dynamic_type: Option::Some(dynamic_type),
+            value: Option::Some(Ref::new(concrete)),
+        },
+    )
+}
+
 fn native_result(
     state: VmState,
     value: dyn HostValueMarker,
@@ -5268,17 +5310,7 @@ fn native_result(
     } else if type_key.starts_with("func(") {
         return Result::Ok(Value::Host { type_id, value })
     } else if type_key == "interface" || type_key == "error" {
-        if native_value_nil(value) {
-            return Result::Ok(
-                Value::Interface {
-                    static_type: type_id,
-                    dynamic_type: Option::None,
-                    value: Option::None,
-                },
-            )
-        } else {
-            return Result::Ok(Value::Host { type_id, value })
-        }
+        return native_interface_result(state, value, type_id)
     } else if type_key == "channel" {
         return Result::Ok(Value::Host { type_id, value })
     }
