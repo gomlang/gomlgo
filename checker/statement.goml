@@ -3548,37 +3548,29 @@ fn check_statement(
         },
         Some(syntax::SyntaxKind::IncDecStmt { expression, token_pos: _, token }) => {
             let operand = check_expression(state, scope, expression);
-            let one = constant::ConstValue::Int(constant::integer_from_int64(1));
-            let fact_one = if go_types::is_untyped(state.world, operand.type_id) {
-                one
-            } else {
-                constant::convert_constant(
-                    one,
-                    basic_kind(state, operand.type_id),
-                    state.config.sizes,
-                ).unwrap_or(one)
-            };
-            let file = match node_file(state, expression) {
-                Some(file) => if file.value >= 0 && file.value < state.syntax.files.len() {
-                    state.syntax.files[file.value].name
-                } else {
-                    ""
-                },
-                None => "",
-            };
             if operand.type_id.value != state.world.invalid.value
                 && go_types::is_numeric(state.world, operand.type_id) {
-                let key = f"{file}:$unknown[*ast.BasicLit:{node_start(state, expression)}:{node_start(state, expression) + 1}]";
-                let mut exists = false;
-                for fact in state.info.types {
-                    match type_fact_key(fact) {
-                        Some(existing) => if existing == key {
-                            exists = true;
-                        },
-                        None => {},
-                    }
-                }
-                if !exists {
+                let file = match node_file(state, expression) {
+                    Some(file) => if file.value >= 0 && file.value < state.syntax.files.len() {
+                        state.syntax.files[file.value].name
+                    } else {
+                        ""
+                    },
+                    None => "",
+                };
+                let start = node_start(state, expression);
+                let key = f"{file}:$unknown[*ast.BasicLit:{start}:{start + 1}]";
+                if state.increment_fact_keys.insert(key) {
+                    let one = constant::ConstValue::Int(constant::integer_from_int64(1));
+                    let fact_one = if go_types::is_untyped(state.world, operand.type_id) {
+                        one
+                    } else {
+                        constant::convert_constant(
+                            one,
+                            basic_kind(state, operand.type_id),
+                            state.config.sizes,
+                        ).unwrap_or(one)
+                    };
                     state.info.types.push(
                         TypeFact {
                             node: syntax::node_id(-1),
