@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn keeps_scheduler_element_places_addressable_and_defers_store_faults() -> () {
+    assert_matches_go("element_places")
+}
