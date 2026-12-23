@@ -135,13 +135,18 @@ fn isolated_filesystems_preserve_source_boundaries_and_cache_inputs() -> () {
     let isolated = testing::expect_some(plan.isolated_assets, "missing isolated assets");
     testing::assert_eq(isolated.objects.len(), 2);
     testing::assert_eq(plan.arguments[0], "list");
+    let mut runtime_flags = false;
     for argument in plan.arguments {
+        if argument == "-gcflags=gomlgo/internal/goml=-dwarf=false" {
+            runtime_flags = true;
+        }
         testing::assert(!argument.contains("entry.go"));
         testing::assert(!argument.starts_with("-overlay"));
         if argument.ends_with(".go") {
             testing::assert(argument.starts_with("runner/gomlgo_generated_"))
         }
     }
+    testing::assert(runtime_flags);
     let a = testing::expect_some(generated_file(plan.files, "payload/5.json"), "left config");
     let b = testing::expect_some(generated_file(plan.files, "payload/8.json"), "right config");
     testing::assert(a.content.contains("entry.go") && b.content.contains("entry.go"));

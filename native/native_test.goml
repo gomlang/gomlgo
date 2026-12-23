@@ -528,6 +528,8 @@ fn creates_a_reproducible_go_build_plan() -> () {
                     "build",
                     "-trimpath",
                     "-buildvcs=false",
+                    "-gcflags=gomlgo/internal/goml=-dwarf=false",
+                    "-ldflags=-w",
                     "-o",
                     "gomlgo-execution",
                     "-tags",
