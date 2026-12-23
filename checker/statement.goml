@@ -589,7 +589,8 @@ fn comma_ok_target(
         }
         return Option::Some(target)
     }
-    if !targets.is_empty() || descriptions.len() != 2 {
+    if !targets.is_empty() || descriptions.len() != 2
+        || (index == 1 && descriptions[0] == descriptions[1]) {
         return Option::None
     }
     let object = go_types::lookup_local(state.world, scope, descriptions[index])?;
@@ -599,6 +600,104 @@ fn comma_ok_target(
     } else {
         Option::None
     }
+}
+
+fn comma_ok_boolean(
+    state: CheckState,
+    node: syntax::NodeId,
+    operand: Operand,
+    first: Option[go_types::TypeId],
+    second: Option[go_types::TypeId],
+) -> Operand {
+    let untyped_bool = basic_type_id(state, "untyped bool");
+    let bool_operand = Operand {
+        type_id: untyped_bool,
+        value: Option::None,
+        addressable: false,
+        assignable: false,
+    };
+    let first_valid = match first {
+        Some(target) => target.value != state.world.invalid.value
+            && argument_assignable(state, operand, target),
+        None => true,
+    };
+    let bool_type = match second {
+        Some(target) => if target.value == state.world.invalid.value
+            || !argument_assignable(state, bool_operand, target) {
+            untyped_bool
+        } else if go_types::is_interface(state.world, target) {
+            basic_type_id(state, "bool")
+        } else {
+            target
+        },
+        None => basic_type_id(state, "bool"),
+    };
+    if first_valid && operand.type_id.value != state.world.invalid.value
+        && bool_type.value != untyped_bool.value {
+        let tuple = go_types::add_type(
+            state.world,
+            go_types::TypeKind::Tuple {
+                variables: Vec::from_array(
+                    [
+                        go_types::Variable {
+                            name: "",
+                            owner: Option::Some(state.package_id),
+                            type_id: operand.type_id,
+                        },
+                        go_types::Variable {
+                            name: "",
+                            owner: Option::Some(state.package_id),
+                            type_id: bool_type,
+                        },
+                    ],
+                ),
+            },
+        );
+        update_comma_ok_operand_fact(state, node, tuple)
+    }
+    Operand { type_id: bool_type, value: Option::None, addressable: false, assignable: false }
+}
+
+fn assignment_expression(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    node: syntax::NodeId,
+    target: Option[go_types::TypeId],
+    description: Option[string],
+) -> Operand {
+    let previous = state.target_inference_description.get();
+    if let Some(description) = description {
+        state.target_inference_description.set(description)
+    }
+    let operand = match target {
+        Some(target) if state.target_inference_context.get() == 0
+            && (target.value != state.world.invalid.value || description == Option::Some("_"))
+            && identifier(state, unparenthesized_expression(state, node)).is_some()
+            && !direct_signature_type(state, go_types::underlying(state.world, target)) => check_expression(
+            state,
+            scope,
+            node,
+        ),
+        Some(target) => expression_with_target(state, scope, node, target),
+        None => check_expression(state, scope, node),
+    };
+    state.target_inference_description.set(previous);
+    if node_is_void(state, node) {
+        diagnostic(
+            state,
+            node,
+            expression_source_text(state, node) + " (no value) used as value",
+            false,
+        )
+    }
+    if let Some(target) = target {
+        let diagnostic_count = state.diagnostics.len();
+        update_contextual_operand_fact(state, node, operand, target);
+        if state.diagnostics.len() > diagnostic_count {
+            return invalid_operand(state)
+        }
+    }
+    operand
 }
 
 fn assignment_operands(
@@ -613,31 +712,21 @@ fn assignment_operands(
     let result: Vec[Operand] = Vec::new();
     for node_index in 0..nodes.len() {
         let node = nodes[node_index];
-        let previous_target_inference_description = state.target_inference_description.get();
-        if node_index < target_descriptions.len() {
-            state.target_inference_description.set(target_descriptions[node_index]);
-        }
-        let mut operand = if node_index < targets.len() {
-            expression_with_target(state, scope, node, targets[node_index])
-        } else {
-            check_expression(state, scope, node)
-        };
-        state.target_inference_description.set(previous_target_inference_description);
-        if node_is_void(state, node) {
-            diagnostic(
-                state,
-                node,
-                expression_source_text(state, node) + " (no value) used as value",
-                false,
-            )
-        }
-        if node_index < targets.len() {
-            let diagnostic_count = state.diagnostics.len();
-            update_contextual_operand_fact(state, node, operand, targets[node_index]);
-            if state.diagnostics.len() > diagnostic_count {
-                operand = invalid_operand(state);
-            }
-        }
+        let operand = assignment_expression(
+            state,
+            scope,
+            node,
+            if node_index < targets.len() {
+                Option::Some(targets[node_index])
+            } else {
+                Option::None
+            },
+            if node_index < target_descriptions.len() {
+                Option::Some(target_descriptions[node_index])
+            } else {
+                Option::None
+            },
+        );
         if nodes.len() == 1 {
             let variables = tuple_variables(state, operand.type_id);
             if variables.len() > 1 {
@@ -652,63 +741,10 @@ fn assignment_operands(
                     )
                 }
             } else if expected == 2 && allow_comma_ok && expression_has_comma_ok(state, node) {
-                let untyped_bool = basic_type_id(state, "untyped bool");
-                let bool_operand = Operand {
-                    type_id: untyped_bool,
-                    value: Option::None,
-                    addressable: false,
-                    assignable: false,
-                };
                 let first = comma_ok_target(state, scope, targets, target_descriptions, 0);
                 let second = comma_ok_target(state, scope, targets, target_descriptions, 1);
-                let first_valid = match first {
-                    Some(target) => target.value != state.world.invalid.value
-                        && argument_assignable(state, operand, target),
-                    None => true,
-                };
-                let bool_type = match second {
-                    Some(target) => if target.value == state.world.invalid.value
-                        || !argument_assignable(state, bool_operand, target) {
-                        untyped_bool
-                    } else if go_types::is_interface(state.world, target) {
-                        basic_type_id(state, "bool")
-                    } else {
-                        target
-                    },
-                    None => basic_type_id(state, "bool"),
-                };
-                if first_valid && operand.type_id.value != state.world.invalid.value
-                    && bool_type.value != untyped_bool.value {
-                    let tuple = go_types::add_type(
-                        state.world,
-                        go_types::TypeKind::Tuple {
-                            variables: Vec::from_array(
-                                [
-                                    go_types::Variable {
-                                        name: "",
-                                        owner: Option::Some(state.package_id),
-                                        type_id: operand.type_id,
-                                    },
-                                    go_types::Variable {
-                                        name: "",
-                                        owner: Option::Some(state.package_id),
-                                        type_id: bool_type,
-                                    },
-                                ],
-                            ),
-                        },
-                    );
-                    update_comma_ok_operand_fact(state, node, tuple)
-                }
                 result.push(operand);
-                result.push(
-                    Operand {
-                        type_id: bool_type,
-                        value: Option::None,
-                        addressable: false,
-                        assignable: false,
-                    },
-                )
+                result.push(comma_ok_boolean(state, node, operand, first, second))
             } else {
                 result.push(operand)
             }
@@ -827,13 +863,7 @@ fn assign_checked(
     }
 }
 
-fn assign_existing(
-    state: CheckState,
-    scope: go_types::ScopeId,
-    node: syntax::NodeId,
-    source_node: syntax::NodeId,
-    source: Operand,
-) -> () {
+fn assignment_target(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> Operand {
     let assignment_object = assignment_identifier_name(state, node).and_then(
         |name| go_types::lookup(state.world, scope, name),
     );
@@ -852,6 +882,17 @@ fn assign_existing(
         },
         None => {},
     }
+    target
+}
+
+fn assign_existing(
+    state: CheckState,
+    scope: go_types::ScopeId,
+    node: syntax::NodeId,
+    source_node: syntax::NodeId,
+    source: Operand,
+) -> () {
+    let target = assignment_target(state, scope, node);
     assign_checked(state, node, source_node, source, target)
 }
 
@@ -901,87 +942,115 @@ fn report_assignment_count(
     )
 }
 
+struct ShortVariable {
+    node: syntax::NodeId,
+    target: Option[go_types::TypeId],
+    declare: bool,
+    type_id: go_types::TypeId,
+}
+
 fn check_short_declaration(
     state: CheckState,
     scope: go_types::ScopeId,
     node: syntax::NodeId,
     left: Vec[syntax::NodeId],
-    right: Vec[Operand],
+    right_nodes: Vec[syntax::NodeId],
 ) -> () {
-    if left.len() != right.len() {
-        let invalid_values: Vec[Operand] = Vec::new();
-        for _ in left {
-            invalid_values.push(invalid_operand(state))
-        }
-        check_short_declaration(state, scope, node, left, invalid_values);
-        return
-    }
     let mut new_variables = 0;
     let mut invalid_left = false;
-    let seen_names: Vec[string] = Vec::new();
-    for index in 0..left.len() {
-        let name = identifier(state, left[index]).unwrap_or("");
+    let names: Vec[string] = Vec::with_capacity(left.len());
+    let variables: Vec[ShortVariable] = Vec::with_capacity(left.len());
+    for target in left {
+        let name = identifier(state, target).unwrap_or("");
+        let mut variable = ShortVariable {
+            node: target,
+            target: Option::None,
+            declare: false,
+            type_id: state.world.invalid,
+        };
         if name == "" {
             invalid_left = true;
-            let _ = check_expression(state, scope, left[index]);
+            let _ = check_expression(state, scope, target);
             diagnostic(
                 state,
-                left[index],
-                "non-name " + expression_source_text(state, left[index]) + " on left side of :=",
+                target,
+                "non-name " + expression_source_text(state, target) + " on left side of :=",
                 false,
             )
         } else if name == "_" {
+            variable.declare = true;
+        } else if names.contains(name) {
+            invalid_left = true;
+            diagnostic(state, target, name + " repeated on left side of :=", false)
+        } else if let Some(object) = go_types::lookup_local(state.world, scope, name) {
+            record_use(state, target, object);
+            let value = state.world.objects[object.value];
+            if value.kind == go_types::ObjectKind::Var {
+                variable.target = Option::Some(value.type_id);
+            } else {
+                invalid_left = true;
+                diagnostic(state, target, "cannot assign to " + name, false)
+            }
+        } else {
+            new_variables += 1;
+            variable.declare = true;
+        }
+        variables.push(variable);
+        names.push(name)
+    }
+    let paired = left.len() == right_nodes.len() && left.len() > 1;
+    let right = if paired {
+        Vec::new()
+    } else {
+        assignment_operands(state, scope, right_nodes, left.len(), true, Vec::new(), names)
+    };
+    if !paired && left.len() != right.len() {
+        if right.is_empty() || right[0].type_id.value != state.world.invalid.value {
+            report_assignment_count(state, node, left.len(), right_nodes, right.len())
+        }
+    } else {
+        for index in 0..variables.len() {
+            let target = variables[index].target;
+            let source_node = if paired {
+                right_nodes[index]
+            } else {
+                right_nodes[0]
+            };
+            let source = if paired {
+                assignment_expression(state, scope, source_node, target, Option::Some(names[index]))
+            } else {
+                right[index]
+            };
+            if let Some(target) = target {
+                if !argument_assignable(state, source, target) {
+                    report_assignment_failure(state, source_node, source, target, "assignment")
+                } else if !paired && right_nodes.len() == left.len() {
+                    update_contextual_operand_fact(state, source_node, source, target)
+                }
+            } else if basic_kind(state, source.type_id) == go_types::BasicKind::UntypedNil {
+                diagnostic(state, source_node, "use of untyped nil in assignment", false)
+            } else {
+                let type_id = default_operand_type(state, source);
+                variables[index].type_id = type_id;
+                if source.value.is_some() && go_types::is_untyped(state.world, source.type_id)
+                    && !argument_assignable(state, source, type_id) {
+                    report_assignment_failure(state, source_node, source, type_id, "assignment")
+                } else if right_nodes.len() == left.len() {
+                    update_contextual_operand_fact(state, source_node, source, type_id)
+                }
+            }
+        }
+    }
+    for variable in variables {
+        if variable.declare {
             let _ = declare_local(
                 state,
                 scope,
-                left[index],
+                variable.node,
                 go_types::ObjectKind::Var,
-                default_operand_type(state, right[index]),
+                variable.type_id,
                 Option::None,
             );
-        } else {
-            let mut repeated = false;
-            for seen in seen_names {
-                if seen == name {
-                    repeated = true;
-                }
-            }
-            if repeated {
-                invalid_left = true;
-                diagnostic(state, left[index], name + " repeated on left side of :=", false);
-                continue
-            } else if left.len() > 1 {
-                seen_names.push(name)
-            }
-            match go_types::lookup_local(state.world, scope, name) {
-                Some(object) => {
-                    record_use(state, left[index], object);
-                    match go_types::get_object(state.world, object) {
-                        Some(object) => if object.kind != go_types::ObjectKind::Var {
-                            diagnostic(state, left[index], "cannot assign to " + name, false)
-                        } else if !argument_assignable(state, right[index], object.type_id) {
-                            diagnostic(
-                                state,
-                                left[index],
-                                "cannot assign value in short variable declaration",
-                                false,
-                            )
-                        },
-                        None => {},
-                    }
-                },
-                None => {
-                    new_variables += 1;
-                    let _ = declare_local(
-                        state,
-                        scope,
-                        left[index],
-                        go_types::ObjectKind::Var,
-                        default_operand_type(state, right[index]),
-                        Option::None,
-                    );
-                },
-            }
         }
     }
     if new_variables == 0 && !invalid_left {
@@ -999,6 +1068,18 @@ fn check_short_declaration(
             _ => node_start(state, node),
         };
         diagnostic_at_position(state, node, position, "no new variables on left side of :=", true)
+    }
+}
+
+fn comma_assignment_type(state: CheckState, node: syntax::NodeId, target: Operand) -> Option[
+    go_types::TypeId,
+] {
+    if assignment_blank_identifier(state, node) {
+        Option::None
+    } else if target.assignable {
+        Option::Some(target.type_id)
+    } else {
+        Option::Some(state.world.invalid)
     }
 }
 
@@ -1043,112 +1124,101 @@ fn check_assignment(
         }
         return
     }
-    let targets: Vec[go_types::TypeId] = Vec::new();
-    let target_operands: Vec[Operand] = Vec::new();
-    if token != DEFINE_OPERATOR {
-        for target_node in left {
-            if assignment_blank_identifier(state, target_node) {
-                targets.push(state.world.invalid);
-                target_operands.push(invalid_operand(state))
-            } else {
-                let assignment_object = assignment_identifier_name(state, target_node).and_then(
-                    |name| go_types::lookup(state.world, scope, name),
-                );
-                let assignment_object_used = match assignment_object {
-                    Some(object) => local_object_used(state, object),
-                    None => false,
-                };
-                let target = check_expression(state, scope, target_node);
-                match assignment_object {
-                    Some(object) => if !assignment_object_used {
-                        let _ = state.used_objects.remove(object.value);
-                    },
-                    None => {},
-                }
-                targets.push(
-                    if target.assignable {
-                        target.type_id
-                    } else {
-                        state.world.invalid
-                    },
-                );
-                target_operands.push(target)
-            }
-        }
-    }
-    let target_descriptions: Vec[string] = Vec::new();
-    for target_node in left {
-        target_descriptions.push(expression_source_text(state, target_node))
-    }
-    let right = assignment_operands(
-        state,
-        scope,
-        right_nodes,
-        left.len(),
-        true,
-        if right_nodes.len() == left.len() || right_nodes.len() == 1 {
-            targets
-        } else {
-            Vec::new()
-        },
-        if right_nodes.len() == left.len() || right_nodes.len() == 1 {
-            target_descriptions
-        } else {
-            Vec::new()
-        },
-    );
     if token == DEFINE_OPERATOR {
-        if left.len() != right.len()
-            && (right.is_empty() || right[0].type_id.value != state.world.invalid.value) {
-            report_assignment_count(state, node, left.len(), right_nodes, right.len())
-        }
-        if left.len() == right.len() && right_nodes.len() == right.len() {
-            for index in 0..right.len() {
-                update_contextual_operand_fact(
-                    state,
-                    right_nodes[index],
-                    right[index],
-                    default_operand_type(state, right[index]),
-                )
+        check_short_declaration(state, scope, node, left, right_nodes);
+        return
+    }
+    if right_nodes.len() == 1 && left.len() != 1 {
+        let source_node = right_nodes[0];
+        let right = assignment_operands(
+            state,
+            scope,
+            right_nodes,
+            left.len(),
+            false,
+            Vec::new(),
+            Vec::new(),
+        );
+        if left.len() == 2 && right.len() == 1 && expression_has_comma_ok(state, source_node) {
+            let first = assignment_target(state, scope, left[0]);
+            assign_checked(state, left[0], source_node, right[0], first);
+            let second = assignment_target(state, scope, left[1]);
+            let boolean = comma_ok_boolean(
+                state,
+                source_node,
+                right[0],
+                comma_assignment_type(state, left[0], first),
+                comma_assignment_type(state, left[1], second),
+            );
+            assign_checked(state, left[1], source_node, boolean, second)
+        } else if right.len() == left.len() {
+            for index in 0..left.len() {
+                assign_existing(state, scope, left[index], source_node, right[index])
+            }
+        } else {
+            if right.is_empty() || right[0].type_id.value != state.world.invalid.value {
+                report_assignment_count(state, node, left.len(), right_nodes, right.len())
+            }
+            for target in left {
+                let _ = assignment_target(state, scope, target);
             }
         }
-        check_short_declaration(state, scope, node, left, right);
         return
-    } else if left.len() != right.len() {
-        if right.is_empty() || right[0].type_id.value != state.world.invalid.value {
-            report_assignment_count(state, node, left.len(), right_nodes, right.len())
+    }
+    if left.len() != right_nodes.len() {
+        let diagnostic_start = state.diagnostics.len();
+        for target in left {
+            let _ = assignment_target(state, scope, target);
+        }
+        for source in right_nodes {
+            let _ = check_expression(state, scope, source);
+        }
+        if state.diagnostics.len() == diagnostic_start {
+            report_assignment_count(state, node, left.len(), right_nodes, right_nodes.len())
         }
         return
     }
     for index in 0..left.len() {
-        if assignment_blank_identifier(state, left[index]) && index < right_nodes.len() {
-            if basic_kind(state, right[index].type_id) == go_types::BasicKind::UntypedNil {
+        let target = assignment_target(state, scope, left[index]);
+        let source_node = right_nodes[index];
+        let source = assignment_expression(
+            state,
+            scope,
+            source_node,
+            Option::Some(
+                if target.assignable {
+                    target.type_id
+                } else {
+                    state.world.invalid
+                },
+            ),
+            Option::Some(expression_source_text(state, left[index])),
+        );
+        if right_nodes.len() == 1 {
+            let result_count = tuple_variables(state, source.type_id).len();
+            if result_count > 1 {
+                report_assignment_count(state, node, left.len(), right_nodes, result_count);
+                return
+            }
+        }
+        if assignment_blank_identifier(state, left[index]) {
+            if basic_kind(state, source.type_id) == go_types::BasicKind::UntypedNil {
                 diagnostic(
                     state,
-                    right_nodes[index],
+                    source_node,
                     "use of untyped nil in assignment to _ identifier",
                     false,
                 )
             } else {
                 update_contextual_operand_fact(
                     state,
-                    right_nodes[index],
-                    right[index],
-                    default_operand_type(state, right[index]),
+                    source_node,
+                    source,
+                    default_operand_type(state, source),
                 )
             }
         }
-        assign_checked(
-            state,
-            left[index],
-            if right_nodes.len() == right.len() {
-                right_nodes[index]
-            } else {
-                right_nodes[0]
-            },
-            right[index],
-            target_operands[index],
-        )
+        assign_checked(state, left[index], source_node, source, target)
     }
 }
 
