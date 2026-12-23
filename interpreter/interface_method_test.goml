@@ -47,3 +47,40 @@ fn assert_interface_execution(name: string, program: bytecode::BytecodeProgram) 
 fn resolves_promoted_and_constrained_generic_methods() -> () {
     assert_matches_go("generic_method_selection")
 }
+
+#[test]
+fn forwards_promoted_interface_methods_with_correct_receiver_binding() -> () {
+    for name in Vec::from_array(
+        ["embedded_interface_methods", "embedded_interface_nil", "embedded_interface_host"],
+    ) {
+        assert_interface_execution(name, load_bytecode(name))
+    }
+    assert_matches_go("embedded_interface_channel")
+}
+
+#[test]
+fn bounds_forwarding_through_nested_interface_values() -> () {
+    let name = "embedded_interface_depth";
+    let program = load_bytecode(name);
+    assert_interface_execution(name, program);
+    let config = default_config();
+    config.max_call_depth = 4;
+    let sequential = run(program, config);
+    let error = testing::expect_some(sequential.error, "missing interface forwarding depth failure");
+    testing::assert_eq(error.message, "maximum call depth exceeded");
+    let location = testing::expect_some(error.location, "missing interface call location");
+    let state = testing::expect_ok(initialize_state(program, config), "missing VM state");
+    let message = testing::expect_err(
+        execute_scheduled_program(state),
+        "missing scheduled interface forwarding depth failure",
+    );
+    testing::assert_eq(message, error.message);
+    let actual = testing::expect_some(
+        current_location(state),
+        "missing scheduled interface call location",
+    );
+    testing::assert_eq(actual.function.value, program.main.value);
+    testing::assert_eq(actual.start, location.start);
+    testing::assert_eq(actual.end, location.end);
+    testing::assert_eq(state.steps.get(), sequential.steps)
+}
