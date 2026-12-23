@@ -283,3 +283,45 @@ fn complex_quotients_with_integer_components_keep_fractional_parts() -> () {
         ConstantKind::Unknown,
     )
 }
+
+#[test]
+fn binary_underflow_and_cancellation_retain_precision_in_later_operations() -> () {
+    let huge = signed_float("1e5000");
+    let tiny = signed_float("1e-500000000");
+    let zero = integer_constant("0");
+    for (expression, value) in[
+        ("1e5000 - 1e5000", constant_sub(huge, huge)),
+        ("0 * 1e5000", constant_mul(zero, huge)),
+        ("0 / 1e5000", constant_div(zero, huge)),
+        ("1e-500000000 * 1e-500000000", constant_mul(tiny, tiny)),
+        ("1e-500000000 / 1e500000000", constant_div(tiny, signed_float("1e500000000"))),
+        (
+            "0x1p-2147483647 - 0x1.00001p-2147483647",
+            constant_sub(signed_float("0x1p-2147483647"), signed_float("0x1.00001p-2147483647")),
+        ),
+    ] {
+        testing::assert_eq(constant_exact_string(value), oracle_exact(expression));
+        testing::assert_eq(constant_string(constant_neg(value)), "0");
+        testing::assert(constant_to_rational(value).is_some());
+        testing::assert_eq(
+            integer_to_string(
+                testing::expect_some(constant_to_integer(value), "zero must convert to int"),
+            ),
+            "0",
+        );
+        testing::assert_eq(constant_sign(value).unwrap_or(1), 0);
+        testing::assert(constant_equal(value, zero));
+        testing::assert(
+            component_is_zero(
+                testing::expect_some(component_from_constant(value), "missing component"),
+            ),
+        );
+        testing::assert_eq(
+            constant_exact_string(constant_add(value, signed_float("0.1"))),
+            oracle_exact("(" + expression + ") + 0.1"),
+        );
+        testing::assert(constant_kind(constant_div(huge, value)) == ConstantKind::Unknown)
+    }
+    let extreme = signed_float("1e500000000");
+    testing::assert(constant_kind(constant_mul(extreme, extreme)) == ConstantKind::Unknown)
+}

@@ -147,3 +147,24 @@ fn enforces_numeric_literal_byte_limit_before_removing_separators() -> () {
         "excessively long constant",
     )
 }
+
+#[test]
+fn decimal_underflow_preserves_exact_zero_without_expanding_large_powers() -> () {
+    for literal in[
+        "1e-646456993",
+        "1e-646456994",
+        "1.23e-1886451601",
+        "1e-2147483647",
+        "1" + text::repeat("0", 1700) + "e-646458693",
+    ] {
+        testing::assert_eq(exact(parse_float_literal(literal)), oracle_exact(literal))
+    }
+    let underflow = signed_float("1e-646456994");
+    testing::assert_eq(
+        constant_exact_string(constant_add(underflow, signed_float("0.1"))),
+        oracle_exact("1e-646456994 + 0.1"),
+    );
+    testing::assert(parse_float_literal("1e646456994").is_err());
+    testing::assert(parse_float_literal("0.001e-2147483647").is_err());
+    testing::assert(parse_float_literal("0x.01p-2147483647").is_err());
+}
