@@ -500,6 +500,7 @@ pub enum LocalValue {
     Map(isize),
     Channel(isize),
     Function(Option[FunctionValue]),
+    RangeLoop(RangeLoop),
 }
 
 pub enum Value {

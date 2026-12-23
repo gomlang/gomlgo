@@ -197,7 +197,6 @@ struct VmState {
     globals: Vec[CellId],
     maps: Vec[MapValue],
     channels: Vec[ChannelValue],
-    active_ranges: HashMap[isize, RangeLoop],
     stdout: bytes::Bytes,
     stderr: bytes::Bytes,
     steps: Ref[i64],
@@ -6714,7 +6713,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     state,
                     frame,
                     local,
-                )?.deferred,
+                )?.deferred.get().ok_or("defer after range func returned")?,
                 _ => frame.deferred,
             };
             deferred.push(
@@ -9587,7 +9586,6 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         globals: Vec::new(),
         maps: Vec::new(),
         channels: Vec::new(),
-        active_ranges: HashMap::new(),
         stdout: bytes::Bytes::new(),
         stderr: bytes::Bytes::new(),
         steps: Ref::new(0.to_i64()),

@@ -6,26 +6,26 @@ enum RangePhase {
     Ready,
     Running,
     Stopped(isize),
+    Exhausted,
 }
 
-struct RangeLoop {
+pub struct RangeLoop {
     phase: Ref[RangePhase],
-    deferred: Vec[PreparedCall],
-}
-
-fn range_cell(frame: Frame, local: bytecode::LocalId) -> Result[CellId, string] {
-    if local.value < 0 || local.value >= frame.locals.len() {
-        Result::Err("invalid range state local")
-    } else {
-        Result::Ok(frame.locals[local.value])
-    }
+    deferred: Ref[Option[Vec[PreparedCall]]],
 }
 
 fn range_loop(state: VmState, frame: Frame, local: bytecode::LocalId) -> Result[RangeLoop, string] {
-    let cell = range_cell(frame, local)?;
-    state.active_ranges[cell.value].ok_or(
-        "runtime error: range function continued iteration after whole loop exit",
-    )
+    if local.value < 0 || local.value >= frame.locals.len() {
+        return Result::Err("invalid range state local")
+    }
+    let cell = frame.locals[local.value];
+    if !cell_valid(state.memory, cell.value) {
+        return Result::Err("invalid range state cell")
+    }
+    match cell_value(state.memory, cell.value) {
+        Value::Local(LocalValue::RangeLoop(active)) => Result::Ok(active),
+        _ => Result::Err("inactive range state"),
+    }
 }
 
 fn start_range(
@@ -34,29 +34,35 @@ fn start_range(
     local: bytecode::LocalId,
     parent: Option[bytecode::LocalId],
 ) -> Result[(), string] {
+    if local.value < 0 || local.value >= frame.locals.len() {
+        return Result::Err("invalid range state local")
+    }
     let deferred = match parent {
-        Some(outer) => range_loop(state, frame, outer)?.deferred,
-        None => frame.deferred,
+        Some(outer) => range_loop(state, frame, outer)?.deferred.get(),
+        None => Option::Some(frame.deferred),
     };
-    let _ = range_cell(frame, local)?;
-    let cell = allocate_cell(state.memory, integer_value(0.to_u64(), 64, true));
-    frame.locals[local.value] = cell;
-    state.active_ranges[cell.value] = RangeLoop { phase: Ref::new(RangePhase::Ready), deferred };
+    let active = RangeLoop { phase: Ref::new(RangePhase::Ready), deferred: Ref::new(deferred) };
+    frame.locals[local.value] = allocate_cell(
+        state.memory,
+        Value::Local(LocalValue::RangeLoop(active)),
+    );
     Result::Ok(())
 }
 
 fn enter_range(state: VmState, frame: Frame, local: bytecode::LocalId) -> Result[(), string] {
     let active = range_loop(state, frame, local)?;
-    match active.phase.get() {
-        RangePhase::Ready => {
-            active.phase.set(RangePhase::Running);
-            Result::Ok(())
-        },
+    let previous = active.phase.get();
+    active.phase.set(RangePhase::Running);
+    match previous {
+        RangePhase::Ready => Result::Ok(()),
         RangePhase::Running => Result::Err(
             "runtime error: range function continued iteration after loop body panic",
         ),
         RangePhase::Stopped(_) => Result::Err(
             "runtime error: range function continued iteration after function for loop body returned false",
+        ),
+        RangePhase::Exhausted => Result::Err(
+            "runtime error: range function continued iteration after whole loop exit",
         ),
     }
 }
@@ -85,24 +91,32 @@ fn end_range(state: VmState, frame: Frame, local: bytecode::LocalId, target: byt
     (),
     string,
 ] {
-    let cell = range_cell(frame, local)?;
-    let active = state.active_ranges.remove_value(cell.value).ok_or("inactive range state")?;
+    let active = range_loop(state, frame, local)?;
+    active.deferred.set(Option::None);
     let code = match active.phase.get() {
         RangePhase::Ready => 0,
         RangePhase::Running => return Result::Err(
             "runtime error: range function recovered a loop body panic and did not resume panicking",
         ),
         RangePhase::Stopped(code) => code,
+        RangePhase::Exhausted => return Result::Err("inactive range state"),
     };
+    active.phase.set(RangePhase::Exhausted);
     let type_id = state.program.functions[frame.function.value].locals[local.value].type_id;
     set_register(frame, target, integer_for_type(state, type_id, code)?)
 }
 
 fn unwind_ranges(state: VmState, frame: Frame) -> () {
-    if state.active_ranges.len() > 0 {
-        let captured = state.program.functions[frame.function.value].captures.len();
-        for index in captured..frame.locals.len() {
-            state.active_ranges.remove(frame.locals[index].value)
+    let captured = state.program.functions[frame.function.value].captures.len();
+    for index in captured..frame.locals.len() {
+        let cell = frame.locals[index];
+        if cell_valid(state.memory, cell.value) {
+            if let Value::Local(LocalValue::RangeLoop(active)) = cell_value(
+                state.memory,
+                cell.value,
+            ) {
+                active.deferred.set(Option::None)
+            }
         }
     }
 }
