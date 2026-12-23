@@ -40,6 +40,7 @@ func main() {
 	println(err == nil, duration == 2*time.Second, durations[time.Second], durations[2*time.Second])
 	keys := map[any]int{a: 1, host: 2, first: 3, duration: 4, int64(duration): 5}
 	println(any(a) == any(b), any(a) == any(host), any(first) == any(e))
+	println(a == any(b), any(host) == copyHost, duration == any(2*time.Second), int64(duration) != any(duration))
 	println(len(keys), keys[b], keys[copyHost], keys[e], keys[2*time.Second], keys[int64(duration)])
 	delete(keys, b)
 	delete(keys, copyHost)

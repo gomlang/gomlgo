@@ -17,3 +17,8 @@ fn assert_native_keys_match_go(name: string) -> () {
 fn native_map_keys_match_go() -> () {
     assert_native_keys_match_go("native_map_keys")
 }
+
+#[test]
+fn interface_and_concrete_equality_matches_go() -> () {
+    assert_matches_go("interface_comparisons")
+}
