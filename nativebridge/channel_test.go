@@ -3,6 +3,7 @@ package nativebridge
 import (
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -114,6 +115,40 @@ func TestChannelInvocationBlockingSelect(t *testing.T) {
 			t.Fatal("incorrect blocking receive")
 		}
 	}
+}
+
+func TestChannelInvocationCancelBlockedSelect(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := NewInvocationQueue(1)
+		defer InvocationQueueClose(queue)
+		incoming := make(chan int)
+		outgoing := make(chan int)
+		invocation := NewChannelInvocation()
+		if !ChannelInvocationAppendReceive(invocation, ValueOf(incoming)) ||
+			!ChannelInvocationAppendSend(invocation, ValueOf(outgoing), ValueOf(17)) ||
+			!ChannelInvocationStart(queue, invocation) {
+			t.Fatal("cannot start blocking select")
+		}
+		synctest.Wait()
+		if ChannelInvocationReady(invocation) || InvocationQueueTry(queue) {
+			t.Fatal("select completed before cancellation")
+		}
+		if !ChannelInvocationCancel(invocation) {
+			t.Fatal("cancel failed")
+		}
+		synctest.Wait()
+		if !ChannelInvocationReady(invocation) || ChannelInvocationIndex(invocation) != -1 ||
+			!InvocationQueueTry(queue) || InvocationQueueTry(queue) {
+			t.Fatal("incorrect cancellation result or notification count")
+		}
+		select {
+		case incoming <- 1:
+			t.Fatal("receive still pending after cancellation")
+		case <-outgoing:
+			t.Fatal("send still pending after cancellation")
+		default:
+		}
+	})
 }
 
 func TestChannelInvocationConcurrentCancellation(t *testing.T) {
