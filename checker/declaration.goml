@@ -4969,7 +4969,33 @@ fn object_position(state: CheckState, object: go_types::ObjectId) -> isize {
     }
 }
 
-fn save_value_cycle(state: CheckState, objects: Vec[go_types::ObjectId], declaration: bool) -> () {
+fn order_value_cycle(state: CheckState, objects: Vec[go_types::ObjectId]) -> Vec[go_types::ObjectId] {
+    let mut first = 0;
+    let mut earliest = state.pending_values.len();
+    for index in 0..objects.len() {
+        if let Some(position) = pending_value_index(state, objects[index]) {
+            if position < earliest {
+                earliest = position;
+                first = index;
+            }
+        }
+    }
+    if first == 0 {
+        return objects
+    }
+    let ordered: Vec[go_types::ObjectId] = Vec::with_capacity(objects.len());
+    for index in 0..objects.len() {
+        ordered.push(objects[(first + index) % objects.len()])
+    }
+    ordered
+}
+
+fn save_value_cycle(state: CheckState, values: Vec[go_types::ObjectId], declaration: bool) -> () {
+    let objects = if declaration {
+        values
+    } else {
+        order_value_cycle(state, values)
+    };
     if objects.is_empty() {
         return
     }
