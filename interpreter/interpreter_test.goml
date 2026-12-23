@@ -588,6 +588,10 @@ fn reports_sequential_runtime_errors() -> () {
 }
 
 fn assert_matches_go(name: string) -> () {
+    assert_program_matches_go(name, load_bytecode(name))
+}
+
+fn assert_program_matches_go(name: string, program: bytecode::BytecodeProgram) -> () {
     let config = execution::default_config();
     let native = testing::expect_ok(
         process::Command::new(config.go_binary).arg("run").arg("main.go").current_dir(fixture(name)).env(
@@ -596,7 +600,7 @@ fn assert_matches_go(name: string) -> () {
         ).output_structured(),
         "Go execution failed",
     );
-    let interpreted = run(load_bytecode(name), default_config());
+    let interpreted = run(program, default_config());
     if interpreted.exit_code
         != process::ExitStatus::code(process::Output::status(native)).unwrap_or(-1) {
         testing::fail(
@@ -787,7 +791,8 @@ fn passes_host_backed_interfaces_directly_to_native_calls() -> () {
         "host interface conversion failed",
     );
     testing::assert_eq(native_value_string(converted), "host");
-    testing::assert(state.native_callbacks.is_empty())
+    testing::assert(state.native_callbacks.is_empty());
+    testing::assert(state.native_callback_queue.get().is_none())
 }
 
 #[test]
@@ -1010,6 +1015,18 @@ extern fn test_native_int_channel(capacity: isize, closed: bool) -> HostValueRef
 
 #[go_ffi("gomlgo/internal/testsupport", "NilIntChannel")]
 extern fn test_native_nil_int_channel() -> HostValueRef;
+
+#[test]
+fn concurrent_nested_native_callbacks_match_go() -> () {
+    let name = "native_callback_queue";
+    let program = load_bytecode(name);
+    testing::assert(
+        native::install_catalog(
+            testing::expect_ok(bytecode::native_manifest(program), "manifest failed"),
+        ),
+    );
+    assert_program_matches_go(name, program)
+}
 
 #[test]
 fn native_sends_and_mixed_selects_match_go() -> () {
