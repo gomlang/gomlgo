@@ -18,3 +18,24 @@ fn reports_undefined_registers_with_the_function_name() -> () {
 fn preserves_saved_arguments_and_deferred_panic_types() -> () {
     assert_matches_go("prepared_calls")
 }
+
+#[test]
+fn preserves_dynamic_call_results_panics_and_execution_limits() -> () {
+    assert_matches_go("dynamic_calls");
+    let program = load_bytecode("dynamic_calls");
+    testing::assert(!program_needs_scheduler(program));
+    let config = default_config();
+    let complete = run(program, config);
+    testing::assert_eq(complete.exit_code, 0);
+    config.max_steps = complete.steps;
+    testing::assert_eq(run(program, config).exit_code, 0);
+    config.max_steps -= 1.to_i64();
+    let limit = testing::expect_some(run(program, config).error, "missing instruction limit");
+    testing::assert(limit.message.contains("instruction limit"));
+    testing::assert(limit.location.is_some());
+    config.max_steps = complete.steps;
+    config.max_call_depth = 1;
+    let depth = testing::expect_some(run(program, config).error, "missing call depth limit");
+    testing::assert(depth.message.contains("maximum call depth"));
+    testing::assert(depth.location.is_some())
+}
