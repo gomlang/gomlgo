@@ -10,10 +10,15 @@ import (
 func badKey(mode int) {
 	defer func() { println(recover() != nil) }()
 	var cell atomic.Value
-	cell.Store([]int{3})
+	var data []int
+	if mode < 4 {
+		data = []int{3}
+	}
+	cell.Store(data)
 	key := cell.Load()
 	m := map[any]int{}
-	switch mode {
+	println(key == nil)
+	switch mode % 4 {
 	case 0:
 		println(key == key)
 	case 1:
@@ -57,7 +62,7 @@ func main() {
 	println(err == any(err), err == failures.Load(), err.Error())
 	all[err] = 11
 	println(all[failures.Load()])
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 8; i++ {
 		badKey(i)
 	}
 }
