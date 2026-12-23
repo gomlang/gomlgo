@@ -1,0 +1,25 @@
+package bytecode;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn rejects_invalid_runtime_fault_type_references() -> () {
+    let program = minimal_program();
+    program.runtime_faults.error_string = go_types::type_id(-1);
+    program.runtime_faults.panic_nil = go_types::type_id(program.world.types.len());
+    let diagnostics = verify(program);
+    testing::assert(contains_message(diagnostics, "invalid runtime error type"));
+    testing::assert(contains_message(diagnostics, "invalid panic nil type"))
+}
+
+#[test]
+fn rejects_wrong_runtime_fault_value_representations() -> () {
+    let program = minimal_program();
+    let error_string = program.runtime_faults.error_string;
+    program.runtime_faults.error_string = program.runtime_faults.panic_nil;
+    program.runtime_faults.panic_nil = error_string;
+    let diagnostics = verify(program);
+    testing::assert(contains_message(diagnostics, "invalid runtime error type"));
+    testing::assert(contains_message(diagnostics, "invalid panic nil type"))
+}
