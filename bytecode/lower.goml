@@ -1580,6 +1580,9 @@ fn function_for_node(builder: FunctionBuilder, node: syntax::NodeId, object: go_
     FunctionId,
     string,
 ] {
+    if let Some(kind) = slice_iterator_object(builder, object) {
+        return lower_slice_iterator(builder, node, builder.world.objects[object.value].name, kind)
+    }
     let template = find_function_template(builder, object).ok_or(
         "function object has no interpreted template",
     )?;
@@ -1835,9 +1838,11 @@ fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[C
     }
     let value = builder.world.objects[object.value];
     match value.owner {
-        Some(owner) => if builder.world.packages[owner.value].path == "slices"
-            && value.name == "Grow" {
-            return Result::Ok(CallTarget::Builtin(BuiltinKind::SliceGrow))
+        Some(owner) => if native_intrinsic(builder.world.packages[owner.value].path, value.name) {
+            if value.name == "Grow" {
+                return Result::Ok(CallTarget::Builtin(BuiltinKind::SliceGrow))
+            }
+            return Result::Ok(CallTarget::Static(function_for_node(builder, node, object)?))
         },
         None => {},
     }
@@ -2562,37 +2567,25 @@ fn lower_composite_literal(
 fn generic_function_origin(builder: FunctionBuilder, node: syntax::NodeId) -> Option[
     (syntax::NodeId, go_types::ObjectId),
 ] {
-    match node_kind(builder, node) {
-        syntax::SyntaxKind::Ident { name_pos: _, name: _ } => match use_object(builder, node) {
-            Ok(object) => if object.value >= 0 && object.value < builder.world.objects.len()
-                && builder.world.objects[object.value].kind == go_types::ObjectKind::Func
-                && find_function_template(builder, object).is_some() {
-                Option::Some((node, object))
-            } else {
-                Option::None
-            },
-            Err(_) => Option::None,
-        },
-        syntax::SyntaxKind::SelectorExpr { expression: _, selector } => match use_object(
-            builder,
-            selector,
-        ) {
-            Ok(object) => if object.value >= 0 && object.value < builder.world.objects.len()
-                && builder.world.objects[object.value].kind == go_types::ObjectKind::Func
-                && find_function_template(builder, object).is_some() {
-                Option::Some((node, object))
-            } else {
-                Option::None
-            },
-            Err(_) => Option::None,
-        },
-        syntax::SyntaxKind::IndexExpr { expression, lbrack: _, index: _, rbrack: _ } | syntax::SyntaxKind::IndexListExpr {
+    let name = match node_kind(builder, node) {
+        syntax::SyntaxKind::Ident { .. } => node,
+        syntax::SyntaxKind::SelectorExpr { selector, .. } => selector,
+        syntax::SyntaxKind::IndexExpr { expression, .. } | syntax::SyntaxKind::IndexListExpr {
             expression,
-            lbrack: _,
-            indices: _,
-            rbrack: _,
-        } => generic_function_origin(builder, expression),
-        _ => Option::None,
+            ..,
+        } => return generic_function_origin(builder, expression),
+        _ => return Option::None,
+    };
+    let Ok(object) = use_object(builder, name) else {
+        return Option::None;
+    };
+    let value = go_types::get_object(builder.world, object)?;
+    if value.kind == go_types::ObjectKind::Func
+        && (slice_iterator_object(builder, object).is_some()
+            || find_function_template(builder, object).is_some()) {
+        Option::Some((node, object))
+    } else {
+        Option::None
     }
 }
 
@@ -5386,6 +5379,7 @@ fn lower_package_initializer(
     literal_functions: HashMap[string, isize],
     template_capture_objects: Vec[FunctionCaptures],
     function_capture_objects: Vec[FunctionCaptures],
+    generated_functions: Vec[BytecodeFunction],
 ) -> Result[BytecodeFunction, string] {
     let package_value = program.packages[package_index];
     let package_syntax = package_value.syntax.ok_or("interpreted package has no syntax")?;
@@ -5433,7 +5427,7 @@ fn lower_package_initializer(
         parameters: Vec::new(),
         results: Vec::new(),
         blocks,
-        generated_functions: Vec::new(),
+        generated_functions,
         range_body: Option::None,
         current: Ref::new(block_id(0)),
         break_targets: Vec::new(),
@@ -5814,6 +5808,7 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
             literal_functions,
             template_captures,
             instance_captures,
+            functions,
         ) {
             Ok(value) => {
                 functions.push(value);

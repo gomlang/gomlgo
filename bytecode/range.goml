@@ -29,19 +29,22 @@ fn enclosing_results(builder: FunctionBuilder) -> Vec[LocalId] {
     }
 }
 
-fn range_builder(
+fn generated_builder(
     parent: FunctionBuilder,
     node: syntax::NodeId,
     signature: go_types::TypeId,
-    range_body: RangeBody,
+    name: string,
+    range_body: Option[RangeBody],
 ) -> Result[FunctionBuilder, string] {
     let function = function_id(parent.next_function.get());
     parent.next_function.set(function.value + 1);
-    let source = syntax::get_node(parent.syntax.arena, node).ok_or("range body is missing")?;
+    let source = syntax::get_node(parent.syntax.arena, node).ok_or(
+        "generated function source is missing",
+    )?;
     let object = go_types::add_object(
         parent.world,
         go_types::ObjectKind::Func,
-        f"$yield{function.value}",
+        name + function.value.to_string(),
         Option::Some(parent.package_id),
         Option::Some(source.file),
         Option::Some(node),
@@ -82,7 +85,7 @@ fn range_builder(
         results: Vec::new(),
         blocks: Vec::new(),
         generated_functions: parent.generated_functions,
-        range_body: Option::Some(range_body),
+        range_body,
         current: Ref::new(block_id(0)),
         break_targets: Vec::new(),
         continue_targets: Vec::new(),
@@ -95,7 +98,7 @@ fn range_builder(
     Result::Ok(builder)
 }
 
-fn capture_range_local(
+fn capture_generated_local(
     parent: FunctionBuilder,
     builder: FunctionBuilder,
     captures: Vec[LocalId],
@@ -128,12 +131,27 @@ fn capture_range_uses(
         if let syntax::SyntaxKind::Ident { .. } = candidate.kind {
             if let Ok(object) = use_object(builder, candidate.id) {
                 if let Some(local) = parent.object_locals[object.value] {
-                    let _ = capture_range_local(parent, builder, captures, local)?;
+                    let _ = capture_generated_local(parent, builder, captures, local)?;
                 }
             }
         }
     }
     Result::Ok(())
+}
+
+fn generated_signature(builder: FunctionBuilder) -> Result[
+    (Vec[go_types::Variable], Vec[go_types::Variable]),
+    string,
+] {
+    match go_types::type_data(builder.world, go_types::underlying(builder.world, builder.signature)).kind {
+        go_types::TypeKind::Signature { params, results, .. } => Result::Ok(
+            (
+                signature_tuple_variables(builder, params)?,
+                signature_tuple_variables(builder, results)?,
+            ),
+        ),
+        _ => Result::Err("generated function has an invalid signature"),
+    }
 }
 
 fn bind_range_arguments(
@@ -142,16 +160,7 @@ fn bind_range_arguments(
     targets: Vec[syntax::NodeId],
     define: bool,
 ) -> Result[(), string] {
-    let (parameters, results) = match go_types::type_data(
-        builder.world,
-        go_types::underlying(builder.world, builder.signature),
-    ).kind {
-        go_types::TypeKind::Signature { params, results, .. } => (
-            signature_tuple_variables(builder, params)?,
-            signature_tuple_variables(builder, results)?,
-        ),
-        _ => return Result::Err("range yield parameter is not a function"),
-    };
+    let (parameters, results) = generated_signature(builder)?;
     if parameters.len() > 2 || targets.len() > parameters.len() || results.len() != 1 {
         return Result::Err("invalid range yield signature")
     }
@@ -267,11 +276,11 @@ fn lower_function_range(
     let int_type = go_types::basic_type(parent.world, "int").ok_or("world has no int type")?;
     let state = ensure_local(parent, Option::None, "$range", int_type)?;
     let range_body = RangeBody { local: local_id(0), results: Vec::new(), exits: Vec::new() };
-    let builder = range_builder(parent, body, signature, range_body)?;
+    let builder = generated_builder(parent, body, signature, "$yield", Option::Some(range_body))?;
     let captures: Vec[LocalId] = Vec::new();
-    let local = capture_range_local(parent, builder, captures, state)?;
+    let local = capture_generated_local(parent, builder, captures, state)?;
     for result in enclosing_results(parent) {
-        range_body.results.push(capture_range_local(parent, builder, captures, result)?)
+        range_body.results.push(capture_generated_local(parent, builder, captures, result)?)
     }
     let targets: Vec[syntax::NodeId] = Vec::new();
     if let Some(id) = key {
