@@ -7,7 +7,14 @@ import (
 
 type Holder struct{ *bytes.Buffer }
 
+func nilValueReceiver() {
+	defer func() { println(recover().(error).Error()) }()
+	regular := (*FileMode).IsRegular
+	regular(nil)
+}
+
 func main() {
+	nilValueReceiver()
 	b := bytes.NewBuffer([]byte("first"))
 	captured := b.Bytes
 	b = bytes.NewBuffer([]byte("next"))
