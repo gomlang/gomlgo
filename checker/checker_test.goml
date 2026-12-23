@@ -5,6 +5,7 @@ use gomlgo::constant;
 use gomlgo::types as go_types;
 use gomlgo::syntax;
 use std::bytes;
+use std::collections;
 use std::json;
 use std::testing;
 
@@ -2471,4 +2472,38 @@ fn contextualizes_dynamic_shifts_inside_conversions() -> () {
         testing::assert_eq(result.diagnostics[index].start, oracle.diagnostics[index].start);
         testing::assert_eq(result.diagnostics[index].message, oracle.diagnostics[index].message)
     }
+}
+
+#[test]
+fn requests_specific_nonexported_values_without_evaluating_unrelated_declarations() -> () {
+    let config = default_config();
+    config.ignore_func_bodies = true;
+    config.exported_api_only = true;
+    config.disable_unused_import_check = true;
+    let names: collections::IndexSet[string] = collections::IndexSet::new();
+    let _ = names.insert("small");
+    let _ = names.insert("value");
+    let result = check_package_with_requested_names(
+        config,
+        PackageInput {
+            path: "example/p",
+            files: Vec::from_array(
+                [
+                    source_file(
+                        "p.go",
+                        "package p\nconst small = 42\nvar value string\nvar other = missing\nfunc hidden() Unknown { panic(0) }\n",
+                    ),
+                ],
+            ),
+        },
+        go_types::new_world(),
+        Option::Some(names),
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    testing::assert_eq(package_object(result, "small").constant.unwrap_or(""), "42");
+    testing::assert_eq(
+        go_types::format_type(result.world, package_object(result, "value").type_id),
+        "string",
+    );
+    testing::assert_eq(package_object(result, "other").type_id.value, result.world.invalid.value)
 }

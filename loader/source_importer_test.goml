@@ -232,3 +232,67 @@ fn checks_internal_and_external_test_packages_separately() -> () {
     testing::assert_eq(external.diagnostics.len(), 0);
     testing::assert_eq(external.world.packages[external.package_id.value].name, "q_test")
 }
+
+#[test]
+fn recovers_late_imports_and_unexported_member_signatures() -> () {
+    for late in Vec::from_array([false, true]) {
+        let config = default_config();
+        config.source_roots = Vec::from_array(
+            [path::join(env::current_dir_structured().unwrap_or("."), "testdata/loader")],
+        );
+        let header = if late {
+            "var X = local.private\nimport local \"example/q\"\n"
+        } else {
+            "import local \"example/q\"\nvar X = local.private\n"
+        };
+        let result = testing::expect_ok(
+            check_sources_with_diagnostics(
+                config,
+                "example/p",
+                Vec::from_array(
+                    [
+                        checker::SourceFile {
+                            name: "p.go",
+                            source: bytes::Bytes::from_string(
+                                "package p\n" + header + "var Y = local.private()\n",
+                            ),
+                        },
+                    ],
+                ),
+            ),
+            "import recovery failed",
+        );
+        let start = if late {
+            1
+        } else {
+            0
+        };
+        testing::assert_eq(result.diagnostics.len(), start + 2);
+        if late {
+            testing::assert_eq(
+                result.diagnostics[0].message,
+                "imports must appear before other declarations",
+            )
+        }
+        for index in start..result.diagnostics.len() {
+            testing::assert_eq(
+                result.diagnostics[index].message,
+                "name private not exported by package q",
+            )
+        }
+        let scope = result.world.packages[result.package_id.value].scope;
+        for (name, expected) in Vec::from_array([("X", "func() int"), ("Y", "int")]) {
+            let id = testing::expect_some(
+                go_types::lookup_local(result.world, scope, name),
+                "missing variable",
+            );
+            testing::assert_eq(
+                go_types::format_type(result.world, result.world.objects[id.value].type_id),
+                expected,
+            )
+        }
+        for pkg in result.world.packages {
+            testing::assert(pkg.path != "example/r")
+        }
+    }
+}
