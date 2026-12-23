@@ -1,0 +1,54 @@
+package checker;
+
+use gomlgo::typecheck_diff;
+use std::collections;
+use std::testing;
+
+#[test]
+fn indexes_implicit_increment_constants_by_file_and_position() -> () {
+    let mut body = "";
+    for _ in 0..48 {
+        body += "x++;x--\n";
+    }
+    let first = "package p\nfunc A(x int) {\n" + body + "}\n";
+    let second = "package p\nfunc B(x int) {\n" + body + "}\n";
+    let result = check(
+        default_config(),
+        PackageInput {
+            path: "example/p",
+            files: Vec::from_array([source_file("a.go", first), source_file("b.go", second)]),
+        },
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let oracle = expect_oracle(
+        typecheck_diff::run_check(
+            typecheck_diff::request(
+                "example/p",
+                Vec::from_array(
+                    [
+                        typecheck_diff::SourceFile { name: "a.go", source: first },
+                        typecheck_diff::SourceFile { name: "b.go", source: second },
+                    ],
+                ),
+            ),
+        ),
+    );
+    testing::assert(oracle.ok);
+    let keys: collections::HashSet[string] = collections::HashSet::new();
+    for fact in result.info.types {
+        if let Some(key) = type_fact_key(fact) {
+            if key.contains("$unknown[*ast.BasicLit:") {
+                testing::assert(keys.insert(key));
+                testing::assert_eq(type_fact_constant(fact).unwrap_or(""), "1")
+            }
+        }
+    }
+    testing::assert_eq(keys.len(), 192);
+    for fact in oracle.types {
+        let key = json_string_field(fact, "node");
+        if key.contains("$unknown[*ast.BasicLit:") {
+            testing::assert(keys.remove(key))
+        }
+    }
+    testing::assert(keys.is_empty())
+}
