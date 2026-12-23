@@ -20,6 +20,9 @@ fn key_value_nodes(state: CheckState, node: syntax::NodeId) -> Option[
 fn struct_field_by_name(fields: Vec[go_types::StructField], name: string) -> Option[
     go_types::StructField,
 ] {
+    if name == "_" {
+        return Option::None
+    }
     for field in fields {
         if field.variable.name == name {
             return Option::Some(field)
@@ -31,6 +34,9 @@ fn struct_field_by_name(fields: Vec[go_types::StructField], name: string) -> Opt
 fn similar_struct_field(state: CheckState, fields: Vec[go_types::StructField], name: string) -> Option[
     go_types::StructField,
 ] {
+    if name == "_" {
+        return Option::None
+    }
     for field in fields {
         match field.object {
             Some(object) => match go_types::get_object(state.world, object) {
@@ -333,13 +339,20 @@ fn check_struct_literal(
                             let _ = check_expression(state, scope, value);
                         },
                         _ => {
+                            let _ = assignment_expression(
+                                state,
+                                scope,
+                                value,
+                                Option::None,
+                                Option::None,
+                                false,
+                            );
                             diagnostic(
                                 state,
                                 key,
                                 unknown_struct_field_message(state, literal_type, fields, name),
                                 false,
-                            );
-                            let _ = check_expression(state, scope, value);
+                            )
                         },
                     },
                     None => {
