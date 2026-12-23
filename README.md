@@ -81,6 +81,10 @@ _artifact/gomlgo-build/bin/cmd/gomlgo/gomlgo check-package DIRECTORY
 _artifact/gomlgo-build/bin/cmd/gomlgo/gomlgo run FILE... [-- PROGRAM_ARGS...]
 ```
 
+## Execution benchmarks
+
+Run `just bench` for end-to-end CLI timings or `just bench 'BenchmarkRun/slice' 5x` for five runs of each slice workload. Each iteration starts a fresh interpreter process, including loading, checking and lowering. The harness compares both output streams against Go 1.26.x. Reference execution and the build are outside the timer. Set `GOMLGO_BENCH_BINARY` to the absolute path of a previously built CLI to measure the same workloads on another revision.
+
 ## Explicit-file interpreter
 
 `gomlgo run` accepts one or more explicit `.go` files from the same directory, for example `gomlgo run main.go helpers.go -- argument`. Files must belong to one `package main` defining `main.main`; duplicate paths are rejected. Functions, types and package variables are shared across files while imports retain file scope. Package variable dependencies and `init` functions are initialized using the supplied file order, matching `go run` with the same list. Only listed files are interpreted in explicit-file mode; build tags do not filter these files. Imports are limited to Go 1.26 standard-library packages.

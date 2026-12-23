@@ -26,6 +26,9 @@ oracle:
 test: oracle
     GOMLGO_ORACLE="$(pwd)/_artifact/gomlgo/oracle" "{{goml}}" test --target-dir _artifact/gomlgo-test --jobs "{{test_jobs}}" --timeout 10m
 
+bench pattern="." duration="1s": build
+    bash toolchain/go.sh test -run '^$' -bench "{{pattern}}" -benchtime "{{duration}}" ./internal/bench
+
 type-test: test
 
 build: oracle
