@@ -942,6 +942,43 @@ pub fn convert_value(
         }
     }
     match go_types::type_data(world, go_types::underlying(world, target)) {
+        go_types::TypeData { kind: go_types::TypeKind::Slice { element }, .. } => return match value {
+            Value::Local(LocalValue::Slice(slice)) => Result::Ok(
+                Value::Local(
+                    LocalValue::Slice(
+                        SliceValue {
+                            element_type: element,
+                            backing: slice.backing,
+                            offset: slice.offset,
+                            length: slice.length,
+                            capacity: slice.capacity,
+                        },
+                    ),
+                ),
+            ),
+            _ => Result::Err("value cannot be converted to slice"),
+        },
+        go_types::TypeData { kind: go_types::TypeKind::Map { .. }, .. } => return match value {
+            Value::Local(LocalValue::Map(_)) => Result::Ok(value),
+            _ => Result::Err("value cannot be converted to map"),
+        },
+        go_types::TypeData { kind: go_types::TypeKind::Pointer { .. }, .. } => return match value {
+            Value::Local(LocalValue::Pointer(_)) => Result::Ok(value),
+            _ => Result::Err("value cannot be converted to pointer"),
+        },
+        go_types::TypeData { kind: go_types::TypeKind::Signature { .. }, .. } => return match value {
+            Value::Local(LocalValue::Function(_)) => Result::Ok(value),
+            _ => Result::Err("value cannot be converted to function"),
+        },
+        go_types::TypeData {
+            kind: go_types::TypeKind::Array { .. } | go_types::TypeKind::Struct { .. },
+            ..,
+        } => return match value {
+            Value::Local(LocalValue::Aggregate { elements, host, .. }) => Result::Ok(
+                Value::Local(LocalValue::Aggregate { type_id: target, elements, host }),
+            ),
+            _ => Result::Err("value cannot be converted to aggregate"),
+        },
         go_types::TypeData { id: _, kind: go_types::TypeKind::Chan { direction: _, element: _ } } => return match value {
             Value::Local(LocalValue::Channel(id)) => Result::Ok(
                 Value::Local(LocalValue::Channel(id)),
@@ -1010,6 +1047,19 @@ pub fn convert_value(
                     ),
                 ),
                 _ => Result::Err("value cannot be converted to floating-point"),
+            },
+            go_types::BasicKind::Complex64 | go_types::BasicKind::Complex128 => {
+                let (components, width) = complex_number(value)?;
+                let target_width = if kind == go_types::BasicKind::Complex64 {
+                    64
+                } else {
+                    128
+                };
+                if width == target_width {
+                    Result::Ok(value)
+                } else {
+                    Result::Ok(complex_result(components.0, components.1, target_width))
+                }
             },
             go_types::BasicKind::String => match value {
                 Value::Local(LocalValue::String(value)) => {
