@@ -154,7 +154,7 @@ fn builtin_signature_tuple(state: CheckState, values: Vec[go_types::TypeId]) -> 
 }
 
 fn builtin_empty_interface(state: CheckState) -> go_types::TypeId {
-    if let Some(id) = state.builtin_interface {
+    if let Some(id) = state.builtin_interface.get() {
         return id
     }
     let id = go_types::add_type(
@@ -166,7 +166,7 @@ fn builtin_empty_interface(state: CheckState) -> go_types::TypeId {
             implicit: false,
         },
     );
-    state.builtin_interface = Option::Some(id);
+    state.builtin_interface.set(Option::Some(id));
     id
 }
 

@@ -4106,8 +4106,7 @@ fn check_function_body(
     }
     match signature_scope(state, signature_node) {
         Some(scope) => {
-            let function_id = state.next_function_id;
-            state.next_function_id += 1;
+            let function_id = body.value;
             state.function_ids.push(function_id);
             let locals_start = state.locals.len();
             let function_parameters = generic_parameters(state, signature);
