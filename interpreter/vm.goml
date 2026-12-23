@@ -139,8 +139,10 @@ struct FrameCallResult {
     error: string,
 }
 
+const UNMATCHABLE_MAP_HASH: u64 = 0;
+
 struct MapEntry {
-    hash: Option[u64],
+    hash: u64,
     key: Value,
     value: Value,
     generation: isize,
@@ -3691,7 +3693,7 @@ fn normalized_float_hash(bits: u64, width: isize) -> u64 {
     }
 }
 
-fn hash_value(state: VmState, value: Value) -> Result[Option[u64], string] {
+fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
     let hash = match value {
         Value::Local(LocalValue::Unit) => 3.to_u64(),
         Value::Local(LocalValue::Bool(value)) => if value {
@@ -3702,13 +3704,13 @@ fn hash_value(state: VmState, value: Value) -> Result[Option[u64], string] {
         Value::Local(LocalValue::Integer { bits, .. }) => hash_mix(11.to_u64(), bits),
         Value::Local(LocalValue::Float { bits, width }) => {
             if float_bits_nan(bits, width) {
-                return Result::Ok(Option::None)
+                return Result::Ok(UNMATCHABLE_MAP_HASH)
             }
             hash_mix(width.to_u64(), normalized_float_hash(bits, width))
         },
         Value::Local(LocalValue::Complex { real, imaginary, width }) => {
             if float_bits_nan(real, width / 2) || float_bits_nan(imaginary, width / 2) {
-                return Result::Ok(Option::None)
+                return Result::Ok(UNMATCHABLE_MAP_HASH)
             }
             hash_mix(
                 hash_mix(width.to_u64(), normalized_float_hash(real, width / 2)),
@@ -3730,17 +3732,15 @@ fn hash_value(state: VmState, value: Value) -> Result[Option[u64], string] {
             let mut result = hash_mix(17.to_u64(), elements.len().to_u64());
             let mut contains_nan = false;
             for element in elements {
-                match hash_value(state, element)? {
-                    Some(hash) => {
-                        result = hash_mix(result, hash);
-                    },
-                    None => {
-                        contains_nan = true;
-                    },
+                let hash = hash_value(state, element)?;
+                if hash == UNMATCHABLE_MAP_HASH {
+                    contains_nan = true;
+                } else {
+                    result = hash_mix(result, hash);
                 }
             }
             if contains_nan {
-                return Result::Ok(Option::None)
+                return Result::Ok(UNMATCHABLE_MAP_HASH)
             }
             result
         },
@@ -3758,7 +3758,11 @@ fn hash_value(state: VmState, value: Value) -> Result[Option[u64], string] {
         Value::Host { .. } => return Result::Err("hash of native value is not supported"),
         _ => return Result::Err("hash of unhashable type"),
     };
-    Result::Ok(Option::Some(hash))
+    if hash == UNMATCHABLE_MAP_HASH {
+        Result::Ok(1.to_u64())
+    } else {
+        Result::Ok(hash)
+    }
 }
 
 fn map_bucket(map: MapValue, hash: u64) -> isize {
@@ -3778,7 +3782,8 @@ fn grow_map_buckets(map: MapValue) -> () {
         map.buckets.push(-1)
     }
     for index in 0..map.entries.len() {
-        if let Some(hash) = map.entries[index].hash {
+        let hash = map.entries[index].hash;
+        if hash != UNMATCHABLE_MAP_HASH {
             let slot = map_bucket(map, hash);
             map.entries[index].next = map.buckets[slot];
             map.buckets[slot] = index;
@@ -3786,13 +3791,13 @@ fn grow_map_buckets(map: MapValue) -> () {
     }
 }
 
-fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: Option[u64]) -> Result[
+fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Result[
     (isize, isize),
     string,
 ] {
-    let Some(bits) = hash else {
+    if map.size == 0 || hash == UNMATCHABLE_MAP_HASH {
         return Result::Ok((-1, -1))
-    };
+    }
     if map.buckets.is_empty() {
         for index in 0..map.entries.len() {
             let entry = map.entries[index];
@@ -3802,7 +3807,7 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: Option[u64])
         }
         return Result::Ok((-1, -1))
     }
-    let mut index = map.buckets[map_bucket(map, bits)];
+    let mut index = map.buckets[map_bucket(map, hash)];
     let mut previous = -1;
     let mut visited = 0;
     while index >= 0 {
@@ -3840,7 +3845,7 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         return Result::Err("assignment to entry in nil map")
     }
     let hash = hash_value(state, key)?;
-    let map = checked_map(state, id)?;
+    let mut map = checked_map(state, id)?;
     let (index, _) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         map.entries[index].key = copy_value(key);
@@ -3850,12 +3855,13 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
     if map.size >= 4 && map.size >= map.buckets.len() {
         grow_map_buckets(map)
     }
-    let bucket = match hash {
-        Some(bits) if !map.buckets.is_empty() => map_bucket(map, bits),
-        _ => -1,
+    let bucket = if hash == UNMATCHABLE_MAP_HASH || map.buckets.is_empty() {
+        -1
+    } else {
+        map_bucket(map, hash)
     };
     let generation = map.generation + 1;
-    state.maps[id].generation = generation;
+    map.generation = generation;
     let entry = MapEntry {
         hash,
         key: copy_value(key),
@@ -3869,7 +3875,7 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
     };
     let slot = if map.free_head >= 0 {
         let index = map.free_head;
-        state.maps[id].free_head = map.entries[index].next;
+        map.free_head = map.entries[index].next;
         map.deleted[index / 64] &= ~(1.to_u64() << (index % 64));
         map.entries[index] = entry;
         index
@@ -3878,10 +3884,11 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
         map.entries.push(entry);
         index
     };
-    state.maps[id].size = map.size + 1;
+    map.size = map.size + 1;
     if bucket >= 0 {
         map.buckets[bucket] = slot;
     }
+    state.maps[id] = map;
     Result::Ok(())
 }
 
@@ -3890,19 +3897,17 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
     if id < 0 {
         return Result::Ok(())
     }
-    let map = checked_map(state, id)?;
+    let mut map = checked_map(state, id)?;
     let (index, previous) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         let next = map.entries[index].next;
         if previous >= 0 {
             map.entries[previous].next = next;
         } else if !map.buckets.is_empty() {
-            if let Some(bits) = hash {
-                map.buckets[map_bucket(map, bits)] = next;
-            }
+            map.buckets[map_bucket(map, hash)] = next;
         }
         map.entries[index] = MapEntry {
-            hash: Option::None,
+            hash: UNMATCHABLE_MAP_HASH,
             key: Value::Local(LocalValue::Unit),
             value: Value::Local(LocalValue::Unit),
             generation: 0,
@@ -3913,21 +3918,23 @@ fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
             map.deleted.push(0.to_u64())
         }
         map.deleted[word] |= 1.to_u64() << (index % 64);
-        state.maps[id].free_head = index;
-        state.maps[id].size = map.size - 1;
+        map.free_head = index;
+        map.size = map.size - 1;
+        state.maps[id] = map;
     }
     Result::Ok(())
 }
 
 fn clear_map(state: VmState, id: isize) -> Result[(), string] {
     if id >= 0 {
-        let map = checked_map(state, id)?;
+        let mut map = checked_map(state, id)?;
         if map.size > 0 {
             map.entries.clear();
             map.deleted.clear();
             map.buckets.clear();
-            state.maps[id].free_head = -1;
-            state.maps[id].size = 0;
+            map.free_head = -1;
+            map.size = 0;
+            state.maps[id] = map;
         }
     }
     Result::Ok(())
