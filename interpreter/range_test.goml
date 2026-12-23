@@ -19,6 +19,7 @@ fn matches_go126_for_range_functions() -> () {
 #[test]
 fn matches_go126_for_range_panics_and_goroutines() -> () {
     assert_matches_go("range_panic");
+    assert_matches_go("range_repeated");
     assert_matches_go("range_concurrent")
 }
 
