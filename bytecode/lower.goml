@@ -1025,6 +1025,7 @@ fn coerce_register(
         Result::Ok(source)
     } else if go_types::is_interface(builder.world, target_type)
         || go_types::assignable_types(builder.world, source_type, target_type) {
+        instantiate_interface_methods(builder, source_type, target_type)?;
         let target = new_register(builder, target_type);
         emit(builder, node, InstructionKind::Convert { target, source, type_id: target_type })?;
         Result::Ok(target)
@@ -1667,7 +1668,8 @@ fn function_for_selection(
         "method object has no interpreted template",
     )?;
     let source = builder.function_templates[template];
-    let arguments = receiver_type_arguments(builder, selection.receiver_type);
+    let receiver = method_receiver_type(builder, selection.object)?;
+    let arguments = copied_type_arguments(receiver_type_arguments(builder, receiver));
     for argument in instantiated_arguments(builder, node) {
         arguments.push(argument)
     }
@@ -1926,7 +1928,14 @@ fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[C
                 node,
             ) {
                 Ok(selection) => {
-                    let native_call = builder.object_native_calls[object.value];
+                    let selection = concrete_method_selection(builder, selection)?;
+                    let object = selection.object;
+                    let native_call = if object.value >= 0
+                        && object.value < builder.object_native_calls.len() {
+                        builder.object_native_calls[object.value]
+                    } else {
+                        Option::None
+                    };
                     if go_types::is_interface(
                         builder.world,
                         selection_receiver_type(builder, selection),
@@ -2071,7 +2080,7 @@ fn lower_method_receiver(
     object: go_types::ObjectId,
     selection_index: Vec[isize],
 ) -> Result[RegisterId, string] {
-    let expected = method_receiver_type(builder, object)?;
+    let expected = substitute_type(builder, method_receiver_type(builder, object)?);
     if selection_index.is_empty() {
         return Result::Err("method selection has an empty path")
     }
@@ -2208,6 +2217,7 @@ fn lower_conversion(builder: FunctionBuilder, node: syntax::NodeId, arguments: V
         return Result::Ok(Vec::from_array([emit_zero(builder, node, type_id)?]))
     }
     let source = lower_single_expression(builder, arguments[0])?;
+    instantiate_interface_methods(builder, builder.register_types[source.value], type_id)?;
     let target = new_register(builder, type_id);
     emit(builder, node, InstructionKind::Convert { target, source, type_id })?;
     Result::Ok(Vec::from_array([target]))
@@ -2827,6 +2837,7 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                 } else {
                     let target = new_register(builder, node_type(builder, node)?);
                     let type_expression = node_fact(builder, expression)?.type_expr;
+                    let selection = concrete_method_selection(builder, selection)?;
                     if go_types::is_interface(
                         builder.world,
                         selection_receiver_type(builder, selection),
@@ -5814,6 +5825,7 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
     if !diagnostics.is_empty() {
         return LowerResult { program: Option::None, diagnostics }
     }
+    let runtime_faults = runtime_fault_types(program.world);
     let object_functions: Vec[Option[FunctionId]] = option_slots(program.world.objects.len());
     let object_globals: Vec[Option[GlobalId]] = option_slots(program.world.objects.len());
     let literal_functions: HashMap[string, isize] = HashMap::new();
@@ -5998,7 +6010,6 @@ fn lower_with_verification(program: execution::ExecutionProgram, validate: bool)
             return LowerResult { program: Option::None, diagnostics }
         }
     }
-    let runtime_faults = runtime_fault_types(program.world);
     while object_functions.len() < program.world.objects.len() {
         object_functions.push(Option::None)
     }

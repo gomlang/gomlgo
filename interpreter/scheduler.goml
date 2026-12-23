@@ -247,33 +247,13 @@ fn scheduled_interface_invocation(
     arguments: Vec[Value],
     first_argument: isize,
 ) -> Result[ScheduledInvocation, string] {
-    let method_object = state.program.world.objects[method.value];
-    let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
-    let selection = go_types::lookup_field_or_method(
-        state.program.world,
-        dynamic_type,
-        true,
-        method_object.name,
-    ).ok_or("dynamic interface method was not found")?;
-    let function = state.program.object_functions[selection.object.value].ok_or(
-        "scheduled dynamic interface method " + method_object.name + " on "
-            + go_types::format_type(state.program.world, dynamic_type)
-            + " has no interpreted body",
+    let (function, values) = interface_method_arguments(
+        state,
+        method,
+        receiver,
+        arguments,
+        first_argument,
     )?;
-    let values = Vec::from_array(
-        [
-            method_expression_receiver(
-                state,
-                state.program.functions[function.value],
-                dynamic_value,
-                dynamic_type,
-                selection.index,
-            )?,
-        ],
-    );
-    for index in first_argument..arguments.len() {
-        values.push(arguments[index])
-    }
     Result::Ok(ScheduledInvocation { function, arguments: values, captures: Vec::new() })
 }
 

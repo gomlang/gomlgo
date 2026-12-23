@@ -1,0 +1,80 @@
+package bytecode;
+
+use gomlgo::checker;
+use gomlgo::types as go_types;
+
+fn may_have_generic_methods(world: go_types::World, source: go_types::TypeId) -> bool {
+    let value = match go_types::type_data(world, go_types::unalias(world, source)).kind {
+        go_types::TypeKind::Pointer { element } => go_types::unalias(world, element),
+        _ => go_types::unalias(world, source),
+    };
+    if let go_types::TypeKind::Named { type_args, .. } = go_types::type_data(world, value).kind {
+        if !type_args.is_empty() {
+            return true
+        }
+    }
+    if let go_types::TypeKind::Struct { fields } = go_types::type_data(
+        world,
+        go_types::underlying(world, value),
+    ).kind {
+        for field in fields {
+            if field.embedded {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn instantiate_interface_methods(
+    builder: FunctionBuilder,
+    source: go_types::TypeId,
+    target: go_types::TypeId,
+) -> Result[(), string] {
+    let world = builder.world;
+    if !go_types::is_interface(world, target) || !may_have_generic_methods(world, source) {
+        return Result::Ok(())
+    }
+    for method in go_types::method_set(world, source) {
+        let object = world.objects[method.object.value];
+        let go_types::TypeKind::Signature { receiver: Some(receiver), .. } = go_types::type_data(
+            world,
+            object.type_id,
+        ).kind else {
+            continue
+        };
+        let arguments = receiver_type_arguments(builder, receiver.type_id);
+        if !arguments.is_empty() && find_function_template(builder, method.object).is_some() {
+            let _ = instantiate_function(builder, method.object, arguments)?;
+        }
+    }
+    Result::Ok(())
+}
+
+fn concrete_method_selection(builder: FunctionBuilder, selection: checker::SelectionFact) -> Result[
+    checker::SelectionFact,
+    string,
+] {
+    if builder.type_parameters.is_empty() {
+        return Result::Ok(selection)
+    }
+    let world = builder.world;
+    let receiver_type = selection_receiver_type(builder, selection);
+    if receiver_type.value == selection.receiver_type.value {
+        return Result::Ok(selection)
+    }
+    let name = world.objects[selection.object.value].name;
+    let method = go_types::lookup_field_or_method(world, receiver_type, true, name).ok_or(
+        "instantiated receiver has no method " + name,
+    )?;
+    Result::Ok(
+        checker::SelectionFact {
+            node: selection.node,
+            receiver_type,
+            object: method.object,
+            type_id: world.objects[method.object.value].type_id,
+            index: method.index,
+            indirect: method.indirect,
+        },
+    )
+}

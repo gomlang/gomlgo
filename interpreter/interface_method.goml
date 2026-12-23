@@ -1,0 +1,89 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+struct InterfaceMethod {
+    function: bytecode::FunctionId,
+    index: Vec[isize],
+}
+
+fn interface_method_function(program: bytecode::BytecodeProgram, object: go_types::ObjectId) -> Option[
+    bytecode::FunctionId,
+] {
+    if object.value >= 0 && object.value < program.object_functions.len() {
+        if let Some(id) = program.object_functions[object.value] {
+            return Option::Some(id)
+        }
+    }
+    let world = program.world;
+    let method = go_types::get_object(world, object)?;
+    let node = method.node?;
+    let go_types::TypeKind::Signature { receiver: Some(receiver), .. } = go_types::type_data(
+        world,
+        method.type_id,
+    ).kind else {
+        return Option::None
+    };
+    for function in program.functions {
+        if function.name != method.name || function.parameters.is_empty() {
+            continue
+        }
+        let origin = world.objects[function.object.value];
+        if origin.owner.map(|owner| owner.value) == method.owner.map(|owner| owner.value)
+            && origin.node.map(|value| value.value) == Option::Some(node.value)
+            && go_types::identical(
+                world,
+                receiver.type_id,
+                function.locals[function.parameters[0].value].type_id,
+            ) {
+            return Option::Some(function.id)
+        }
+    }
+    Option::None
+}
+
+fn interface_method_arguments(
+    state: VmState,
+    method: go_types::ObjectId,
+    receiver: Value,
+    arguments: Vec[Value],
+    first_argument: isize,
+) -> Result[(bytecode::FunctionId, Vec[Value]), string] {
+    let (dynamic_type, value) = dynamic_method_receiver(receiver)?;
+    let key = (method.value, dynamic_type.value);
+    let target = match state.interface_methods[key] {
+        Some(target) => target,
+        None => {
+            let world = state.program.world;
+            let method = go_types::get_object(world, method).ok_or("invalid interface method")?;
+            let selection = go_types::lookup_field_or_method(world, dynamic_type, true, method.name).ok_or(
+                "dynamic interface method was not found",
+            )?;
+            let Some(function) = interface_method_function(state.program, selection.object) else {
+                return Result::Err(
+                    "dynamic interface method " + method.name + " on "
+                        + go_types::format_type(world, dynamic_type)
+                        + " has no interpreted body",
+                )
+            };
+            let target = InterfaceMethod { function, index: selection.index };
+            state.interface_methods[key] = target;
+            target
+        },
+    };
+    let values = Vec::with_capacity(arguments.len() - first_argument + 1);
+    values.push(
+        method_expression_receiver(
+            state,
+            state.program.functions[target.function.value],
+            value,
+            dynamic_type,
+            target.index,
+        )?,
+    );
+    for index in first_argument..arguments.len() {
+        values.push(arguments[index])
+    }
+    Result::Ok((target.function, values))
+}

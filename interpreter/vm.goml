@@ -218,6 +218,7 @@ struct VmState {
     native_slice_types: HashMap[isize, Option[go_types::TypeId]],
     native_channel_types: HashMap[string, Option[go_types::TypeId]],
     constant_values: HashMap[string, Vec[CachedConstant]],
+    interface_methods: HashMap[(isize, isize), InterfaceMethod],
     frame_slots: Vec[FrameSlots],
     false_value: Value,
     true_value: Value,
@@ -6026,33 +6027,13 @@ fn invoke_prepared(
             )
         },
         PreparedTarget::InterfaceMethod { method, receiver } => {
-            let method_object = state.program.world.objects[method.value];
-            let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
-            let selection = go_types::lookup_field_or_method(
-                state.program.world,
-                dynamic_type,
-                true,
-                method_object.name,
-            ).ok_or("dynamic interface method was not found")?;
-            let function = state.program.object_functions[selection.object.value].ok_or(
-                "direct dynamic interface method " + method_object.name + " on "
-                    + go_types::format_type(state.program.world, dynamic_type)
-                    + " has no interpreted body",
+            let (function, arguments) = interface_method_arguments(
+                state,
+                method,
+                receiver,
+                call.arguments,
+                0,
             )?;
-            let arguments = Vec::from_array(
-                [
-                    method_expression_receiver(
-                        state,
-                        state.program.functions[function.value],
-                        dynamic_value,
-                        dynamic_type,
-                        selection.index,
-                    )?,
-                ],
-            );
-            for argument in call.arguments {
-                arguments.push(argument)
-            }
             execute_function(
                 state,
                 function,
@@ -6119,7 +6100,6 @@ fn invoke_prepared(
                     )
                 },
                 FunctionTarget::InterfaceMethod(method) => {
-                    let method_object = state.program.world.objects[method.value];
                     let receiver = match value.receiver {
                         Some(receiver) => receiver.get(),
                         None => if call.arguments.is_empty() {
@@ -6133,32 +6113,13 @@ fn invoke_prepared(
                     } else {
                         1
                     };
-                    let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
-                    let selection = go_types::lookup_field_or_method(
-                        state.program.world,
-                        dynamic_type,
-                        true,
-                        method_object.name,
-                    ).ok_or("dynamic interface method was not found")?;
-                    let function = state.program.object_functions[selection.object.value].ok_or(
-                        "function-valued dynamic interface method " + method_object.name + " on "
-                            + go_types::format_type(state.program.world, dynamic_type)
-                            + " has no interpreted body",
+                    let (function, arguments) = interface_method_arguments(
+                        state,
+                        method,
+                        receiver,
+                        call.arguments,
+                        first_argument,
                     )?;
-                    let arguments = Vec::from_array(
-                        [
-                            method_expression_receiver(
-                                state,
-                                state.program.functions[function.value],
-                                dynamic_value,
-                                dynamic_type,
-                                selection.index,
-                            )?,
-                        ],
-                    );
-                    for index in first_argument..call.arguments.len() {
-                        arguments.push(call.arguments[index])
-                    }
                     execute_function(
                         state,
                         function,
@@ -9851,6 +9812,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         native_slice_types: HashMap::new(),
         native_channel_types: HashMap::new(),
         constant_values: HashMap::new(),
+        interface_methods: HashMap::new(),
         frame_slots: Vec::new(),
         false_value: Value::Local(LocalValue::Bool(false)),
         true_value: Value::Local(LocalValue::Bool(true)),
