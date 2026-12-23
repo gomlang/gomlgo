@@ -5,7 +5,8 @@ use std::testing;
 
 #[test]
 fn map_mutation_and_range_match_go() -> () {
-    assert_matches_go("map_mutation")
+    assert_matches_go("map_mutation");
+    assert_matches_go("map_growth")
 }
 
 #[test]
@@ -32,7 +33,17 @@ fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
         testing::assert_ok(map_delete(state, id, key));
     }
     testing::assert_eq(state.maps[id].entries.len(), 1);
-    testing::assert_eq(state.maps[id].buckets.len(), 0);
+    for head in state.maps[id].buckets {
+        testing::assert_eq(head, -1)
+    }
+    let slots = state.maps[id].buckets.len();
+    for index in 0..1000 {
+        let item = integer_value(index.to_u64(), 64, true);
+        testing::assert_ok(map_set(state, id, item, key));
+        testing::assert_ok(map_delete(state, id, item));
+    }
+    testing::assert_eq(state.maps[id].entries.len(), 1);
+    testing::assert_eq(state.maps[id].buckets.len(), slots);
     testing::assert_eq(testing::expect_ok(value_length(state, map), "map length failed"), 0);
     testing::assert_ok(map_set(state, id, key, key));
     testing::assert_ok(clear_map(state, id));
