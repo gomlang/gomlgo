@@ -1,0 +1,172 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+const SLICE_INDEX_VALUE: isize = 80;
+
+const SLICE_INDEX_PLACE: isize = 81;
+
+fn sequential_slice_operation(
+    world: go_types::World,
+    function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
+    block: bytecode::BasicBlock,
+    start: isize,
+) -> SequentialOperation {
+    if start + 3 >= block.instructions.len() {
+        return sequential_fallback()
+    }
+    let bytecode::InstructionKind::LocalPlace { target: base, local: slice } = block.instructions[start].kind else {
+        return sequential_fallback()
+    };
+    let (position, register) = match block.instructions[start + 1].kind {
+        bytecode::InstructionKind::Load { target, source } => {
+            if source.value != base.value || start + 4 >= block.instructions.len() {
+                return sequential_fallback()
+            };
+            (start + 2, target.value)
+        },
+        bytecode::InstructionKind::LocalPlace { .. } => (start + 1, -1),
+        _ => return sequential_fallback(),
+    };
+    let bytecode::InstructionKind::LocalPlace { target: index_place, local: index } = block.instructions[position].kind else {
+        return sequential_fallback()
+    };
+    let bytecode::InstructionKind::Load { target: operand, source } = block.instructions[position
+        + 1].kind else {
+        return sequential_fallback()
+    };
+    if source.value != index_place.value || !sequential_integer_local(uses, index) {
+        return sequential_fallback()
+    }
+    let end = position + 3;
+    let (kind, target) = match block.instructions[position + 2].kind {
+        bytecode::InstructionKind::IndexValue { target, base, index, ok: None } => {
+            if register < 0 || base.value != register || index.value != operand.value
+                || !uses_within(uses.registers, register, block.id.value, start, end, false) {
+                return sequential_fallback()
+            };
+            (SLICE_INDEX_VALUE, target.value)
+        },
+        bytecode::InstructionKind::IndexPlace { target, base: indexed, index } => {
+            if position != start + 1 || indexed.value != base.value || index.value != operand.value {
+                return sequential_fallback()
+            };
+            (SLICE_INDEX_PLACE, target.value)
+        },
+        _ => return sequential_fallback(),
+    };
+    if slice.value < 0 || slice.value >= function.locals.len()
+        || !uses_within(uses.places, base.value, block.id.value, start, end, false)
+        || !uses_within(uses.places, index_place.value, block.id.value, start, end, false)
+        || !uses_within(uses.registers, operand.value, block.id.value, start, end, false) {
+        return sequential_fallback()
+    }
+    let type_id = go_types::underlying(world, function.locals[slice.value].type_id);
+    let go_types::TypeKind::Slice { .. } = go_types::type_data(world, type_id).kind else {
+        return sequential_fallback()
+    };
+    SequentialOperation { kind, place: slice.value, source: index.value, target }
+}
+
+fn set_indexed_slice_place(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::PlaceId,
+    slice: SliceValue,
+    index: isize,
+) -> Result[(), string] {
+    if index < 0 || index >= slice.length {
+        return Result::Err(f"index out of range [{index}] with length {slice.length}")
+    }
+    let backing = slice.backing.ok_or("index of nil slice")?;
+    let index = slice.offset + index;
+    match element_storage(state.memory, backing) {
+        Some(storage) => set_element_place(frame, target, backing, storage, index),
+        None => set_place(frame, target, RuntimePlace::Local(index_place(backing, index))),
+    }
+}
+
+fn load_indexed_slice(
+    state: VmState,
+    frame: Frame,
+    target: bytecode::RegisterId,
+    slice: SliceValue,
+    index: isize,
+) -> Result[(), string] {
+    if index < 0 || index >= slice.length {
+        return Result::Err(f"index out of range [{index}] with length {slice.length}")
+    }
+    let backing = slice.backing.ok_or("index of nil slice")?;
+    let index = slice.offset + index;
+    match element_storage(state.memory, backing) {
+        Some(storage) => load_element_register(state, frame, target, storage, index),
+        None => set_register(
+            frame,
+            target,
+            borrow_place(state.memory, index_place(backing, index))?,
+        ),
+    }
+}
+
+fn execute_fast_slice(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    start: isize,
+    operation: SequentialOperation,
+) -> string {
+    let store = operation.kind == SLICE_INDEX_PLACE;
+    let count = if store {
+        4
+    } else {
+        5
+    };
+    let step_error = count_sequential_steps(state, frame, block, start, count);
+    if step_error != "" {
+        return step_error
+    }
+    let Value::Local(LocalValue::Slice(slice)) = cell_value(
+        state.memory,
+        frame.locals[operation.place],
+    ) else {
+        return sequential_error_at(
+            state,
+            frame,
+            block.instructions[start + count - 1].location,
+            "index of non-slice value",
+        )
+    };
+    let result = match sequential_integer_local_index(frame, operation.source) {
+        Ok(index) => if store {
+            set_indexed_slice_place(
+                state,
+                frame,
+                bytecode::place_id(operation.target),
+                slice,
+                index,
+            )
+        } else {
+            load_indexed_slice(state, frame, bytecode::register_id(operation.target), slice, index)
+        },
+        Err(message) => Result::Err(message),
+    };
+    let result = match result {
+        Err(message) if store && runtime_fault(message) => set_place(
+            frame,
+            bytecode::place_id(operation.target),
+            RuntimePlace::Fault(message),
+        ),
+        _ => result,
+    };
+    match result {
+        Ok(()) => "",
+        Err(message) => sequential_error_at(
+            state,
+            frame,
+            block.instructions[start + count - 1].location,
+            message,
+        ),
+    }
+}

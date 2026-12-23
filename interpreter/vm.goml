@@ -1495,6 +1495,10 @@ fn sequential_operation(
         if bool_slice_operation.kind != 0 {
             return bool_slice_operation
         }
+        let slice_operation = sequential_slice_operation(world, function, uses, block, index);
+        if slice_operation.kind != 0 {
+            return slice_operation
+        }
         let super_operation = sequential_super_operation(
             world,
             function,
@@ -4767,17 +4771,13 @@ fn set_indexed_runtime_place(
         }
     }
     match borrow_place(state.memory, base) {
-        Ok(Value::Local(LocalValue::Slice(slice))) => {
-            if index < 0 || index >= slice.length {
-                return Result::Err(f"index out of range [{index}] with length {slice.length}")
-            }
-            let backing = slice.backing.ok_or("index of nil slice")?;
-            let index = slice.offset + index;
-            match element_storage(state.memory, backing) {
-                Some(storage) => set_element_place(frame, target, backing, storage, index),
-                None => set_place(frame, target, RuntimePlace::Local(index_place(backing, index))),
-            }
-        },
+        Ok(Value::Local(LocalValue::Slice(slice))) => set_indexed_slice_place(
+            state,
+            frame,
+            target,
+            slice,
+            index,
+        ),
         Ok(Value::Local(LocalValue::Aggregate { elements, .. })) if index < 0
             || index >= elements.len() => {
             Result::Err(f"index out of range [{index}] with length {elements.len()}")
@@ -9663,6 +9663,13 @@ fn execute_function(
                         operation.target % 2 != 0,
                         operation.target / 2,
                     ),
+                    SLICE_INDEX_VALUE | SLICE_INDEX_PLACE => execute_fast_slice(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
+                        operation,
+                    ),
                     _ => execute_fast_bool_slice_loop(
                         state,
                         frame,
@@ -9676,7 +9683,8 @@ fn execute_function(
                     35 => 4,
                     36 => 5,
                     37 => 6,
-                    38 => 5,
+                    38 | SLICE_INDEX_VALUE => 5,
+                    SLICE_INDEX_PLACE => 4,
                     39 => 6,
                     40 | 41 | 43 => 5,
                     42 => 6,
