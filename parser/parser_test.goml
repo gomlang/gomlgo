@@ -484,3 +484,27 @@ fn recovers_parameter_types_at_expression_delimiters() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn distinguishes_channel_types_from_receives_of_conversions() -> () {
+    for expression in[
+        "<-chan int(c)",
+        "<-chan<- int(c)",
+        "<-chan int(c)[0]",
+        "(<-chan int)(c)",
+        "<-chan<-chan int",
+        "<-chan<-chan<-chan int",
+        "<- <-c",
+    ] {
+        assert_expression_matches(expression)
+    }
+}
+
+#[test]
+fn reports_ambiguous_channel_arrows_at_the_arrow() -> () {
+    for expression in["<-chan<-T", "<-chan<-[n]int", "<- <-chan T", "<-chan<- <-chan T"] {
+        let source = "package p\nvar _ = " + expression + "\n";
+        assert_acceptance_matches(source);
+        assert_streamed_diagnostics(source)
+    }
+}
