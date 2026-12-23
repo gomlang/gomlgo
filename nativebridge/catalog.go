@@ -10,6 +10,7 @@ import (
 	"io"
 	"io/fs"
 	"math"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path"
@@ -249,6 +250,9 @@ var catalogFunctions = map[string]map[string]any{
 		"Tan":             math.Tan,
 		"Trunc":           math.Trunc,
 	},
+	"net/netip": {
+		"MustParseAddr": netip.MustParseAddr,
+	},
 	"os": {
 		"Environ":      os.Environ,
 		"Executable":   ProgramExecutable,
@@ -370,11 +374,13 @@ var catalogFunctions = map[string]map[string]any{
 		"Kill": syscall.Kill,
 	},
 	"time": {
-		"After": time.After,
-		"Now":   time.Now,
-		"Since": time.Since,
-		"Sleep": time.Sleep,
-		"Until": time.Until,
+		"After":         time.After,
+		"Now":           time.Now,
+		"ParseDuration": time.ParseDuration,
+		"Unix":          time.Unix,
+		"Since":         time.Since,
+		"Sleep":         time.Sleep,
+		"Until":         time.Until,
 	},
 }
 
@@ -568,6 +574,8 @@ func catalogType(importPath string, name string) any {
 		return bytes.Buffer{}
 	case "bytes\x00Reader":
 		return bytes.Reader{}
+	case "net/netip\x00Addr":
+		return netip.Addr{}
 	case "os\x00File":
 		return os.File{}
 	case "os\x00LinkError":

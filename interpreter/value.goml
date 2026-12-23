@@ -36,6 +36,12 @@ pub struct NativeChannelInvocation {
     pub value: HostValueRef,
 }
 
+#[go_ffi("gomlgo/nativebridge", "EqualValues")]
+extern fn equal_native_values(left: HostValueRef, right: HostValueRef) -> (bool, string);
+
+#[go_ffi("gomlgo/nativebridge", "HashValue")]
+extern fn hash_native_value(value: HostValueRef) -> (u64, string);
+
 #[go_ffi("gomlgo/nativebridge", "CloneValue")]
 extern fn clone_host_value(value: HostValueRef) -> HostValueRef;
 
@@ -758,7 +764,12 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
                 && channel_element_type(world, right_type).is_ok() {
                 Result::Ok(same_native_channel(left, right))
             } else {
-                Result::Err("values are not comparable")
+                let (equal, message) = equal_native_values(left, right);
+                if message == "" {
+                    Result::Ok(equal)
+                } else {
+                    Result::Err(message)
+                }
             }
         },
         (Value::Host { type_id, value }, Value::Local(LocalValue::Channel(id))) | (

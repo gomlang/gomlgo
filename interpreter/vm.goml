@@ -3411,7 +3411,24 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         Value::Interface { dynamic_type: Some(_), value: None, .. } => return Result::Err(
             "interface value is missing",
         ),
-        Value::Host { .. } => return Result::Err("hash of native value is not supported"),
+        Value::Host { type_id, value } => {
+            if native_value_nil(value) {
+                let world = state.program.world;
+                match go_types::type_data(world, go_types::underlying(world, type_id)).kind {
+                    go_types::TypeKind::Pointer { .. } => return Result::Ok(13.to_u64()),
+                    go_types::TypeKind::Chan { .. } => return Result::Ok(
+                        hash_mix(19.to_u64(), (-1).to_u64()),
+                    ),
+                    go_types::TypeKind::Interface { .. } => return Result::Ok(23.to_u64()),
+                    _ => {},
+                }
+            }
+            let (hash, message) = hash_native_value(value);
+            if message != "" {
+                return Result::Err(message)
+            }
+            return Result::Ok(hash)
+        },
         _ => return Result::Err("hash of unhashable type"),
     };
     if hash == UNMATCHABLE_MAP_HASH {
