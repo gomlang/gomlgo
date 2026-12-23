@@ -170,15 +170,15 @@ fn map_iterator_skips_replacements_after_delete_and_clear() -> () {
         "missing first entry",
     );
     testing::assert_ok(map_delete(state, handle, entry.0));
-    testing::assert_ok(map_delete(state, handle, entry.1));
-    testing::assert_ok(map_set(state, handle, entry.0, entry.1));
+    testing::assert_ok(map_delete(state, handle, entry.1.value()));
+    testing::assert_ok(map_set(state, handle, entry.0, entry.1.value()));
     testing::assert(
         testing::expect_ok(map_iterator_next(state, frame, first), "next failed").is_none(),
     );
     testing::assert(frame.map_iterators[first].map.is_none());
     let second = testing::expect_ok(new_map_iterator(state, frame, 0, handle), "iterator failed");
     testing::assert_ok(clear_map(state, handle));
-    testing::assert_ok(map_set(state, handle, entry.0, entry.1));
+    testing::assert_ok(map_set(state, handle, entry.0, entry.1.value()));
     testing::assert(
         testing::expect_ok(map_iterator_next(state, frame, second), "next failed").is_none(),
     );
@@ -264,13 +264,16 @@ fn scalar_map_keys_keep_the_full_integer_and_presence_flag() -> () {
         testing::assert_ok(map_set(state, handle, value, value))
     }
     for bits in keys {
-        let key = IntegerMapKey { bits, code };
+        let key = IntegerMapOperand { bits, code };
         let (value, found) = testing::expect_ok(
             map_lookup(state, handle, key, int_type),
             "lookup failed",
         );
         testing::assert(found);
-        testing::assert_eq(testing::expect_ok(integer_bits(value), "integer expected").0, bits);
+        testing::assert_eq(
+            testing::expect_ok(integer_bits(value.value()), "integer expected").0,
+            bits,
+        );
         testing::assert_ok(map_delete(state, handle, key));
         let (_, present) = testing::expect_ok(
             map_lookup(state, handle, integer_value(bits, 64, true), int_type),
@@ -284,4 +287,36 @@ fn scalar_map_keys_keep_the_full_integer_and_presence_flag() -> () {
 fn integer_map_updates_and_deletes_preserve_key_semantics() -> () {
     assert_matches_go("map_update_keys");
     assert_matches_go("map_delete_keys")
+}
+
+#[test]
+fn integer_map_values_preserve_reads_across_updates_and_release_deleted_references() -> () {
+    assert_matches_go("map_value_snapshots");
+    let (state, handle, _) = new_test_int_map();
+    let int_type = testing::expect_some(
+        go_types::basic_type(state.program.world, "int"),
+        "missing int",
+    );
+    let code = scalar_layout_code(
+        ScalarLayout { kind: ScalarKind::Integer, width: 64, signed: true },
+    );
+    let key = integer_value(1.to_u64(), 64, true);
+    testing::assert_ok(map_set(state, handle, key, IntegerMapOperand { bits: 7.to_u64(), code }));
+    let snapshot = testing::expect_ok(map_lookup(state, handle, key, int_type), "lookup failed").0.value();
+    testing::assert_ok(map_set(state, handle, key, IntegerMapOperand { bits: 45.to_u64(), code }));
+    let updated = testing::expect_ok(map_lookup(state, handle, key, int_type), "lookup failed").0.value();
+    testing::assert_eq(
+        testing::expect_ok(integer_bits(snapshot), "integer snapshot expected").0,
+        7.to_u64(),
+    );
+    testing::assert_eq(
+        testing::expect_ok(integer_bits(updated), "integer result expected").0,
+        45.to_u64(),
+    );
+    testing::assert_ok(map_delete(state, handle, key));
+    let entry = testing::expect_some(handle, "missing map").get().entries[0];
+    match (entry.key, entry.value.stored) {
+        (Value::Local(LocalValue::Unit), Value::Local(LocalValue::Unit)) => {},
+        _ => testing::fail("deleted slot retains map data"),
+    }
 }
