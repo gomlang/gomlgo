@@ -270,6 +270,8 @@ struct SequentialLoopOperation {
 }
 
 struct SequentialProgram {
+    scalar_registers: Vec[Vec[ScalarLayout]],
+    scalar_locals: Vec[Vec[ScalarLayout]],
     operations: Vec[Vec[Vec[SequentialOperation]]],
     loops: Vec[SequentialLoopOperation],
 }
@@ -625,30 +627,9 @@ fn sequential_boolean_register(
     }
 }
 
-fn sequential_integer_local(
-    world: go_types::World,
-    function: bytecode::BytecodeFunction,
-    local: bytecode::LocalId,
-) -> bool {
-    if local.value < 0 || local.value >= function.locals.len() || !function_has_back_edge(function)
-        || !scalar_local_safe(function, local.value) {
-        false
-    } else {
-        match basic_kind(world, function.locals[local.value].type_id) {
-            Some(kind) => integer_layout(kind).is_some(),
-            None => false,
-        }
-    }
-}
-
-fn sequential_scalar_local(
-    world: go_types::World,
-    function: bytecode::BytecodeFunction,
-    local: bytecode::LocalId,
-) -> bool {
-    local.value >= 0 && local.value < function.locals.len()
-        && scalar_local_safe(function, local.value)
-        && scalar_layout(world, function.locals[local.value].type_id).width > 0
+fn sequential_integer_local(uses: FunctionUses, local: bytecode::LocalId) -> bool {
+    local.value >= 0 && local.value < uses.scalar_locals.len()
+        && uses.scalar_locals[local.value].width > 1
 }
 
 fn sequential_bool_slice_local(
@@ -656,7 +637,7 @@ fn sequential_bool_slice_local(
     function: bytecode::BytecodeFunction,
     local: bytecode::LocalId,
 ) -> bool {
-    if local.value < 0 || local.value >= function.locals.len() || !function_has_back_edge(function) {
+    if local.value < 0 || local.value >= function.locals.len() {
         return false
     }
     match go_types::type_data(
@@ -678,6 +659,7 @@ fn sequential_fallback() -> SequentialOperation {
 fn sequential_single_operation(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
     current: bytecode::Instruction,
 ) -> SequentialOperation {
     match current.kind {
@@ -740,7 +722,8 @@ fn sequential_single_operation(
         },
         bytecode::InstructionKind::CloneLocal { local } if local.value >= 0
             && local.value < function.locals.len() => SequentialOperation {
-            kind: if sequential_scalar_local(world, function, local) {
+            kind: if local.value < uses.scalar_locals.len()
+                && uses.scalar_locals[local.value].width > 0 {
                 47
             } else {
                 30
@@ -756,6 +739,7 @@ fn sequential_single_operation(
 fn sequential_super_operation(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
     block: bytecode::BasicBlock,
     index: isize,
     constant_index: isize,
@@ -773,7 +757,7 @@ fn sequential_super_operation(
         },
         _ => return sequential_fallback(),
     };
-    if !sequential_integer_local(world, function, left_local)
+    if !sequential_integer_local(uses, left_local)
         || !sequential_integer_register(world, function, left) {
         return sequential_fallback()
     }
@@ -800,33 +784,37 @@ fn sequential_super_operation(
                     bytecode::InstructionKind::Store { target: store, value } if store.value
                         == left_place.value
                         && value.value == target.value => {
-                        let fast = sequential_register_unused_outside(
-                            function,
-                            block,
+                        let fast = uses_within(
+                            uses.registers,
+                            left.value,
+                            block.id.value,
                             index,
                             index + 5,
-                            left.value,
+                            false,
                         )
-                            && sequential_register_unused_outside(
-                                function,
-                                block,
-                                index,
-                                index + 5,
+                            && uses_within(
+                                uses.registers,
                                 right.value,
-                            )
-                            && sequential_register_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 5,
+                                false,
+                            )
+                            && uses_within(
+                                uses.registers,
                                 target.value,
-                            )
-                            && sequential_place_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 5,
+                                false,
+                            )
+                            && uses_within(
+                                uses.places,
                                 left_place.value,
+                                block.id.value,
+                                index,
+                                index + 5,
+                                false,
                             );
                         let jump = if fast && index + 5 == block.instructions.len() {
                             sequential_direct_jump_target(block)
@@ -860,36 +848,26 @@ fn sequential_super_operation(
                     _ => {},
                 }
             }
-            let fast = sequential_register_unused_outside(
-                function,
-                block,
+            let fast = uses_within(
+                uses.registers,
+                left.value,
+                block.id.value,
                 index,
                 index + 4,
-                left.value,
+                false,
             )
-                && sequential_register_unused_outside(
-                    function,
-                    block,
-                    index,
-                    index + 4,
-                    right.value,
-                )
-                && sequential_place_unused_outside(
-                    function,
-                    block,
-                    index,
-                    index + 4,
+                && uses_within(uses.registers, right.value, block.id.value, index, index + 4, false)
+                && uses_within(
+                    uses.places,
                     left_place.value,
+                    block.id.value,
+                    index,
+                    index + 4,
+                    false,
                 );
             let binary_kind = sequential_binary_kind(op);
             if fast && binary_kind >= 12 && index + 4 == block.instructions.len()
-                && sequential_register_unused_outside_current_terminator(
-                    function,
-                    block,
-                    index,
-                    index + 4,
-                    target.value,
-                ) {
+                && uses_within(uses.registers, target.value, block.id.value, index, index + 4, true) {
                 match sequential_direct_branch_targets(block, target) {
                     Some((then_target, else_target)) => return SequentialOperation {
                         kind: 45,
@@ -913,8 +891,7 @@ fn sequential_super_operation(
             }
         },
         bytecode::InstructionKind::LocalPlace { target: right_place, local: right_local } => {
-            if index + 4 >= block.instructions.len()
-                || !sequential_integer_local(world, function, right_local) {
+            if index + 4 >= block.instructions.len() || !sequential_integer_local(uses, right_local) {
                 return sequential_fallback()
             }
             let right = match block.instructions[index + 3].kind {
@@ -944,40 +921,45 @@ fn sequential_super_operation(
                         && value.value == target.value => {
                         let fast = (op == bytecode::BinaryOp::Add
                             || op == bytecode::BinaryOp::Subtract)
-                            && sequential_register_unused_outside(
-                                function,
-                                block,
-                                index,
-                                index + 6,
+                            && uses_within(
+                                uses.registers,
                                 left.value,
-                            )
-                            && sequential_register_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 6,
+                                false,
+                            )
+                            && uses_within(
+                                uses.registers,
                                 right.value,
-                            )
-                            && sequential_register_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 6,
+                                false,
+                            )
+                            && uses_within(
+                                uses.registers,
                                 target.value,
-                            )
-                            && sequential_place_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 6,
+                                false,
+                            )
+                            && uses_within(
+                                uses.places,
                                 left_place.value,
-                            )
-                            && sequential_place_unused_outside(
-                                function,
-                                block,
+                                block.id.value,
                                 index,
                                 index + 6,
+                                false,
+                            )
+                            && uses_within(
+                                uses.places,
                                 right_place.value,
+                                block.id.value,
+                                index,
+                                index + 6,
+                                false,
                             );
                         let binary_kind = sequential_binary_kind(op);
                         let jump = if fast && index + 6 == block.instructions.len() {
@@ -1004,33 +986,30 @@ fn sequential_super_operation(
                     _ => {},
                 }
             }
-            let fast = sequential_register_unused_outside(
-                function,
-                block,
+            let fast = uses_within(
+                uses.registers,
+                left.value,
+                block.id.value,
                 index,
                 index + 5,
-                left.value,
+                false,
             )
-                && sequential_register_unused_outside(
-                    function,
-                    block,
-                    index,
-                    index + 5,
-                    right.value,
-                )
-                && sequential_place_unused_outside(
-                    function,
-                    block,
-                    index,
-                    index + 5,
+                && uses_within(uses.registers, right.value, block.id.value, index, index + 5, false)
+                && uses_within(
+                    uses.places,
                     left_place.value,
-                )
-                && sequential_place_unused_outside(
-                    function,
-                    block,
+                    block.id.value,
                     index,
                     index + 5,
+                    false,
+                )
+                && uses_within(
+                    uses.places,
                     right_place.value,
+                    block.id.value,
+                    index,
+                    index + 5,
+                    false,
                 );
             SequentialOperation {
                 kind: if fast {
@@ -1045,272 +1024,6 @@ fn sequential_super_operation(
         },
         _ => sequential_fallback(),
     }
-}
-
-fn sequential_register_vector_contains(values: Vec[bytecode::RegisterId], register: isize) -> bool {
-    for value in values {
-        if value.value == register {
-            return true
-        }
-    }
-    false
-}
-
-fn sequential_optional_register_contains(value: Option[bytecode::RegisterId], register: isize) -> bool {
-    match value {
-        Some(value) => value.value == register,
-        None => false,
-    }
-}
-
-fn sequential_call_target_uses_register(target: bytecode::CallTarget, register: isize) -> bool {
-    match target {
-        bytecode::CallTarget::Method { function: _, receiver } | bytecode::CallTarget::InterfaceMethod {
-            method: _,
-            receiver,
-        } | bytecode::CallTarget::NativeMethod { call: _, receiver } | bytecode::CallTarget::Dynamic(receiver) => receiver.value
-            == register,
-        _ => false,
-    }
-}
-
-fn sequential_aggregate_uses_register(elements: Vec[bytecode::AggregateElement], register: isize) -> bool {
-    for element in elements {
-        if element.value.value == register {
-            return true
-        }
-    }
-    false
-}
-
-fn sequential_select_uses_register(cases: Vec[bytecode::SelectCase], register: isize) -> bool {
-    for selected in cases {
-        let used = match selected.operation {
-            bytecode::SelectOperation::Send { channel, value } => channel.value == register
-                || value.value == register,
-            bytecode::SelectOperation::Receive { channel, value: _, ok: _ } => channel.value
-                == register,
-            bytecode::SelectOperation::Default => false,
-        };
-        if used || sequential_register_vector_contains(selected.arguments, register) {
-            return true
-        }
-    }
-    false
-}
-
-fn sequential_instruction_uses_register(instruction: bytecode::Instruction, register: isize) -> bool {
-    match instruction.kind {
-        bytecode::InstructionKind::Constant { .. } | bytecode::InstructionKind::Zero { .. } | bytecode::InstructionKind::LocalPlace {
-            ..,
-        } | bytecode::InstructionKind::GlobalPlace { .. } | bytecode::InstructionKind::NativeGlobalLoad {
-            ..,
-        } | bytecode::InstructionKind::FieldPlace { .. } | bytecode::InstructionKind::Load { .. } | bytecode::InstructionKind::AddressOf {
-            ..,
-        } | bytecode::InstructionKind::RenewLocal { .. } | bytecode::InstructionKind::CloneLocal {
-            ..,
-        } | bytecode::InstructionKind::Recover { .. } | bytecode::InstructionKind::RangeStart { .. } | bytecode::InstructionKind::RangeEnter {
-            ..,
-        } | bytecode::InstructionKind::RangeYield { .. } | bytecode::InstructionKind::RangeEnd {
-            ..,
-        } => false,
-        bytecode::InstructionKind::Move { target: _, source } | bytecode::InstructionKind::Copy {
-            target: _,
-            source,
-        } | bytecode::InstructionKind::Convert { target: _, source, type_id: _ } | bytecode::InstructionKind::TypeAssert {
-            target: _,
-            ok: _,
-            source,
-            type_id: _,
-        } | bytecode::InstructionKind::FieldValue { target: _, base: source, index: _ } => source.value
-            == register,
-        bytecode::InstructionKind::IndexPlace { target: _, base: _, index } | bytecode::InstructionKind::DereferencePlace {
-            target: _,
-            pointer: index,
-        } | bytecode::InstructionKind::Store { target: _, value: index } | bytecode::InstructionKind::Unary {
-            target: _,
-            op: _,
-            operand: index,
-        } => index.value == register,
-        bytecode::InstructionKind::Binary { target: _, op: _, left, right } | bytecode::InstructionKind::IndexValue {
-            target: _,
-            base: left,
-            index: right,
-            ok: _,
-        } => {
-            left.value == register || right.value == register
-        },
-        bytecode::InstructionKind::MakeAggregate { target: _, type_id: _, elements, length: _ } => {
-            sequential_aggregate_uses_register(elements, register)
-        },
-        bytecode::InstructionKind::DecodeRune { rune: _, width: _, source, offset } => source.value
-            == register
-            || offset.value == register,
-        bytecode::InstructionKind::SliceValue { target: _, base, low, high, maximum } => base.value
-            == register
-            || sequential_optional_register_contains(low, register)
-            || sequential_optional_register_contains(high, register)
-            || sequential_optional_register_contains(maximum, register),
-        bytecode::InstructionKind::SlicePlace {
-            target: _,
-            base: _,
-            element_type: _,
-            low,
-            high,
-            maximum,
-        } => sequential_optional_register_contains(low, register)
-            || sequential_optional_register_contains(high, register)
-            || sequential_optional_register_contains(maximum, register),
-        bytecode::InstructionKind::Allocate { target: _, type_id: _, value } | bytecode::InstructionKind::MakeMap {
-            target: _,
-            type_id: _,
-            capacity: value,
-        } | bytecode::InstructionKind::MakeInterfaceMethodValue {
-            target: _,
-            method: _,
-            receiver: value,
-        } => sequential_optional_register_contains(value, register),
-        bytecode::InstructionKind::MakeSlice { target: _, type_id: _, length, capacity } | bytecode::InstructionKind::Send {
-            channel: length,
-            value: capacity,
-        } | bytecode::InstructionKind::MapDelete { map: length, key: capacity } => length.value
-            == register
-            || capacity.value == register,
-        bytecode::InstructionKind::MakeChannel { target: _, type_id: _, capacity } | bytecode::InstructionKind::MakeMethodValue {
-            target: _,
-            function: _,
-            receiver: capacity,
-        } | bytecode::InstructionKind::MapIterInit { target: _, map: capacity } | bytecode::InstructionKind::Receive {
-            value: _,
-            ok: _,
-            channel: capacity,
-        } | bytecode::InstructionKind::Close { channel: capacity } | bytecode::InstructionKind::Panic {
-            value: capacity,
-        } => capacity.value == register,
-        bytecode::InstructionKind::MakeClosure { .. } | bytecode::InstructionKind::MakeMethodExpression {
-            ..,
-        } => false,
-        bytecode::InstructionKind::Call { results: _, target, arguments, variadic: _ } | bytecode::InstructionKind::Defer {
-            target,
-            arguments,
-            variadic: _,
-        } | bytecode::InstructionKind::RangeDefer { target, arguments, .. } | bytecode::InstructionKind::Spawn {
-            target,
-            arguments,
-            variadic: _,
-        } => {
-            sequential_call_target_uses_register(target, register)
-                || sequential_register_vector_contains(arguments, register)
-        },
-        bytecode::InstructionKind::MapSet { map, key, value } => map.value == register
-            || key.value == register
-            || value.value == register,
-        bytecode::InstructionKind::MapIterNext { key: _, value: _, ok: _, iterator } => iterator.value
-            == register,
-        bytecode::InstructionKind::Select { chosen: _, cases } => {
-            sequential_select_uses_register(cases, register)
-        },
-    }
-}
-
-fn sequential_instruction_uses_place(instruction: bytecode::Instruction, place: isize) -> bool {
-    match instruction.kind {
-        bytecode::InstructionKind::FieldPlace { target: _, base, index: _ } | bytecode::InstructionKind::IndexPlace {
-            target: _,
-            base,
-            index: _,
-        } | bytecode::InstructionKind::SlicePlace {
-            target: _,
-            base,
-            element_type: _,
-            low: _,
-            high: _,
-            maximum: _,
-        } => base.value == place,
-        bytecode::InstructionKind::Load { target: _, source } | bytecode::InstructionKind::AddressOf {
-            target: _,
-            source,
-        } => source.value == place,
-        bytecode::InstructionKind::Store { target, value: _ } => target.value == place,
-        _ => false,
-    }
-}
-
-fn sequential_terminator_uses_register(terminator: bytecode::Terminator, register: isize) -> bool {
-    match terminator.kind {
-        bytecode::TerminatorKind::Jump { target: _, arguments } | bytecode::TerminatorKind::Return {
-            values: arguments,
-        } => {
-            sequential_register_vector_contains(arguments, register)
-        },
-        bytecode::TerminatorKind::Branch {
-            condition,
-            then_target: _,
-            then_arguments,
-            else_target: _,
-            else_arguments,
-        } => condition.value == register
-            || sequential_register_vector_contains(then_arguments, register)
-            || sequential_register_vector_contains(else_arguments, register),
-        bytecode::TerminatorKind::Switch { value, arms, default_target: _, default_arguments } => {
-            if value.value == register
-                || sequential_register_vector_contains(default_arguments, register) {
-                return true
-            }
-            for arm in arms {
-                if sequential_register_vector_contains(arm.comparisons, register)
-                    || sequential_register_vector_contains(arm.arguments, register) {
-                    return true
-                }
-            }
-            false
-        },
-        bytecode::TerminatorKind::Unreachable => false,
-    }
-}
-
-fn sequential_register_unused_outside(
-    function: bytecode::BytecodeFunction,
-    block: bytecode::BasicBlock,
-    start: isize,
-    end: isize,
-    register: isize,
-) -> bool {
-    sequential_register_unused_outside_with_terminator(function, block, start, end, register, false)
-}
-
-fn sequential_register_unused_outside_current_terminator(
-    function: bytecode::BytecodeFunction,
-    block: bytecode::BasicBlock,
-    start: isize,
-    end: isize,
-    register: isize,
-) -> bool {
-    sequential_register_unused_outside_with_terminator(function, block, start, end, register, true)
-}
-
-fn sequential_register_unused_outside_with_terminator(
-    function: bytecode::BytecodeFunction,
-    block: bytecode::BasicBlock,
-    start: isize,
-    end: isize,
-    register: isize,
-    skip_current_terminator: bool,
-) -> bool {
-    for candidate in function.blocks {
-        for offset in 0..candidate.instructions.len() {
-            let inside = candidate.id.value == block.id.value && offset >= start && offset < end;
-            if !inside
-                && sequential_instruction_uses_register(candidate.instructions[offset], register) {
-                return false
-            }
-        }
-        if !(skip_current_terminator && candidate.id.value == block.id.value)
-            && sequential_terminator_uses_register(candidate.terminator, register) {
-            return false
-        }
-    }
-    true
 }
 
 fn sequential_direct_branch_targets(block: bytecode::BasicBlock, register: bytecode::RegisterId) -> Option[
@@ -1338,27 +1051,10 @@ fn sequential_direct_jump_target(block: bytecode::BasicBlock) -> Option[isize] {
     }
 }
 
-fn sequential_place_unused_outside(
-    function: bytecode::BytecodeFunction,
-    block: bytecode::BasicBlock,
-    start: isize,
-    end: isize,
-    place: isize,
-) -> bool {
-    for candidate in function.blocks {
-        for offset in 0..candidate.instructions.len() {
-            let inside = candidate.id.value == block.id.value && offset >= start && offset < end;
-            if !inside && sequential_instruction_uses_place(candidate.instructions[offset], place) {
-                return false
-            }
-        }
-    }
-    true
-}
-
 fn sequential_bool_slice_super_operation(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
     block: bytecode::BasicBlock,
     index: isize,
 ) -> SequentialOperation {
@@ -1378,8 +1074,7 @@ fn sequential_bool_slice_super_operation(
             == slice_place.value => {
             let (index_place, index_local) = match block.instructions[index + 2].kind {
                 bytecode::InstructionKind::LocalPlace { target, local } if sequential_integer_local(
-                    world,
-                    function,
+                    uses,
                     local,
                 ) => (target, local),
                 _ => return sequential_fallback(),
@@ -1413,57 +1108,64 @@ fn sequential_bool_slice_super_operation(
                         }
                     }
                     if end == block.instructions.len()
-                        && sequential_register_unused_outside(
-                            function,
-                            block,
-                            index,
-                            end,
+                        && uses_within(
+                            uses.registers,
                             slice.value,
-                        )
-                        && sequential_register_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             end,
+                            false,
+                        )
+                        && uses_within(
+                            uses.registers,
                             index_register.value,
+                            block.id.value,
+                            index,
+                            end,
+                            false,
                         )
                         && if invert {
-                            sequential_register_unused_outside(
-                                function,
-                                block,
+                            uses_within(
+                                uses.registers,
+                                target.value,
+                                block.id.value,
                                 index,
                                 end,
-                                target.value,
+                                false,
                             )
-                                && sequential_register_unused_outside_current_terminator(
-                                    function,
-                                    block,
+                                && uses_within(
+                                    uses.registers,
+                                    condition.value,
+                                    block.id.value,
                                     index,
                                     end,
-                                    condition.value,
+                                    true,
                                 )
                         } else {
-                            sequential_register_unused_outside_current_terminator(
-                                function,
-                                block,
+                            uses_within(
+                                uses.registers,
+                                target.value,
+                                block.id.value,
                                 index,
                                 end,
-                                target.value,
+                                true,
                             )
                         }
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
-                            index,
-                            end,
+                        && uses_within(
+                            uses.places,
                             slice_place.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             end,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             index_place.value,
+                            block.id.value,
+                            index,
+                            end,
+                            false,
                         ) {
                         match sequential_direct_branch_targets(block, condition) {
                             Some((then_target, else_target)) => {
@@ -1484,33 +1186,37 @@ fn sequential_bool_slice_super_operation(
                             None => {},
                         }
                     }
-                    let fast = sequential_register_unused_outside(
-                        function,
-                        block,
+                    let fast = uses_within(
+                        uses.registers,
+                        slice.value,
+                        block.id.value,
                         index,
                         index + 5,
-                        slice.value,
+                        false,
                     )
-                        && sequential_register_unused_outside(
-                            function,
-                            block,
-                            index,
-                            index + 5,
+                        && uses_within(
+                            uses.registers,
                             index_register.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             index + 5,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             slice_place.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             index + 5,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             index_place.value,
+                            block.id.value,
+                            index,
+                            index + 5,
+                            false,
                         );
                     SequentialOperation {
                         kind: if fast {
@@ -1529,7 +1235,7 @@ fn sequential_bool_slice_super_operation(
         bytecode::InstructionKind::LocalPlace { target: index_place, local: index_local } if index
             + 5
             < block.instructions.len()
-            && sequential_integer_local(world, function, index_local) => {
+            && sequential_integer_local(uses, index_local) => {
             let index_register = match block.instructions[index + 2].kind {
                 bytecode::InstructionKind::Load { target, source } if source.value
                     == index_place.value => target,
@@ -1551,40 +1257,45 @@ fn sequential_bool_slice_super_operation(
                 bytecode::InstructionKind::Store { target, value: source } if target.value
                     == target_place.value
                     && source.value == value_register.value => {
-                    let fast = sequential_register_unused_outside(
-                        function,
-                        block,
+                    let fast = uses_within(
+                        uses.registers,
+                        index_register.value,
+                        block.id.value,
                         index,
                         index + 6,
-                        index_register.value,
+                        false,
                     )
-                        && sequential_register_unused_outside(
-                            function,
-                            block,
-                            index,
-                            index + 6,
+                        && uses_within(
+                            uses.registers,
                             value_register.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             index + 6,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             slice_place.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             index + 6,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             index_place.value,
-                        )
-                        && sequential_place_unused_outside(
-                            function,
-                            block,
+                            block.id.value,
                             index,
                             index + 6,
+                            false,
+                        )
+                        && uses_within(
+                            uses.places,
                             target_place.value,
+                            block.id.value,
+                            index,
+                            index + 6,
+                            false,
                         );
                     let jump = if fast && index + 6 == block.instructions.len() {
                         sequential_direct_jump_target(block)
@@ -1626,19 +1337,35 @@ fn sequential_bool_slice_super_operation(
 fn sequential_operation(
     world: go_types::World,
     function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
     block: bytecode::BasicBlock,
     index: isize,
     global_count: isize,
     constant_index: isize,
 ) -> SequentialOperation {
     let current = block.instructions[index];
-    let bool_slice_operation = sequential_bool_slice_super_operation(world, function, block, index);
-    if bool_slice_operation.kind != 0 {
-        return bool_slice_operation
-    }
-    let super_operation = sequential_super_operation(world, function, block, index, constant_index);
-    if super_operation.kind != 0 {
-        return super_operation
+    if !uses.scalar_locals.is_empty() {
+        let bool_slice_operation = sequential_bool_slice_super_operation(
+            world,
+            function,
+            uses,
+            block,
+            index,
+        );
+        if bool_slice_operation.kind != 0 {
+            return bool_slice_operation
+        }
+        let super_operation = sequential_super_operation(
+            world,
+            function,
+            uses,
+            block,
+            index,
+            constant_index,
+        );
+        if super_operation.kind != 0 {
+            return super_operation
+        }
     }
     match current.kind {
         bytecode::InstructionKind::Binary { target, op, left, right } if target.value >= 0
@@ -1666,7 +1393,7 @@ fn sequential_operation(
         _ => {},
     }
     if index + 1 >= block.instructions.len() {
-        return sequential_single_operation(world, function, current)
+        return sequential_single_operation(world, function, uses, current)
     }
     let next = block.instructions[index + 1];
     let paired = match (current.kind, next.kind) {
@@ -1727,7 +1454,7 @@ fn sequential_operation(
     if paired.kind != 0 {
         return paired
     }
-    sequential_single_operation(world, function, current)
+    sequential_single_operation(world, function, uses, current)
 }
 
 fn sequential_prefix_operation_index(operations: Vec[SequentialOperation]) -> isize {
@@ -1805,8 +1532,24 @@ fn sequential_loop_candidate(
 fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
     let functions: Vec[Vec[Vec[SequentialOperation]]] = Vec::with_capacity(program.functions.len());
     let loops: Vec[SequentialLoopOperation] = Vec::new();
+    let scalar_registers: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
+    let scalar_locals: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
     let mut constant_index = 0;
     for function in program.functions {
+        let uses = if function_has_back_edge(function) {
+            let uses = function_uses(function);
+            uses.scalar_locals = local_layouts(program.world, function, uses);
+            let registers: Vec[ScalarLayout] = Vec::with_capacity(function.register_types.len());
+            for type_id in function.register_types {
+                registers.push(scalar_layout(program.world, type_id))
+            }
+            scalar_registers.push(registers);
+            uses
+        } else {
+            scalar_registers.push(Vec::new());
+            FunctionUses { registers: Vec::new(), places: Vec::new(), scalar_locals: Vec::new() }
+        };
+        scalar_locals.push(uses.scalar_locals);
         let blocks: Vec[Vec[SequentialOperation]] = Vec::with_capacity(function.blocks.len());
         for block in function.blocks {
             let operations: Vec[SequentialOperation] = Vec::with_capacity(block.instructions.len());
@@ -1815,6 +1558,7 @@ fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
                     sequential_operation(
                         program.world,
                         function,
+                        uses,
                         block,
                         index,
                         program.globals.len(),
@@ -1875,7 +1619,7 @@ fn sequential_program(program: bytecode::BytecodeProgram) -> SequentialProgram {
         }
         functions.push(blocks)
     }
-    SequentialProgram { operations: functions, loops }
+    SequentialProgram { operations: functions, loops, scalar_registers, scalar_locals }
 }
 
 fn sequential_terminator(
@@ -2282,99 +2026,6 @@ fn function_has_back_edge(function: bytecode::BytecodeFunction) -> bool {
         }
     }
     false
-}
-
-fn scalar_local_safe(function: bytecode::BytecodeFunction, local: isize) -> bool {
-    if local < 0 || local >= function.locals.len() || local < function.captures.len() {
-        return false
-    }
-    for block in function.blocks {
-        for index in 0..block.instructions.len() {
-            let instruction = block.instructions[index];
-            match instruction.kind {
-                bytecode::InstructionKind::Defer { .. } | bytecode::InstructionKind::RangeDefer {
-                    ..,
-                } | bytecode::InstructionKind::Spawn { .. } => return false,
-                bytecode::InstructionKind::MakeClosure { target: _, function: _, captures } => {
-                    for capture in captures {
-                        if capture.value == local {
-                            return false
-                        }
-                    }
-                },
-                bytecode::InstructionKind::LocalPlace { target, local: source } if source.value
-                    == local => {
-                    let mut found = false;
-                    for use_index in(index + 1)..block.instructions.len() {
-                        match block.instructions[use_index].kind {
-                            bytecode::InstructionKind::Load { target: _, source } if source.value
-                                == target.value => {
-                                found = true;
-                            },
-                            bytecode::InstructionKind::Store { target: store, value: _ } if store.value
-                                == target.value => {
-                                found = true;
-                            },
-                            bytecode::InstructionKind::FieldPlace { target: _, base, index: _ } if base.value
-                                == target.value => return false,
-                            bytecode::InstructionKind::IndexPlace { target: _, base, index: _ } if base.value
-                                == target.value => return false,
-                            bytecode::InstructionKind::AddressOf { target: _, source } if source.value
-                                == target.value => return false,
-                            bytecode::InstructionKind::SlicePlace { target: _, base, .. } if base.value
-                                == target.value => return false,
-                            _ => {},
-                        }
-                        if found {
-                            break
-                        }
-                    }
-                    if !found {
-                        return false
-                    }
-                },
-                _ => {},
-            }
-        }
-    }
-    true
-}
-
-fn scalar_register_layouts(program: bytecode::BytecodeProgram) -> Vec[Vec[ScalarLayout]] {
-    let result: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
-    for function in program.functions {
-        if !function_has_back_edge(function) {
-            result.push(Vec::new());
-            continue
-        }
-        let layouts: Vec[ScalarLayout] = Vec::with_capacity(function.register_types.len());
-        for type_id in function.register_types {
-            layouts.push(scalar_layout(program.world, type_id))
-        }
-        result.push(layouts)
-    }
-    result
-}
-
-fn scalar_local_layouts(program: bytecode::BytecodeProgram) -> Vec[Vec[ScalarLayout]] {
-    let result: Vec[Vec[ScalarLayout]] = Vec::with_capacity(program.functions.len());
-    for function in program.functions {
-        if !function_has_back_edge(function) {
-            result.push(Vec::new());
-            continue
-        }
-        let layouts: Vec[ScalarLayout] = Vec::with_capacity(function.locals.len());
-        for index in 0..function.locals.len() {
-            let layout = scalar_layout(program.world, function.locals[index].type_id);
-            if layout.width > 0 && scalar_local_safe(function, index) {
-                layouts.push(layout)
-            } else {
-                layouts.push(no_scalar_layout())
-            }
-        }
-        result.push(layouts)
-    }
-    result
 }
 
 fn pending_instruction_panic(state: VmState, payload: PanicPayload) -> isize {
@@ -10009,8 +9660,8 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         sequential_loops: sequential.loops,
         sequential_terminators: sequential_terminators(program),
         recyclable_locals: recyclable_locals(program),
-        scalar_register_layouts: scalar_register_layouts(program),
-        scalar_local_layouts: scalar_local_layouts(program),
+        scalar_register_layouts: sequential.scalar_registers,
+        scalar_local_layouts: sequential.scalar_locals,
         instruction_constants: predecoded_constants(program),
         small_integers: small_integer_values(),
         fast_functions: fast_functions(program),

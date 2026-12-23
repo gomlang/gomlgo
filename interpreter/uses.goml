@@ -1,0 +1,321 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+struct InstructionPoint {
+    block: isize,
+    offset: isize,
+}
+
+struct OperandUses {
+    block: isize,
+    first: isize,
+    last: isize,
+    terminator: bool,
+    indirect: bool,
+}
+
+struct FunctionUses {
+    scalar_locals: Vec[ScalarLayout],
+    registers: Vec[OperandUses],
+    places: Vec[OperandUses],
+}
+
+fn unused_operands(count: isize) -> Vec[OperandUses] {
+    let uses: Vec[OperandUses] = Vec::with_capacity(count);
+    for _ in 0..count {
+        uses.push(
+            OperandUses { block: -1, first: -1, last: -1, terminator: false, indirect: false },
+        )
+    }
+    uses
+}
+
+fn record_operand(uses: Vec[OperandUses], index: isize, point: InstructionPoint, indirect: bool) -> () {
+    if index < 0 || index >= uses.len() {
+        return
+    }
+    let previous = uses[index];
+    if previous.block == -1 {
+        uses[index].block = point.block;
+        uses[index].first = point.offset;
+    } else if previous.block != point.block {
+        uses[index].block = -2;
+        return
+    }
+    if point.offset < 0 {
+        uses[index].terminator = true;
+    } else {
+        uses[index].last = point.offset;
+    }
+    if indirect {
+        uses[index].indirect = true;
+    }
+}
+
+fn record_registers(uses: FunctionUses, point: InstructionPoint, values: Vec[bytecode::RegisterId]) -> () {
+    for value in values {
+        record_operand(uses.registers, value.value, point, false)
+    }
+}
+
+fn record_optional_register(
+    uses: FunctionUses,
+    point: InstructionPoint,
+    value: Option[bytecode::RegisterId],
+) -> () {
+    if let Some(register) = value {
+        record_operand(uses.registers, register.value, point, false)
+    }
+}
+
+fn record_instruction_uses(
+    uses: FunctionUses,
+    point: InstructionPoint,
+    instruction: bytecode::InstructionKind,
+) -> () {
+    let registers = uses.registers;
+    match instruction {
+        bytecode::InstructionKind::Constant { .. } | bytecode::InstructionKind::Zero { .. } | bytecode::InstructionKind::LocalPlace {
+            ..,
+        } | bytecode::InstructionKind::GlobalPlace { .. } | bytecode::InstructionKind::NativeGlobalLoad {
+            ..,
+        } | bytecode::InstructionKind::RenewLocal { .. } | bytecode::InstructionKind::CloneLocal {
+            ..,
+        } | bytecode::InstructionKind::Recover { .. } | bytecode::InstructionKind::MakeClosure {
+            ..,
+        } | bytecode::InstructionKind::MakeMethodExpression { .. } | bytecode::InstructionKind::RangeStart {
+            ..,
+        } | bytecode::InstructionKind::RangeEnter { .. } | bytecode::InstructionKind::RangeYield {
+            ..,
+        } | bytecode::InstructionKind::RangeEnd { .. } => {},
+        bytecode::InstructionKind::FieldPlace { base, .. } | bytecode::InstructionKind::AddressOf {
+            source: base,
+            ..,
+        } => record_operand(uses.places, base.value, point, true),
+        bytecode::InstructionKind::IndexPlace { base, index, .. } => {
+            record_operand(uses.places, base.value, point, true);
+            record_operand(registers, index.value, point, false)
+        },
+        bytecode::InstructionKind::Store { target, value } => {
+            record_operand(uses.places, target.value, point, false);
+            record_operand(registers, value.value, point, false)
+        },
+        bytecode::InstructionKind::Load { source, .. } => record_operand(
+            uses.places,
+            source.value,
+            point,
+            false,
+        ),
+        bytecode::InstructionKind::Move { source, .. } | bytecode::InstructionKind::Copy {
+            source,
+            ..,
+        } | bytecode::InstructionKind::Convert { source, .. } | bytecode::InstructionKind::TypeAssert {
+            source,
+            ..,
+        } | bytecode::InstructionKind::FieldValue { base: source, .. } | bytecode::InstructionKind::DereferencePlace {
+            pointer: source,
+            ..,
+        } | bytecode::InstructionKind::Unary { operand: source, .. } | bytecode::InstructionKind::MakeChannel {
+            capacity: source,
+            ..,
+        } | bytecode::InstructionKind::MakeMethodValue { receiver: source, .. } | bytecode::InstructionKind::MapIterInit {
+            map: source,
+            ..,
+        } | bytecode::InstructionKind::MapIterNext { iterator: source, .. } | bytecode::InstructionKind::Receive {
+            channel: source,
+            ..,
+        } | bytecode::InstructionKind::Close { channel: source } | bytecode::InstructionKind::Panic {
+            value: source,
+        } => record_operand(registers, source.value, point, false),
+        bytecode::InstructionKind::Binary { left, right, .. } | bytecode::InstructionKind::IndexValue {
+            base: left,
+            index: right,
+            ..,
+        } | bytecode::InstructionKind::DecodeRune { source: left, offset: right, .. } | bytecode::InstructionKind::MakeSlice {
+            length: left,
+            capacity: right,
+            ..,
+        } | bytecode::InstructionKind::Send { channel: left, value: right } | bytecode::InstructionKind::MapDelete {
+            map: left,
+            key: right,
+        } => {
+            record_operand(registers, left.value, point, false);
+            record_operand(registers, right.value, point, false)
+        },
+        bytecode::InstructionKind::MakeAggregate { elements, .. } => {
+            for element in elements {
+                record_operand(registers, element.value.value, point, false)
+            }
+        },
+        bytecode::InstructionKind::SliceValue { base, low, high, maximum, .. } => {
+            record_operand(registers, base.value, point, false);
+            record_optional_register(uses, point, low);
+            record_optional_register(uses, point, high);
+            record_optional_register(uses, point, maximum)
+        },
+        bytecode::InstructionKind::SlicePlace { base, low, high, maximum, .. } => {
+            record_operand(uses.places, base.value, point, true);
+            record_optional_register(uses, point, low);
+            record_optional_register(uses, point, high);
+            record_optional_register(uses, point, maximum)
+        },
+        bytecode::InstructionKind::Allocate { value, .. } | bytecode::InstructionKind::MakeMap {
+            capacity: value,
+            ..,
+        } | bytecode::InstructionKind::MakeInterfaceMethodValue { receiver: value, .. } => record_optional_register(
+            uses,
+            point,
+            value,
+        ),
+        bytecode::InstructionKind::Call { target, arguments, .. } | bytecode::InstructionKind::Defer {
+            target,
+            arguments,
+            ..,
+        } | bytecode::InstructionKind::RangeDefer { target, arguments, .. } | bytecode::InstructionKind::Spawn {
+            target,
+            arguments,
+            ..,
+        } => {
+            match target {
+                bytecode::CallTarget::Method { receiver, .. } | bytecode::CallTarget::InterfaceMethod {
+                    receiver,
+                    ..,
+                } | bytecode::CallTarget::NativeMethod { receiver, .. } | bytecode::CallTarget::Dynamic(receiver) => record_operand(
+                    registers,
+                    receiver.value,
+                    point,
+                    false,
+                ),
+                _ => {},
+            }
+            record_registers(uses, point, arguments)
+        },
+        bytecode::InstructionKind::MapSet { map, key, value } => {
+            record_operand(registers, map.value, point, false);
+            record_operand(registers, key.value, point, false);
+            record_operand(registers, value.value, point, false)
+        },
+        bytecode::InstructionKind::Select { cases, .. } => {
+            for selected in cases {
+                match selected.operation {
+                    bytecode::SelectOperation::Send { channel, value } => {
+                        record_operand(registers, channel.value, point, false);
+                        record_operand(registers, value.value, point, false)
+                    },
+                    bytecode::SelectOperation::Receive { channel, .. } => record_operand(
+                        registers,
+                        channel.value,
+                        point,
+                        false,
+                    ),
+                    bytecode::SelectOperation::Default => {},
+                }
+                record_registers(uses, point, selected.arguments)
+            }
+        },
+    }
+}
+
+fn function_uses(function: bytecode::BytecodeFunction) -> FunctionUses {
+    let uses = FunctionUses {
+        scalar_locals: Vec::new(),
+        registers: unused_operands(function.register_types.len()),
+        places: unused_operands(function.place_count),
+    };
+    for block in function.blocks {
+        for index in 0..block.instructions.len() {
+            record_instruction_uses(
+                uses,
+                InstructionPoint { block: block.id.value, offset: index },
+                block.instructions[index].kind,
+            )
+        }
+        let point = InstructionPoint { block: block.id.value, offset: -1 };
+        match block.terminator.kind {
+            bytecode::TerminatorKind::Jump { arguments, .. } | bytecode::TerminatorKind::Return {
+                values: arguments,
+            } => record_registers(uses, point, arguments),
+            bytecode::TerminatorKind::Branch { condition, then_arguments, else_arguments, .. } => {
+                record_operand(uses.registers, condition.value, point, false);
+                record_registers(uses, point, then_arguments);
+                record_registers(uses, point, else_arguments)
+            },
+            bytecode::TerminatorKind::Switch { value, arms, default_arguments, .. } => {
+                record_operand(uses.registers, value.value, point, false);
+                for arm in arms {
+                    record_registers(uses, point, arm.comparisons);
+                    record_registers(uses, point, arm.arguments)
+                }
+                record_registers(uses, point, default_arguments)
+            },
+            bytecode::TerminatorKind::Unreachable => {},
+        }
+    }
+    uses
+}
+
+fn uses_within(
+    uses: Vec[OperandUses],
+    index: isize,
+    block: isize,
+    start: isize,
+    end: isize,
+    allow_terminator: bool,
+) -> bool {
+    if index < 0 || index >= uses.len() {
+        return false
+    }
+    let span = uses[index];
+    span.block == -1
+        || (span.block == block && (allow_terminator || !span.terminator)
+            && (span.last < 0 || (span.first >= start && span.last < end)))
+}
+
+fn local_layouts(world: go_types::World, function: bytecode::BytecodeFunction, uses: FunctionUses) -> Vec[
+    ScalarLayout,
+] {
+    let layouts: Vec[ScalarLayout] = Vec::with_capacity(function.locals.len());
+    for index in 0..function.locals.len() {
+        if index < function.captures.len() {
+            layouts.push(no_scalar_layout())
+        } else {
+            layouts.push(scalar_layout(world, function.locals[index].type_id))
+        }
+    }
+    for block in function.blocks {
+        for index in 0..block.instructions.len() {
+            match block.instructions[index].kind {
+                bytecode::InstructionKind::Defer { .. } | bytecode::InstructionKind::RangeDefer {
+                    ..,
+                } | bytecode::InstructionKind::Spawn { .. } => {
+                    for local in 0..layouts.len() {
+                        layouts[local] = no_scalar_layout();
+                    }
+                    return layouts
+                },
+                bytecode::InstructionKind::MakeClosure { captures, .. } => {
+                    for capture in captures {
+                        if capture.value >= 0 && capture.value < layouts.len() {
+                            layouts[capture.value] = no_scalar_layout();
+                        }
+                    }
+                },
+                bytecode::InstructionKind::LocalPlace { target, local } if local.value >= 0
+                    && local.value < layouts.len() => {
+                    if target.value < 0 || target.value >= uses.places.len() {
+                        layouts[local.value] = no_scalar_layout();
+                    } else {
+                        let span = uses.places[target.value];
+                        if span.block != block.id.value || span.first <= index || span.indirect {
+                            layouts[local.value] = no_scalar_layout();
+                        }
+                    }
+                },
+                _ => {},
+            }
+        }
+    }
+    layouts
+}
