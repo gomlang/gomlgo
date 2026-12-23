@@ -3397,7 +3397,10 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         Value::Interface { dynamic_type: None, .. } => 23.to_u64(),
         Value::Interface { dynamic_type: Some(dynamic_type), value: Some(value), .. } => {
             if !go_types::comparable(state.program.world, dynamic_type) {
-                return Result::Err("hash of unhashable type")
+                return Result::Err(
+                    "runtime error: hash of unhashable type "
+                        + runtime_type_name(state.program.world, dynamic_type),
+                )
             }
             return hash_value(state, value.get())
         },
@@ -3495,11 +3498,29 @@ fn map_entry_index(state: VmState, map: MapValue, key: Value, hash: u64) -> Resu
     Result::Ok((-1, -1))
 }
 
+fn map_access_hash(state: VmState, id: isize, key: Value) -> Result[u64, string] {
+    match hash_value(state, key) {
+        Ok(hash) => Result::Ok(hash),
+        Err(message) => {
+            let prefix = "runtime error: hash of unhashable type ";
+            if (id < 0 || (id < state.maps.len() && state.maps[id].size == 0))
+                && message.starts_with(prefix) {
+                Result::Err(
+                    "hash of unhashable type: "
+                        + message.byte_slice(prefix.byte_len(), message.byte_len()),
+                )
+            } else {
+                Result::Err(message)
+            }
+        },
+    }
+}
+
 fn map_lookup(state: VmState, id: isize, key: Value, value_type: go_types::TypeId) -> Result[
     (Value, bool),
     string,
 ] {
-    let hash = hash_value(state, key)?;
+    let hash = map_access_hash(state, id, key)?;
     if id >= 0 {
         check_map_index(state, id)?;
         let map = state.maps[id];
@@ -3566,7 +3587,7 @@ fn map_set(state: VmState, id: isize, key: Value, value: Value) -> Result[(), st
 }
 
 fn map_delete(state: VmState, id: isize, key: Value) -> Result[(), string] {
-    let hash = hash_value(state, key)?;
+    let hash = map_access_hash(state, id, key)?;
     if id < 0 {
         return Result::Ok(())
     }
