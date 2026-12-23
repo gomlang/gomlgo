@@ -8592,9 +8592,21 @@ fn execute_sequential_root_load(
         && target < frame.registers.len() {
         let local_code = frame.scalar[frame.registers.len() * 2 + frame.locals.len() + local];
         let target_code = frame.scalar[frame.registers.len() + target];
-        if local_code & 0x7f.to_u64() == 0.to_u64() && target_code & 0x7f.to_u64() == 0.to_u64() {
-            frame.registers[target] = Option::Some(copy_value(cell_value(state.memory, cell.value)));
-            return ""
+        if local_code & 0x7f.to_u64() == 0.to_u64() {
+            if target_code & 0x7f.to_u64() == 0.to_u64() {
+                frame.registers[target] = Option::Some(
+                    copy_value(cell_value(state.memory, cell.value)),
+                );
+                return ""
+            }
+            if let Some(layout) = scalar_code_layout(target_code) {
+                if let Some(bits) = captured_integer(state.memory, cell.value, layout) {
+                    frame.scalar[target] = normalize_integer(bits, layout.width);
+                    frame.scalar[frame.registers.len() + target] = target_code | 0x100.to_u64();
+                    frame.registers[target] = Option::None;
+                    return ""
+                }
+            }
         }
     }
     if frame.scalar.is_empty() {
