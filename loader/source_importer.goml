@@ -31,8 +31,14 @@ pub struct LoadConfig {
     pub root_sources: Vec[checker::SourceFile],
 }
 
+struct ImportRecovery {
+    imports: Vec[string],
+    names: HashMap[string, collections::IndexSet[string]],
+}
+
 struct LoadState {
     config: LoadConfig,
+    recovery: Option[ImportRecovery],
     world: go_types::World,
     loading: Vec[string],
     loaded: collections::IndexMap[string, LoadedPackage],
@@ -368,6 +374,7 @@ fn discover_api_imports(
     import_path: string,
     sources: Vec[checker::SourceFile],
     imports: collections::IndexSet[string],
+    requested_names: Option[collections::IndexSet[string]],
 ) -> Result[collections::IndexSet[string], string] {
     let config = state.config.checker_config;
     config.go_version = "go1.26";
@@ -389,12 +396,11 @@ fn discover_api_imports(
             )
         }
     }
-    let checked = checker::check_package(
+    let checked = checker::check_package_with_requested_names(
         config,
-        checker::PackageInput {
-            path: resolved_package_path(state.config, import_path),
-            files: sources,
-        },
+        checker::PackageInput { path: import_path, files: sources },
+        go_types::new_world(),
+        requested_names,
     );
     let result: collections::IndexSet[string] = collections::IndexSet::new();
     for dependency in imports {
@@ -456,8 +462,20 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
         }
     }
     let api_only = state.config.root_path != "" && import_path != state.config.root_path;
+    let package_path = resolved_package_path(state.config, import_path);
+    let requested_names = match state.recovery {
+        Some(recovery) => if api_only {
+            recovery.names[package_path]
+        } else {
+            for dependency in recovery.imports {
+                let _ = imports.insert(dependency);
+            }
+            Option::None
+        },
+        None => Option::None,
+    };
     let selected_imports = if api_only {
-        discover_api_imports(state, import_path, sources, imports)?
+        discover_api_imports(state, package_path, sources, imports, requested_names)?
     } else {
         imports
     };
@@ -497,13 +515,11 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
             }
         }
     }
-    let result = checker::check_package_in_world(
+    let result = checker::check_package_with_requested_names(
         checker_config,
-        checker::PackageInput {
-            path: resolved_package_path(state.config, import_path),
-            files: sources,
-        },
+        checker::PackageInput { path: package_path, files: sources },
         state.world,
+        requested_names,
     );
     state.world = result.world;
     let _ = state.loading.pop();
@@ -537,30 +553,24 @@ fn load_package(state: LoadState, import_path: string, allow_diagnostics: bool) 
     }
 }
 
-pub fn new_load_session(config: LoadConfig) -> LoadSession {
-    LoadSession {
-        state: LoadState {
-            config,
-            world: go_types::new_world(),
-            loading: Vec::new(),
-            loaded: collections::IndexMap::new(),
-            retain_info: false,
-            source_cache: HashMap::new(),
-        },
+fn new_load_state(config: LoadConfig, retain_info: bool) -> LoadState {
+    LoadState {
+        config,
+        world: go_types::new_world(),
+        recovery: Option::None,
+        loading: Vec::new(),
+        loaded: collections::IndexMap::new(),
+        retain_info,
+        source_cache: HashMap::new(),
     }
 }
 
+pub fn new_load_session(config: LoadConfig) -> LoadSession {
+    LoadSession { state: new_load_state(config, false) }
+}
+
 pub fn new_info_load_session(config: LoadConfig) -> LoadSession {
-    LoadSession {
-        state: LoadState {
-            config,
-            world: go_types::new_world(),
-            loading: Vec::new(),
-            loaded: collections::IndexMap::new(),
-            retain_info: true,
-            source_cache: HashMap::new(),
-        },
-    }
+    LoadSession { state: new_load_state(config, true) }
 }
 
 pub fn check_import_path_acceptance_in_session(session: LoadSession, import_path: string) -> Result[
@@ -609,15 +619,81 @@ pub fn check_import_path(config: LoadConfig, import_path: string) -> Result[
     if config.root_path == "" {
         config.root_path = import_path;
     }
-    let state = LoadState {
-        config,
-        world: go_types::new_world(),
-        loading: Vec::new(),
-        loaded: collections::IndexMap::new(),
-        retain_info: false,
-        source_cache: HashMap::new(),
-    };
+    let state = new_load_state(config, false);
     load_package(state, import_path, false)
+}
+
+fn unresolved_member(
+    state: LoadState,
+    result: checker::CheckResult,
+    imports: Vec[string],
+    qualifiers: HashMap[isize, go_types::PackageId],
+    node: syntax::SyntaxNode,
+) -> Option[(string, string)] {
+    let syntax::SyntaxKind::SelectorExpr { expression, selector } = node.kind else {
+        return Option::None;
+    };
+    let package_id = qualifiers[expression.value]?;
+    let syntax::SyntaxKind::Ident { name_pos: _, name } = syntax::get_kind(
+        result.syntax.arena,
+        selector,
+    )? else {
+        return Option::None;
+    };
+    if go_types::is_exported(name) {
+        return Option::None
+    }
+    let pkg = result.world.packages[package_id.value];
+    if pkg.complete {
+        let member = go_types::lookup_local(result.world, pkg.scope, name)?;
+        let object = result.world.objects[member.value];
+        if object.type_id.value == result.world.invalid.value {
+            return Option::Some((pkg.path, name))
+        }
+    } else if string_in(imports, pkg.path) {
+        return Option::Some((resolved_package_path(state.config, pkg.path), name))
+    }
+    Option::None
+}
+
+fn recover_imports(state: LoadState, result: checker::CheckResult) -> Option[ImportRecovery] {
+    let imports: Vec[string] = Vec::new();
+    for pkg in result.world.packages {
+        if !pkg.complete && valid_import_dependency(pkg.path) {
+            let mut failed = false;
+            for failure in state.config.checker_config.import_errors {
+                if failure.path == pkg.path {
+                    failed = true;
+                    break
+                }
+            }
+            if !failed {
+                imports.push(pkg.path)
+            }
+        }
+    }
+    let qualifiers: HashMap[isize, go_types::PackageId] = HashMap::new();
+    for usage in result.info.uses {
+        if let Some(id) = usage.object {
+            if let Some(imported) = result.world.objects[id.value].imported_package {
+                qualifiers[usage.node.value] = imported;
+            }
+        }
+    }
+    let names: HashMap[string, collections::IndexSet[string]] = HashMap::new();
+    if qualifiers.len() > 0 {
+        for node in result.syntax.arena.nodes {
+            if let Some((path, name)) = unresolved_member(state, result, imports, qualifiers, node) {
+                let requested = names.get_or_insert_with(path, || collections::IndexSet::new());
+                let _ = requested.insert(name);
+            }
+        }
+    }
+    if imports.is_empty() && names.len() == 0 {
+        Option::None
+    } else {
+        Option::Some(ImportRecovery { imports, names })
+    }
 }
 
 pub fn check_sources_with_diagnostics(
@@ -650,15 +726,17 @@ pub fn check_sources_with_diagnostics(
     }
     config.root_path = import_path;
     config.root_sources = sources;
-    let state = LoadState {
-        config,
-        world: go_types::new_world(),
-        loading: Vec::new(),
-        loaded: collections::IndexMap::new(),
-        retain_info: false,
-        source_cache: HashMap::new(),
-    };
-    load_package(state, import_path, true)
+    let state = new_load_state(config, false);
+    let result = load_package(state, import_path, true)?;
+    if !result.diagnostics.is_empty() {
+        if let Some(recovery) = recover_imports(state, result) {
+            let retry = new_load_state(config, false);
+            retry.source_cache = state.source_cache;
+            retry.recovery = Option::Some(recovery);
+            return load_package(retry, import_path, true)
+        }
+    }
+    Result::Ok(result)
 }
 
 pub fn check_sources(config: LoadConfig, import_path: string, sources: Vec[checker::SourceFile]) -> Result[

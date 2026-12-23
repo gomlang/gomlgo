@@ -269,6 +269,40 @@ fn process_file_imports(state: CheckState, file_index: isize) -> () {
     }
 }
 
+fn imported_member(
+    state: CheckState,
+    package_id: go_types::PackageId,
+    qualifier: string,
+    selector: syntax::NodeId,
+    name: string,
+) -> Option[go_types::Object] {
+    let pkg = state.world.packages[package_id.value];
+    if !pkg.complete || (state.config.fake_import_c && pkg.path == "C") {
+        return Option::None
+    }
+    let Some(member) = go_types::lookup_local(state.world, pkg.scope, name) else {
+        let similar = similar_package_member(state, package_id, name);
+        diagnostic(
+            state,
+            selector,
+            "undefined: " + qualifier + "." + name
+                + if similar == "" {
+                    ""
+                } else {
+                    " (but have " + similar + ")"
+                },
+            false,
+        );
+        return Option::None;
+    };
+    let object = go_types::get_object(state.world, member)?;
+    if !object.exported {
+        diagnostic(state, selector, "name " + name + " not exported by package " + pkg.name, false)
+    }
+    record_use(state, selector, member);
+    Option::Some(object)
+}
+
 fn mark_import_used(state: CheckState, object: go_types::ObjectId) -> () {
     for index in 0..state.imports.len() {
         if state.imports[index].object.value == object.value {

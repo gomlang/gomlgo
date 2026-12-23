@@ -63,11 +63,11 @@ fn similar_selector_object(state: CheckState, object: go_types::Object, name: st
 }
 
 fn similar_package_member(state: CheckState, package_id: go_types::PackageId, name: string) -> string {
+    let folded_name = unicode::lowercase(name);
     let scope = state.world.packages[package_id.value].scope;
     for entry in state.world.scopes[scope.value].entries {
         match go_types::get_object(state.world, entry.object) {
-            Some(object) => if object.exported
-                && unicode::lowercase(object.name) == unicode::lowercase(name) {
+            Some(object) => if object.exported && unicode::lowercase(object.name) == folded_name {
                 return object.name
             },
             None => {},
@@ -3529,61 +3529,24 @@ fn selector_operand(
                     mark_import_used(state, package_object);
                     record_use(state, expression, package_object);
                     match object.imported_package {
-                        Some(package_id) => if state.config.fake_import_c
-                            && state.world.packages[package_id.value].path == "C" {
-                            invalid_operand(state)
-                        } else if !state.world.packages[package_id.value].complete {
-                            invalid_operand(state)
-                        } else {
-                            match go_types::lookup_local(
-                                state.world,
-                                state.world.packages[package_id.value].scope,
-                                name,
-                            ) {
-                                Some(member) => match go_types::get_object(state.world, member) {
-                                    Some(member_object) => {
-                                        if !member_object.exported {
-                                            diagnostic(
-                                                state,
-                                                selector,
-                                                "name " + name + " not exported by package "
-                                                    + package_name,
-                                                false,
-                                            )
-                                        }
-                                        record_use(state, selector, member);
-                                        Operand {
-                                            type_id: member_object.type_id,
-                                            value: if member_object.kind
-                                                == go_types::ObjectKind::Const {
-                                                find_constant(state, member)
-                                            } else {
-                                                Option::None
-                                            },
-                                            addressable: member_object.kind
-                                                == go_types::ObjectKind::Var,
-                                            assignable: member_object.kind
-                                                == go_types::ObjectKind::Var,
-                                        }
-                                    },
-                                    None => invalid_operand(state),
+                        Some(package_id) => match imported_member(
+                            state,
+                            package_id,
+                            package_name,
+                            selector,
+                            name,
+                        ) {
+                            Some(member) => Operand {
+                                type_id: member.type_id,
+                                value: if member.kind == go_types::ObjectKind::Const {
+                                    find_constant(state, member.id)
+                                } else {
+                                    Option::None
                                 },
-                                None => {
-                                    let similar = similar_package_member(state, package_id, name);
-                                    diagnostic(
-                                        state,
-                                        selector,
-                                        "undefined: " + package_name + "." + name
-                                            + if similar == "" {
-                                                ""
-                                            } else {
-                                                " (but have " + similar + ")"
-                                            },
-                                        false,
-                                    );
-                                    invalid_operand(state)
-                                },
-                            }
+                                addressable: member.kind == go_types::ObjectKind::Var,
+                                assignable: member.kind == go_types::ObjectKind::Var,
+                            },
+                            None => invalid_operand(state),
                         },
                         None => invalid_operand(state),
                     }

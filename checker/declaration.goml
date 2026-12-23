@@ -173,6 +173,7 @@ struct ActiveInstantiation {
 
 struct CheckState {
     config: CheckConfig,
+    requested_names: Option[collections::IndexSet[string]],
     world: go_types::World,
     syntax: syntax::PackageSyntax,
     sources: Vec[SourceFile],
@@ -3346,6 +3347,50 @@ fn qualified_non_type_object_name(state: CheckState, qualifier: string, object: 
     }
 }
 
+fn resolve_imported_type(
+    state: CheckState,
+    node: syntax::NodeId,
+    package_id: go_types::PackageId,
+    qualifier: string,
+    selector: syntax::NodeId,
+) -> go_types::TypeId {
+    let name = identifier(state, selector).unwrap_or("");
+    let Some(object) = imported_member(state, package_id, qualifier, selector, name) else {
+        return state.world.invalid;
+    };
+    if object.kind != go_types::ObjectKind::TypeName {
+        diagnostic(
+            state,
+            node,
+            qualified_non_type_object_name(state, qualifier, object) + " is not a type",
+            false,
+        );
+        return state.world.invalid
+    }
+    record_type_expression(state, node, object.type_id);
+    if state.generic_type_origin_depth == 0 && generic_parameter_count(state, object.type_id) > 0 {
+        diagnostic(
+            state,
+            node,
+            "cannot use generic type "
+                + if state.generic_type_short_diagnostic {
+                    name
+                } else {
+                    diagnostic_type_string(state, object.type_id)
+                }
+                + " without instantiation",
+            false,
+        );
+        if state.type_cycle_depth > 0 {
+            record_invalid_type_expression(state, node)
+        } else {
+            let _ = state.omitted_type_fact_nodes.insert(node.value);
+        }
+        return state.world.invalid
+    }
+    reject_constraint_type(state, node, name, object.type_id)
+}
+
 fn resolve_array_length(state: CheckState, scope: go_types::ScopeId, length_node: syntax::NodeId) -> Option[
     i64,
 ] {
@@ -3692,124 +3737,13 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                             mark_import_used(state, package_object_id);
                             record_use(state, expression, package_object_id);
                             match package_object.imported_package {
-                                Some(package_id) => {
-                                    let member_name = identifier(state, selector).unwrap_or("");
-                                    if state.config.fake_import_c
-                                        && state.world.packages[package_id.value].path == "C" {
-                                        record_type_expression(state, node, state.world.invalid);
-                                        return state.world.invalid
-                                    } else if !state.world.packages[package_id.value].complete {
-                                        record_type_expression(state, node, state.world.invalid);
-                                        return state.world.invalid
-                                    }
-                                    let package_scope = state.world.packages[package_id.value].scope;
-                                    match go_types::lookup_local(
-                                        state.world,
-                                        package_scope,
-                                        member_name,
-                                    ) {
-                                        Some(member) => match go_types::get_object(
-                                            state.world,
-                                            member,
-                                        ) {
-                                            Some(object) => if !object.exported {
-                                                diagnostic(
-                                                    state,
-                                                    selector,
-                                                    "name " + member_name
-                                                        + " not exported by package "
-                                                        + package_name,
-                                                    false,
-                                                );
-                                                record_use(state, selector, member);
-                                                if object.kind == go_types::ObjectKind::TypeName {
-                                                    record_type_expression(
-                                                        state,
-                                                        node,
-                                                        object.type_id,
-                                                    );
-                                                    object.type_id
-                                                } else {
-                                                    state.world.invalid
-                                                }
-                                            } else if object.kind == go_types::ObjectKind::TypeName {
-                                                record_use(state, selector, member);
-                                                record_type_expression(state, node, object.type_id);
-                                                if state.generic_type_origin_depth == 0
-                                                    && generic_parameter_count(
-                                                        state,
-                                                        object.type_id,
-                                                    )
-                                                        > 0 {
-                                                    diagnostic(
-                                                        state,
-                                                        node,
-                                                        "cannot use generic type "
-                                                            + if state.generic_type_short_diagnostic {
-                                                                member_name
-                                                            } else {
-                                                                diagnostic_type_string(
-                                                                    state,
-                                                                    object.type_id,
-                                                                )
-                                                            }
-                                                            + " without instantiation",
-                                                        false,
-                                                    );
-                                                    if state.type_cycle_depth > 0 {
-                                                        record_invalid_type_expression(state, node)
-                                                    } else {
-                                                        let _ = state.omitted_type_fact_nodes.insert(
-                                                            node.value,
-                                                        );
-                                                    }
-                                                    state.world.invalid
-                                                } else {
-                                                    reject_constraint_type(
-                                                        state,
-                                                        node,
-                                                        member_name,
-                                                        object.type_id,
-                                                    )
-                                                }
-                                            } else {
-                                                record_use(state, selector, member);
-                                                diagnostic(
-                                                    state,
-                                                    node,
-                                                    qualified_non_type_object_name(
-                                                        state,
-                                                        package_name,
-                                                        object,
-                                                    )
-                                                        + " is not a type",
-                                                    false,
-                                                );
-                                                state.world.invalid
-                                            },
-                                            None => state.world.invalid,
-                                        },
-                                        None => {
-                                            let similar = similar_package_member(
-                                                state,
-                                                package_id,
-                                                member_name,
-                                            );
-                                            diagnostic(
-                                                state,
-                                                selector,
-                                                "undefined: " + package_name + "." + member_name
-                                                    + if similar == "" {
-                                                        ""
-                                                    } else {
-                                                        " (but have " + similar + ")"
-                                                    },
-                                                false,
-                                            );
-                                            state.world.invalid
-                                        },
-                                    }
-                                },
+                                Some(package_id) => resolve_imported_type(
+                                    state,
+                                    node,
+                                    package_id,
+                                    package_name,
+                                    selector,
+                                ),
                                 None => state.world.invalid,
                             }
                         } else if package_object.kind == go_types::ObjectKind::TypeName {
@@ -5702,55 +5636,26 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
     state.pending_values[index].status = 2;
 }
 
-fn check_value_spec(
-    state: CheckState,
-    file_scope: go_types::ScopeId,
-    package_scope: go_types::ScopeId,
-    node: syntax::NodeId,
-    constant_declaration: bool,
-) -> () {
+fn should_check_api_member(state: CheckState, object: go_types::ObjectId) -> bool {
+    if !state.config.exported_api_only || state.world.objects[object.value].exported {
+        return true
+    }
+    match state.requested_names {
+        Some(names) => names.contains(state.world.objects[object.value].name),
+        None => false,
+    }
+}
+
+fn check_value_spec(state: CheckState, node: syntax::NodeId, constant_declaration: bool) -> () {
     match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::ValueSpec { names, type_node, values }) => {
-            if values.is_empty() {
-                if constant_declaration {
-                    for name in names {
-                        match declared_object(state, name) {
-                            Some(object) => if !state.config.exported_api_only
-                                || state.world.objects[object.value].exported {
-                                evaluate_object(state, object)
-                            },
-                            None => {},
-                        }
-                    }
-                } else if type_node.is_none() {} else {
-                    for name in names {
-                        match declared_object(state, name) {
-                            Some(object) => if !state.config.exported_api_only
-                                || state.world.objects[object.value].exported {
-                                evaluate_object(state, object)
-                            },
-                            None => {},
-                        }
-                    }
-                }
-            } else if names.len() != values.len() && values.len() != 1 {
-                for name in names {
-                    match declared_object(state, name) {
-                        Some(object) => if !state.config.exported_api_only
-                            || state.world.objects[object.value].exported {
-                            evaluate_object(state, object)
-                        },
-                        None => {},
-                    }
-                }
-            } else {
-                for name in names {
-                    match declared_object(state, name) {
-                        Some(object) => if !state.config.exported_api_only
-                            || state.world.objects[object.value].exported {
-                            evaluate_object(state, object)
-                        },
-                        None => {},
+            if values.is_empty() && !constant_declaration && type_node.is_none() {
+                return
+            }
+            for name in names {
+                if let Some(object) = declared_object(state, name) {
+                    if should_check_api_member(state, object) {
+                        evaluate_object(state, object)
                     }
                 }
             }
@@ -5804,18 +5709,13 @@ fn check_type_spec(state: CheckState, node: syntax::NodeId) -> () {
     }
 }
 
-fn check_declaration(
-    state: CheckState,
-    file_scope: go_types::ScopeId,
-    package_scope: go_types::ScopeId,
-    node: syntax::NodeId,
-) -> () {
+fn check_declaration(state: CheckState, file_scope: go_types::ScopeId, node: syntax::NodeId) -> () {
     match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::GenDecl { token_pos: _, token, lparen: _, specs, rparen: _ }) => if value_declaration_keyword(
             token,
         ) {
             for spec in specs {
-                check_value_spec(state, file_scope, package_scope, spec, token == CONST_KEYWORD)
+                check_value_spec(state, spec, token == CONST_KEYWORD)
             }
         } else if token == TYPE_KEYWORD {
             for spec in specs {
@@ -5839,8 +5739,7 @@ fn check_declaration(
             None => {
                 match declared_object(state, name) {
                     Some(object) => {
-                        if !state.config.exported_api_only
-                            || state.world.objects[object.value].exported {
+                        if should_check_api_member(state, object) {
                             let _ = evaluate_function_object(state, object);
                         }
                         if !state.config.ignore_func_bodies {
@@ -5961,7 +5860,6 @@ fn initialize_file(state: CheckState, file_index: isize, expected_name: string) 
 fn check_file_declarations(state: CheckState, file_index: isize) -> () {
     let file = state.syntax.files[file_index];
     let file_scope = state.file_scopes[file_index];
-    let package_scope = state.world.packages[state.package_id.value].scope;
     match syntax::get_kind(state.syntax.arena, file.root) {
         Some(syntax::SyntaxKind::File {
             package_pos: _,
@@ -5970,7 +5868,7 @@ fn check_file_declarations(state: CheckState, file_index: isize) -> () {
             imports: _,
             go_version: _,
         }) => for declaration in declarations {
-            check_declaration(state, file_scope, package_scope, declaration)
+            check_declaration(state, file_scope, declaration)
         },
         _ => {},
     }
@@ -6285,6 +6183,15 @@ fn first_package_name(value: syntax::PackageSyntax) -> string {
 }
 
 pub fn check_package_in_world(config: CheckConfig, input: PackageInput, world: go_types::World) -> CheckResult {
+    check_package_with_requested_names(config, input, world, Option::None)
+}
+
+pub fn check_package_with_requested_names(
+    config: CheckConfig,
+    input: PackageInput,
+    world: go_types::World,
+    requested_names: Option[collections::IndexSet[string]],
+) -> CheckResult {
     go_types::set_alias_enabled(world, config.enable_alias);
     let diagnostics: Vec[CheckDiagnostic] = Vec::new();
     let syntax_sources: Vec[syntax::SourceFile] = Vec::new();
@@ -6398,6 +6305,7 @@ pub fn check_package_in_world(config: CheckConfig, input: PackageInput, world: g
     info.types.reserve(syntax_package.arena.nodes.len());
     let state = CheckState {
         config,
+        requested_names,
         world,
         syntax: syntax_package,
         sources: input.files,
