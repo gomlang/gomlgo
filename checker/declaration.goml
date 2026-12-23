@@ -2688,34 +2688,71 @@ fn recursive_cycle_diagnostic_rank(state: CheckState, value: CheckDiagnostic) ->
     3
 }
 
-fn instance_diagnostic(value: CheckDiagnostic) -> bool {
-    type_argument_count_diagnostic(value)
-        || (value.soft
-            && (value.message.contains(" does not satisfy ")
-                || value.message.starts_with("cannot satisfy ")))
+struct DiagnosticOrder {
+    start: isize,
+    declaration: isize,
+    cycle_rank: isize,
+    in_type: bool,
+    count_error: bool,
+    constraint_error: bool,
+    instance_error: bool,
 }
 
-fn diagnostic_before(state: CheckState, left: CheckDiagnostic, right: CheckDiagnostic) -> bool {
-    if instance_diagnostic(left) && instance_diagnostic(right) {
-        let left_type = diagnostic_in_type_declaration(state, left);
-        if left_type != diagnostic_in_type_declaration(state, right) {
-            return left_type
-        }
+fn diagnostic_sort_keys(state: CheckState, values: Vec[CheckDiagnostic], start: isize, end: isize) -> Option[
+    Vec[DiagnosticOrder],
+] {
+    if end - start < 2 {
+        return Option::None
     }
-    let left_cycle_rank = recursive_cycle_diagnostic_rank(state, left);
-    let right_cycle_rank = recursive_cycle_diagnostic_rank(state, right);
-    if (left_cycle_rank >= 0) != (right_cycle_rank >= 0)
-        && diagnostic_in_type_declaration(state, left)
-        && diagnostic_in_type_declaration(state, right)
+    let keys: Vec[DiagnosticOrder] = Vec::with_capacity(end - start);
+    let mut ordered = true;
+    for index in start..end {
+        let value = values[index];
+        let count_error = type_argument_count_diagnostic(value);
+        let constraint_error = value.soft && value.message.contains(" does not satisfy ");
+        let key = DiagnosticOrder {
+            start: value.start,
+            declaration: diagnostic_declaration_position(state, value),
+            cycle_rank: recursive_cycle_diagnostic_rank(state, value),
+            in_type: diagnostic_in_type_declaration(state, value),
+            count_error,
+            constraint_error,
+            instance_error: count_error || constraint_error
+                || (value.soft && value.message.starts_with("cannot satisfy ")),
+        };
+        if key.cycle_rank >= 0 {
+            ordered = false;
+        } else if ordered && !keys.is_empty() {
+            let previous = keys[keys.len() - 1];
+            if key.in_type != previous.in_type || key.declaration < previous.declaration {
+                ordered = false;
+            }
+        }
+        keys.push(key)
+    }
+    if ordered {
+        Option::None
+    } else {
+        Option::Some(keys)
+    }
+}
+
+fn diagnostic_before(left: DiagnosticOrder, right: DiagnosticOrder) -> bool {
+    if left.instance_error && right.instance_error && left.in_type != right.in_type {
+        return left.in_type
+    }
+    let left_cycle_rank = left.cycle_rank;
+    let right_cycle_rank = right.cycle_rank;
+    if (left_cycle_rank >= 0) != (right_cycle_rank >= 0) && left.in_type && right.in_type
         && if left_cycle_rank >= 0 {
             left_cycle_rank > 0
         } else {
             right_cycle_rank > 0
         } {
-        diagnostic_declaration_position(state, left) < diagnostic_declaration_position(state, right)
-    } else if (type_argument_count_diagnostic(left) && right_cycle_rank >= 0)
-        || (left_cycle_rank >= 0 && type_argument_count_diagnostic(right)) {
-        diagnostic_declaration_position(state, left) < diagnostic_declaration_position(state, right)
+        left.declaration < right.declaration
+    } else if (left.count_error && right_cycle_rank >= 0)
+        || (left_cycle_rank >= 0 && right.count_error) {
+        left.declaration < right.declaration
     } else if left_cycle_rank >= 0 && right_cycle_rank >= 0 {
         if left_cycle_rank != right_cycle_rank {
             left_cycle_rank < right_cycle_rank
@@ -2727,11 +2764,14 @@ fn diagnostic_before(state: CheckState, left: CheckDiagnostic, right: CheckDiagn
     } else if right_cycle_rank >= 0 {
         false
     } else {
-        diagnostic_declaration_position(state, left) < diagnostic_declaration_position(state, right)
+        left.declaration < right.declaration
     }
 }
 
 fn sort_diagnostics_by_position(state: CheckState, values: Vec[CheckDiagnostic]) -> () {
+    let Some(keys) = diagnostic_sort_keys(state, values, 0, values.len()) else {
+        return
+    };
     let mut index = 0;
     while index < values.len() {
         let mut end = index + 1;
@@ -2745,13 +2785,11 @@ fn sort_diagnostics_by_position(state: CheckState, values: Vec[CheckDiagnostic])
         let mut target = index;
         let mut candidate = 0;
         while candidate < index {
-            if diagnostic_before(state, values[index], values[candidate])
+            if diagnostic_before(keys[index], keys[candidate])
                 && !diagnostics_share_method_receiver(state, values[index], values[candidate]) {
-                if values[index].soft && values[candidate].soft
-                    && values[index].message.contains(" does not satisfy ")
-                    && values[candidate].message.contains(" does not satisfy ")
-                    && diagnostic_in_type_declaration(state, values[index])
-                    && diagnostic_in_type_declaration(state, values[candidate]) {
+                if keys[index].constraint_error && keys[candidate].constraint_error
+                    && keys[index].in_type
+                    && keys[candidate].in_type {
                     break
                 } else {
                     target = candidate;
@@ -2770,6 +2808,9 @@ fn sort_diagnostics_by_position(state: CheckState, values: Vec[CheckDiagnostic])
                     let previous = values[source - 1];
                     values[source - 1] = values[source];
                     values[source] = previous;
+                    let previous_key = keys[source - 1];
+                    keys[source - 1] = keys[source];
+                    keys[source] = previous_key;
                     source -= 1;
                 }
             }
@@ -2849,14 +2890,19 @@ fn sort_type_argument_count_runs(state: CheckState, values: Vec[CheckDiagnostic]
             while end < values.len() && type_argument_count_diagnostic(values[end]) {
                 end += 1;
             }
-            for index in start + 1..end {
-                let mut current = index;
-                while current > start
-                    && diagnostic_before(state, values[current], values[current - 1]) {
-                    let previous = values[current - 1];
-                    values[current - 1] = values[current];
-                    values[current] = previous;
-                    current -= 1;
+            if let Some(keys) = diagnostic_sort_keys(state, values, start, end) {
+                for index in start + 1..end {
+                    let mut current = index;
+                    while current > start
+                        && diagnostic_before(keys[current - start], keys[current - start - 1]) {
+                        let previous = values[current - 1];
+                        values[current - 1] = values[current];
+                        values[current] = previous;
+                        let previous_key = keys[current - start - 1];
+                        keys[current - start - 1] = keys[current - start];
+                        keys[current - start] = previous_key;
+                        current -= 1;
+                    }
                 }
             }
             start = end;
