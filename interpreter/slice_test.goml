@@ -11,3 +11,8 @@ fn copies_deferred_slice_arguments_at_return() -> () {
     testing::assert(program_needs_scheduler(scheduled));
     assert_program_matches_go("scheduled_copy", scheduled)
 }
+
+#[test]
+fn appends_registers_without_changing_overlapping_arguments() -> () {
+    assert_matches_go("append_arguments")
+}
