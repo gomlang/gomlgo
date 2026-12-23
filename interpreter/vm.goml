@@ -734,6 +734,48 @@ fn sequential_single_operation(
                 target: target.value,
             }
         },
+        bytecode::InstructionKind::Unary { target, op, operand } => if !uses.scalar_locals.is_empty()
+            && target.value >= 0
+            && target.value < function.register_types.len()
+            && (sequential_integer_register(world, function, operand)
+                || sequential_floating_register(world, function, operand)) {
+            let operation = match op {
+                bytecode::UnaryOp::Positive => 0,
+                bytecode::UnaryOp::Negative => 1,
+                bytecode::UnaryOp::Complement => 2,
+                _ => return sequential_fallback(),
+            };
+            return SequentialOperation {
+                kind: 72,
+                place: operation,
+                source: operand.value,
+                target: target.value,
+            }
+        },
+        bytecode::InstructionKind::Call {
+            results,
+            target: bytecode::CallTarget::Builtin(kind),
+            arguments,
+            variadic: false,
+        } => if !uses.scalar_locals.is_empty() && results.len() == 1 && !arguments.is_empty() {
+            let target = results[0];
+            let supported = match kind {
+                bytecode::BuiltinKind::Min | bytecode::BuiltinKind::Max => sequential_number_register(
+                    world,
+                    function,
+                    target,
+                ),
+                bytecode::BuiltinKind::Complex | bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => sequential_floating_register(
+                    world,
+                    function,
+                    target,
+                ),
+                _ => false,
+            };
+            if supported {
+                return SequentialOperation { kind: 73, place: 0, source: 0, target: target.value }
+            }
+        },
         bytecode::InstructionKind::IndexValue { target, base, index, ok: None } => if target.value
             >= 0
             && target.value < function.register_types.len()
@@ -7600,27 +7642,6 @@ fn execute_sequential_integer_binary(
     }
 }
 
-fn execute_sequential_number_conversion(
-    state: VmState,
-    frame: Frame,
-    block: bytecode::BasicBlock,
-    index: isize,
-    source: isize,
-    target: isize,
-) -> string {
-    let instruction = block.instructions[index];
-    if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
-    }
-    if convert_scalar_register(frame, source, target) {
-        return ""
-    }
-    match execute_instruction_effect(state, frame, instruction) {
-        Ok(_) => "",
-        Err(message) => sequential_error_at(state, frame, instruction.location, message),
-    }
-}
-
 fn execute_sequential_constant(
     state: VmState,
     frame: Frame,
@@ -9299,13 +9320,12 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
-                    70 => execute_sequential_number_conversion(
+                    70 | 72 | 73 => execute_sequential_scalar(
                         state,
                         frame,
                         block,
                         instruction_index,
-                        operation.source,
-                        operation.target,
+                        operation,
                     ),
                     71 => execute_sequential_floating_binary(
                         state,

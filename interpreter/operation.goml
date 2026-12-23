@@ -671,21 +671,25 @@ fn float_argument_bits(value: Value, width: isize) -> Result[u64, string] {
     }
 }
 
+fn float_extreme_bits(bits: u64, next: u64, width: isize, minimum: bool) -> u64 {
+    if width == 32 {
+        float32_bits(
+            float32_extreme(
+                float32_from_bits(bits.to_u32()),
+                float32_from_bits(next.to_u32()),
+                minimum,
+            ),
+        ).to_u64()
+    } else {
+        float64_bits(float64_extreme(float64_from_bits(bits), float64_from_bits(next), minimum))
+    }
+}
+
 fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[Value, string] {
     let mut bits = float_argument_bits(arguments[0], width)?;
     for index in 1..arguments.len() {
         let next = float_argument_bits(arguments[index], width)?;
-        bits = if width == 32 {
-            float32_bits(
-                float32_extreme(
-                    float32_from_bits(bits.to_u32()),
-                    float32_from_bits(next.to_u32()),
-                    minimum,
-                ),
-            ).to_u64()
-        } else {
-            float64_bits(float64_extreme(float64_from_bits(bits), float64_from_bits(next), minimum))
-        };
+        bits = float_extreme_bits(bits, next, width, minimum);
     }
     Result::Ok(Value::Local(LocalValue::Float { bits, width }))
 }

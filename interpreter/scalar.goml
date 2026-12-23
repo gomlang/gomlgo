@@ -120,9 +120,6 @@ fn store_scalar_register_bits(frame: Frame, target: isize, bits: u64) -> () {
 }
 
 fn convert_scalar_register(frame: Frame, source: isize, target: isize) -> bool {
-    if frame.scalar.is_empty() {
-        return false
-    }
     let source_code = frame.scalar[frame.registers.len() + source];
     if source_code & SCALAR_READY == 0.to_u64() {
         return false
@@ -205,6 +202,139 @@ fn execute_sequential_floating_binary(
                     message,
                 ),
             }
+        }
+    }
+    match execute_instruction_effect(state, frame, instruction) {
+        Ok(_) => "",
+        Err(message) => sequential_error_at(state, frame, instruction.location, message),
+    }
+}
+
+fn unary_scalar_register(frame: Frame, operation: SequentialOperation) -> bool {
+    let code = frame.scalar[frame.registers.len() + operation.source];
+    if code & SCALAR_READY == 0.to_u64()
+        || code != (frame.scalar[frame.registers.len() + operation.target] | SCALAR_READY) {
+        return false
+    }
+    let bits = frame.scalar[operation.source];
+    let width = (code & 0x7f.to_u64()).to_isize();
+    let result = if operation.place == 0 {
+        bits
+    } else if operation.place == 2 {
+        if code & (SCALAR_FLOAT | SCALAR_COMPLEX) != 0.to_u64() {
+            return false
+        }
+        integer_mask(width) ^ bits
+    } else if code & SCALAR_COMPLEX != 0.to_u64() {
+        bits ^ (1.to_u64() << 31) ^ (1.to_u64() << 63)
+    } else if code & SCALAR_FLOAT != 0.to_u64() {
+        bits ^ (1.to_u64() << (width - 1))
+    } else {
+        normalize_integer(0.to_u64() - bits, width)
+    };
+    store_scalar_register_bits(frame, operation.target, result);
+    true
+}
+
+fn scalar_source_bits(frame: Frame, id: bytecode::RegisterId, code: u64) -> Option[u64] {
+    if id.value < 0 || id.value >= frame.registers.len()
+        || frame.scalar[frame.registers.len() + id.value] != code {
+        Option::None
+    } else {
+        Option::Some(frame.scalar[id.value])
+    }
+}
+
+fn scalar_extreme_bits(frame: Frame, arguments: Vec[bytecode::RegisterId], code: u64, minimum: bool) -> Option[
+    u64,
+] {
+    let width = (code & 0x7f.to_u64()).to_isize();
+    let mut bits = scalar_source_bits(frame, arguments[0], code)?;
+    for index in 1..arguments.len() {
+        let next = scalar_source_bits(frame, arguments[index], code)?;
+        if code & SCALAR_FLOAT != 0.to_u64() {
+            bits = float_extreme_bits(bits, next, width, minimum);
+        } else {
+            let less = if code & 0x80.to_u64() != 0.to_u64() {
+                signed_integer(next, width) < signed_integer(bits, width)
+            } else {
+                next < bits
+            };
+            if less == minimum {
+                bits = next;
+            }
+        }
+    }
+    Option::Some(bits)
+}
+
+fn scalar_builtin_bits(frame: Frame, instruction: bytecode::Instruction, target: isize) -> Option[
+    u64,
+] {
+    let bytecode::InstructionKind::Call {
+        target: bytecode::CallTarget::Builtin(kind),
+        arguments,
+        ..,
+    } = instruction.kind else {
+        return Option::None
+    };
+    let code = frame.scalar[frame.registers.len() + target] | SCALAR_READY;
+    let floating = SCALAR_READY | SCALAR_FLOAT | 32.to_u64();
+    let complex = SCALAR_READY | SCALAR_COMPLEX | 64.to_u64();
+    match kind {
+        bytecode::BuiltinKind::Real | bytecode::BuiltinKind::Imag => if code == floating
+            && arguments.len() == 1 {
+            let bits = scalar_source_bits(frame, arguments[0], complex)?;
+            Option::Some(
+                if kind == bytecode::BuiltinKind::Real {
+                    bits.to_u32().to_u64()
+                } else {
+                    bits >> 32
+                },
+            )
+        } else {
+            Option::None
+        },
+        bytecode::BuiltinKind::Complex => if code == complex && arguments.len() == 2 {
+            let real = scalar_source_bits(frame, arguments[0], floating)?;
+            let imaginary = scalar_source_bits(frame, arguments[1], floating)?;
+            Option::Some(real | (imaginary << 32))
+        } else {
+            Option::None
+        },
+        bytecode::BuiltinKind::Min | bytecode::BuiltinKind::Max => scalar_extreme_bits(
+            frame,
+            arguments,
+            code,
+            kind == bytecode::BuiltinKind::Min,
+        ),
+        _ => Option::None,
+    }
+}
+
+fn execute_sequential_scalar(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    operation: SequentialOperation,
+) -> string {
+    let instruction = block.instructions[index];
+    if !count_step(state) {
+        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+    }
+    if !frame.scalar.is_empty() {
+        match operation.kind {
+            70 => if convert_scalar_register(frame, operation.source, operation.target) {
+                return ""
+            },
+            72 => if unary_scalar_register(frame, operation) {
+                return ""
+            },
+            _ => if let Some(bits) = scalar_builtin_bits(frame, instruction, operation.target) {
+                store_scalar_register_bits(frame, operation.target, bits);
+                return ""
+            },
         }
     }
     match execute_instruction_effect(state, frame, instruction) {
