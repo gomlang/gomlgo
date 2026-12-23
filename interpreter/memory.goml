@@ -163,57 +163,8 @@ fn slice_element_place(value: SliceValue, index: isize) -> Result[Place, string]
     Result::Ok(index_place(base, value.offset + index))
 }
 
-fn load_projection(memory: Memory, value: Value, projections: Vec[Projection], offset: isize) -> Result[
-    Value,
-    string,
-] {
-    if offset >= projections.len() {
-        return Result::Ok(copy_value(value))
-    }
-    match (value, projections[offset]) {
-        (
-            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
-            Projection::Field(index),
-        ) | (
-            Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
-            Projection::Index(index),
-        ) => {
-            if index < 0 || index >= elements.len() {
-                Result::Err("aggregate index out of range")
-            } else {
-                load_projection(memory, elements[index], projections, offset + 1)
-            }
-        },
-        (Value::Local(LocalValue::Slice(slice)), Projection::Index(index)) => {
-            let place = slice_element_place(slice, index)?;
-            let nested = load_place(memory, place)?;
-            load_projection(memory, nested, projections, offset + 1)
-        },
-        (Value::Local(LocalValue::BoolBacking(elements)), Projection::Index(index)) => {
-            if index < 0 || index >= elements.len() {
-                Result::Err("aggregate index out of range")
-            } else {
-                load_projection(
-                    memory,
-                    Value::Local(LocalValue::Bool(elements[index])),
-                    projections,
-                    offset + 1,
-                )
-            }
-        },
-        _ => Result::Err("place projection does not match stored value"),
-    }
-}
-
 pub fn load_place(memory: Memory, place: Place) -> Result[Value, string] {
-    if !cell_valid(memory, place.root.value) {
-        return Result::Err(f"invalid cell {place.root.value}")
-    }
-    let value = cell_value(memory, place.root.value);
-    match place.projections {
-        Some(projections) => load_projection(memory, value, projections, 0),
-        None => Result::Ok(copy_value(value)),
-    }
+    Result::Ok(copy_value(borrow_place(memory, place)?))
 }
 
 fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection], offset: isize) -> Result[
@@ -224,7 +175,7 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
         return Result::Ok(value)
     }
     match (value, projections[offset]) {
-        (
+        (Value::Local(LocalValue::SliceBacking(elements)), Projection::Index(index)) | (
             Value::Local(LocalValue::Aggregate { type_id: _, elements, host: _ }),
             Projection::Field(index),
         ) | (
@@ -278,6 +229,17 @@ fn store_projection(
         return Result::Err("store projection ended without a cell")
     }
     match (current, projections[offset]) {
+        (Value::Local(LocalValue::SliceBacking(elements)), Projection::Index(index)) => {
+            if index < 0 || index >= elements.len() {
+                return Result::Err("aggregate index out of range")
+            }
+            elements[index] = if offset + 1 == projections.len() {
+                copy_value(value)
+            } else {
+                store_projection(memory, elements[index], projections, offset + 1, value)?
+            };
+            Result::Ok(current)
+        },
         (
             Value::Local(LocalValue::Aggregate { type_id, elements, host: _ }),
             Projection::Field(index),

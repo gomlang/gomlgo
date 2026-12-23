@@ -455,6 +455,7 @@ pub enum LocalValue {
     Pointer(Option[Place]),
     Slice(SliceValue),
     BoolBacking(Vec[bool]),
+    SliceBacking(Vec[Value]),
     Aggregate {
         type_id: go_types::TypeId,
         elements: Vec[Value],

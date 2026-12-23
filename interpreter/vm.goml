@@ -3718,7 +3718,7 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         Value::Interface { static_type: _, dynamic_type: Some(_), value: None } => {
             Result::Err("interface value is missing")
         },
-        Value::Local(LocalValue::Slice(_)) | Value::Local(LocalValue::BoolBacking(_)) | Value::Local(LocalValue::Map(_)) | Value::Local(LocalValue::Function(_),) => Result::Err(
+        Value::Local(LocalValue::Slice(_)) | Value::Local(LocalValue::BoolBacking(_)) | Value::Local(LocalValue::SliceBacking(_)) | Value::Local(LocalValue::Map(_)) | Value::Local(LocalValue::Function(_),) => Result::Err(
             "hash of unhashable type",
         ),
         Value::Host { type_id: _, value: _ } => Result::Err("hash of native value is not supported"),
@@ -4515,7 +4515,10 @@ fn aggregate_value(
                 }
                 elements[value.index] = copy_value(register(frame, value.value)?);
             }
-            let backing = allocate_cell(state.memory, local_aggregate(type_id, elements));
+            let backing = allocate_cell(
+                state.memory,
+                Value::Local(LocalValue::SliceBacking(elements)),
+            );
             Result::Ok(
                 Value::Local(
                     LocalValue::Slice(
@@ -4607,7 +4610,7 @@ fn make_slice(state: VmState, type_id: go_types::TypeId, length: isize, capacity
         for _ in 0..capacity {
             elements.push(runtime_zero_value(state, element)?)
         }
-        allocate_cell(state.memory, local_aggregate(type_id, elements))
+        allocate_cell(state.memory, Value::Local(LocalValue::SliceBacking(elements)))
     };
     Result::Ok(
         Value::Local(
