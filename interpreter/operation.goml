@@ -269,15 +269,13 @@ pub fn constant_value(
             },
         )
     }
+    if let Some((width, signed)) = integer_layout(kind) {
+        let integer = constant::constant_to_integer(constant).ok_or("constant is not an integer")?;
+        return Result::Ok(integer_value(integer_magnitude(integer), width, signed))
+    }
     match constant {
         constant::ConstValue::Bool(value) => Result::Ok(Value::Local(LocalValue::Bool(value))),
         constant::ConstValue::String(value) => Result::Ok(Value::Local(LocalValue::String(value))),
-        constant::ConstValue::Int(value) => match integer_layout(kind) {
-            Some((width, signed)) => Result::Ok(
-                integer_value(integer_magnitude(value), width, signed),
-            ),
-            None => float_value(constant::ConstValue::Int(value), kind),
-        },
         value => float_value(value, kind),
     }
 }
