@@ -70,3 +70,19 @@ fn indexed_checks_reject_truncation_and_invalid_references() -> () {
         testing::assert(message.contains("type reference"))
     }
 }
+
+#[test]
+fn indexed_batches_validate_header_fields_before_comparison() -> () {
+    testing::assert_ok(parse_fact_batch("{\"rows\":[],\"final\":true,\"section\":\"defs\"}"));
+    for input in[
+        "null",
+        "[]",
+        "{\"section\":\"defs\",\"final\":false}",
+        "{\"section\":\"defs\",\"final\":false,\"rows\":{}}",
+        "{\"section\":1,\"final\":false,\"rows\":[]}",
+        "{\"section\":\"defs\",\"final\":0,\"rows\":[]}",
+        "{\"section\":\"defs\",\"rows\":[],\"rows\":[]}",
+    ] {
+        testing::assert_err(parse_fact_batch(input))
+    }
+}

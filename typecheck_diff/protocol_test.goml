@@ -113,3 +113,18 @@ fn invokes_constant_oracle() -> () {
         None => testing::fail("missing constant value"),
     }
 }
+
+#[test]
+fn indexed_lines_preserve_unicode_and_validate_bytes() -> () {
+    let data = bytes::Bytes::from_string("测🙂\r\n\nλ\n{ }");
+    let lines = indexed_lines(testing::expect_ok(bytes_to_string(data), "valid UTF-8 failed"));
+    testing::assert_eq(lines.len(), 4);
+    testing::assert_eq(lines[0], "测🙂");
+    testing::assert_eq(lines[1], "");
+    testing::assert_eq(lines[2], "λ");
+    testing::assert_eq(lines[3], "{ }");
+    testing::assert_eq(indexed_lines("\n\r\n").len(), 2);
+    testing::assert(indexed_lines("").is_empty());
+    data.push(255.to_u8());
+    testing::assert_err(bytes_to_string(data))
+}
