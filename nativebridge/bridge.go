@@ -200,6 +200,27 @@ func HashString(value string) uint64 {
 	return maphash.String(nativeMapSeed, value)
 }
 
+func NilKeyKind(value any) string {
+	ref, ok := reflectedValue(value)
+	if !ok {
+		return ""
+	}
+	current := indirectInterface(ref)
+	switch current.Kind() {
+	case reflect.Interface:
+		return "interface"
+	case reflect.Pointer:
+		if current.IsNil() {
+			return "pointer"
+		}
+	case reflect.Chan:
+		if current.IsNil() {
+			return "channel"
+		}
+	}
+	return ""
+}
+
 func DynamicValue(value any) any {
 	ref, ok := reflectedValue(value)
 	if !ok {

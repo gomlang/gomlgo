@@ -3407,21 +3407,12 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         Value::Interface { dynamic_type: Some(_), value: None, .. } => return Result::Err(
             "interface value is missing",
         ),
-        Value::Host { type_id, value } => {
-            if native_value_nil(value) {
-                let world = state.program.world;
-                match go_types::type_data(world, go_types::underlying(world, type_id)).kind {
-                    go_types::TypeKind::Pointer { .. } => return Result::Ok(13.to_u64()),
-                    go_types::TypeKind::Chan { .. } => return Result::Ok(
-                        hash_mix(19.to_u64(), (-1).to_u64()),
-                    ),
-                    go_types::TypeKind::Interface { .. } => if !native_host_value_valid(
-                        native_dynamic_value(value),
-                    ) {
-                        return Result::Ok(23.to_u64())
-                    },
-                    _ => {},
-                }
+        Value::Host { value, .. } => {
+            match native_nil_key_kind(value) {
+                "pointer" => return Result::Ok(13.to_u64()),
+                "channel" => return Result::Ok(hash_mix(19.to_u64(), (-1).to_u64())),
+                "interface" => return Result::Ok(23.to_u64()),
+                _ => {},
             }
             let (hash, message) = hash_native_value(value);
             if message != "" {

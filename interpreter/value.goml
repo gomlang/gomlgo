@@ -53,6 +53,9 @@ extern fn native_implements_error(value: HostValueRef) -> bool;
 #[go_ffi("gomlgo/nativebridge", "EqualValues")]
 extern fn equal_native_values(left: HostValueRef, right: HostValueRef) -> (bool, string);
 
+#[go_ffi("gomlgo/nativebridge", "NilKeyKind")]
+extern fn native_nil_key_kind(value: HostValueRef) -> string;
+
 #[go_ffi("gomlgo/nativebridge", "HashValue")]
 extern fn hash_native_value(value: HostValueRef) -> (u64, string);
 
