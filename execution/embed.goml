@@ -1,0 +1,241 @@
+package execution;
+
+use gomlgo::checker;
+use gomlgo::constant;
+use gomlgo::scanner;
+use gomlgo::syntax;
+use gomlgo::token;
+use gomlgo::types as go_types;
+use std::bytes;
+use std::num;
+use std::path;
+
+#[go_ffi("gomlgo/nativebridge", "ReadEmbeddedFile")]
+extern fn read_embedded_file(directory: string, name: string) -> (string, string);
+
+fn embed_import(arena: syntax::SyntaxArena, imports: Vec[syntax::NodeId]) -> bool {
+    for spec in imports {
+        let Some(syntax::SyntaxKind::ImportSpec { path, .. }) = syntax::get_kind(arena, spec) else {
+            continue
+        };
+        let Some(syntax::SyntaxKind::BasicLit { value, .. }) = syntax::get_kind(arena, path) else {
+            continue
+        };
+        if let Ok(constant::ConstValue::String(name)) = constant::parse_string_literal(value) {
+            if name == "embed" {
+                return true
+            }
+        }
+    }
+    false
+}
+
+fn embed_targets(arena: syntax::SyntaxArena, declarations: Vec[syntax::NodeId]) -> HashMap[
+    isize,
+    syntax::NodeId,
+] {
+    let targets: HashMap[isize, syntax::NodeId] = HashMap::new();
+    for declaration in declarations {
+        if let Some(syntax::SyntaxKind::GenDecl { token: "var", specs, .. }) = syntax::get_kind(
+            arena,
+            declaration,
+        ) {
+            for spec in specs {
+                targets[arena.nodes[spec.value].span.start] = spec;
+            }
+        }
+    }
+    targets
+}
+
+fn standalone_directive(source: string, start: isize) -> bool {
+    let mut index = start;
+    while index > 0 {
+        index -= 1;
+        let value = source.byte_get(index);
+        if value == b'\n' {
+            return true
+        }
+        if value != b' ' && value != b'\t' && value != b'\r' {
+            return false
+        }
+    }
+    true
+}
+
+fn embedded_content(package_value: GoListPackage, name: string) -> Result[string, string] {
+    let directory = package_value.directory;
+    let filename = path::join(directory, name);
+    let actual = match package_value.overlay.and_then(|entries| entries[filename]) {
+        Some(replacement) => path::relative(directory, replacement).map_err(
+            |error| error.to_string(),
+        )?,
+        None => name,
+    };
+    let (content, error) = read_embedded_file(directory, actual);
+    if error == "" {
+        Result::Ok(content)
+    } else {
+        Result::Err(error)
+    }
+}
+
+fn valid_embed_type(world: go_types::World, type_id: go_types::TypeId) -> bool {
+    match go_types::type_data(world, go_types::underlying(world, type_id)).kind {
+        go_types::TypeKind::Basic { basic: go_types::BasicKind::String, .. } => true,
+        go_types::TypeKind::Slice { element } => go_types::basic_kind(world, element)
+            == Option::Some(go_types::BasicKind::Uint8),
+        _ => false,
+    }
+}
+
+fn resolve_embed(
+    package_value: GoListPackage,
+    checked: checker::CheckResult,
+    index: TypeInfoIndex,
+    source: string,
+    directives: Vec[token::Token],
+    imported: bool,
+    spec: Option[syntax::NodeId],
+    local: bool,
+) -> Result[Option[EmbeddedVariable], string] {
+    let patterns: Vec[string] = Vec::new();
+    for directive in directives {
+        if !standalone_directive(source, directive.start) {
+            return Result::Err("misplaced compiler directive")
+        }
+        let literal = directive.literal;
+        append_embed_patterns(patterns, literal.byte_slice(10, literal.byte_len()))?
+    }
+    if !imported {
+        return Result::Err(
+            "go:embed requires import \"embed\" (or import _ \"embed\", if package is not used)",
+        )
+    }
+    let Some(spec) = spec else {
+        if local {
+            return Result::Err("go:embed cannot apply to var inside func")
+        }
+        return Result::Err("misplaced go:embed directive")
+    };
+    let Some(syntax::SyntaxKind::ValueSpec { names, type_node, values }) = syntax::get_kind(
+        checked.syntax.arena,
+        spec,
+    ) else {
+        return Result::Err("misplaced go:embed directive")
+    };
+    if names.len() != 1 {
+        return Result::Err("go:embed cannot apply to multiple vars")
+    }
+    if !values.is_empty() {
+        return Result::Err("go:embed cannot apply to var with initializer")
+    }
+    let type_node = type_node.ok_or("go:embed cannot apply to var without type")?;
+    let version = checker_language_version(package_value);
+    if num::parse_int_structured(version.byte_slice(4, version.byte_len())).unwrap_or(26) < 16 {
+        return Result::Err("go:embed requires go1.16 or later")
+    }
+    let node = names[0];
+    let type_id = require_node_type(index, type_node)?.type_id;
+    let world = checked.world;
+    if !valid_embed_type(world, type_id) {
+        return Result::Err(
+            "go:embed cannot apply to var of type " + go_types::format_type(world, type_id)
+                + " (gomlgo supports string and []byte)",
+        )
+    }
+    let files = matched_embed_files(package_value, patterns)?;
+    if files.len() != 1 {
+        return Result::Err(
+            "invalid go:embed: multiple files for type " + go_types::format_type(world, type_id),
+        )
+    }
+    if let Some(syntax::SyntaxKind::Ident { name: "_", .. }) = syntax::get_kind(
+        checked.syntax.arena,
+        node,
+    ) {
+        return Result::Ok(Option::None)
+    }
+    let definition = require_definition_index(index, node)?;
+    let object = index.definitions[definition].object.ok_or("go:embed variable has no object")?;
+    let content = embedded_content(package_value, files[0])?;
+    Result::Ok(Option::Some(EmbeddedVariable { node, object, content }))
+}
+
+fn embedded_variables(
+    package_value: GoListPackage,
+    prepared: checker::PreparedPackage,
+    checked: checker::CheckResult,
+    index: TypeInfoIndex,
+    diagnostics: Vec[ExecutionDiagnostic],
+) -> Vec[EmbeddedVariable] {
+    let variables: Vec[EmbeddedVariable] = Vec::new();
+    let arena = checked.syntax.arena;
+    for file in checked.syntax.files {
+        let Some(source) = checker::prepared_source_text(prepared, file) else {
+            continue
+        };
+        if !source.contains("//go:embed") {
+            continue
+        }
+        let Some(syntax::SyntaxKind::File { imports, declarations, .. }) = syntax::get_kind(
+            arena,
+            file.root,
+        ) else {
+            continue
+        };
+        let imported = embed_import(arena, imports);
+        let targets = embed_targets(arena, declarations);
+        let cursor = scanner::new_header_cursor(bytes::Bytes::from_string(source));
+        let mut pending: Vec[token::Token] = Vec::new();
+        let mut after_var = false;
+        loop {
+            let value = scanner::next_token(cursor);
+            if token::equal(value.kind, token::Kind::Comment) {
+                if value.literal == "//go:embed" || value.literal.starts_with("//go:embed ") {
+                    pending.push(value)
+                }
+                continue
+            }
+            if !pending.is_empty() {
+                if token::equal(value.kind, token::Kind::Var) {
+                    after_var = true;
+                    continue
+                }
+                match resolve_embed(
+                    package_value,
+                    checked,
+                    index,
+                    source,
+                    pending,
+                    imported,
+                    targets[value.start],
+                    after_var && token::equal(value.kind, token::Kind::Ident),
+                ) {
+                    Ok(Some(variable)) => variables.push(variable),
+                    Ok(None) => {},
+                    Err(message) => {
+                        let start = pending[0].start + 2;
+                        diagnostics.push(
+                            ExecutionDiagnostic {
+                                package_path: package_value.import_path,
+                                file: file.name,
+                                start,
+                                end: start,
+                                message,
+                                soft: false,
+                                secondary: false,
+                            },
+                        )
+                    },
+                }
+                pending = Vec::new();
+                after_var = false;
+            }
+            if token::equal(value.kind, token::Kind::Eof) {
+                break
+            }
+        }
+    }
+    variables
+}

@@ -40,6 +40,8 @@ pub struct GoListPackage {
     pub module_go_version: string,
     pub go_files: Vec[string],
     pub imports: Vec[string],
+    pub embed_patterns: Vec[string],
+    pub embed_files: Vec[string],
     pub overlay: Option[HashMap[string, string]],
 }
 
@@ -49,11 +51,18 @@ pub struct GoListResult {
     pub root_path: string,
 }
 
+pub struct EmbeddedVariable {
+    pub node: syntax::NodeId,
+    pub object: go_types::ObjectId,
+    pub content: string,
+}
+
 pub struct ExecutionPackage {
     pub package_id: go_types::PackageId,
     pub path: string,
     pub name: string,
     pub mode: ExecutionMode,
+    pub embedded: Vec[EmbeddedVariable],
     pub dependencies: Vec[go_types::PackageId],
     pub syntax: Option[syntax::PackageSyntax],
     pub info: checker::TypeInfo,

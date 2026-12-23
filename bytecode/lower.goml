@@ -2,6 +2,7 @@ package bytecode;
 
 use gomlgo::execution;
 use gomlgo::checker;
+use gomlgo::constant;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
 use std::collections;
@@ -5431,6 +5432,50 @@ fn lower_function(
     finish_function(builder, source.body)
 }
 
+fn lower_embedded_variable(builder: FunctionBuilder, variable: execution::EmbeddedVariable) -> Result[
+    (),
+    string,
+] {
+    let object = go_types::get_object(builder.world, variable.object).ok_or(
+        "invalid embedded variable",
+    )?;
+    let global = builder.object_globals[variable.object.value].ok_or(
+        "embedded variable has no global",
+    )?;
+    let place = global_place(builder, variable.node, global)?;
+    let as_string = go_types::basic_kind(builder.world, object.type_id)
+        == Option::Some(go_types::BasicKind::String);
+    let type_id = if as_string {
+        object.type_id
+    } else {
+        go_types::basic_type(builder.world, "string").ok_or("missing string type")?
+    };
+    let source = new_register(builder, type_id);
+    let content = constant::ConstValue::String(variable.content);
+    emit(
+        builder,
+        variable.node,
+        InstructionKind::Constant {
+            target: source,
+            type_id,
+            constant_kind: constant::constant_kind_name(content),
+            exact: constant::constant_exact_string(content),
+        },
+    )?;
+    let value = if as_string {
+        source
+    } else {
+        let target = new_register(builder, object.type_id);
+        emit(
+            builder,
+            variable.node,
+            InstructionKind::Convert { target, source, type_id: object.type_id },
+        )?;
+        target
+    };
+    emit(builder, variable.node, InstructionKind::Store { target: place, value })
+}
+
 fn lower_package_initializer(
     program: execution::ExecutionProgram,
     package_index: isize,
@@ -5510,6 +5555,9 @@ fn lower_package_initializer(
         continue_labels: HashMap::new(),
         labels: HashMap::new(),
     };
+    for variable in package_value.embedded {
+        lower_embedded_variable(builder, variable)?
+    }
     for fact in package_value.index.initialization_order {
         let values = lower_expression(builder, fact.right)?;
         if values.len() != fact.left.len() {

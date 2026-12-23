@@ -1,0 +1,83 @@
+package execution;
+
+use gomlgo::constant;
+use std::text;
+
+#[go_ffi("gomlgo/nativebridge", "MatchEmbeddedFile")]
+extern fn match_embedded_file(pattern: string, name: string) -> bool;
+
+fn embed_pattern_end(value: string) -> Result[isize, string] {
+    let first = value.byte_get(0);
+    if first != b'"' && first != b'`' {
+        return Result::Ok(text::fields_iter(value).next().unwrap_or(value).byte_len())
+    }
+    let mut index = 1;
+    while index < value.byte_len() {
+        let current = value.byte_get(index);
+        if current == first {
+            return Result::Ok(index + 1)
+        }
+        if first == b'"' && current == b'\\' {
+            index += 1;
+        }
+        index += 1;
+    }
+    Result::Err("invalid quoted string in //go:embed")
+}
+
+fn append_embed_patterns(patterns: Vec[string], arguments: string) -> Result[(), string] {
+    let mut rest = text::trim(arguments);
+    if rest == "" {
+        return Result::Err("usage: //go:embed pattern...")
+    }
+    while rest != "" {
+        let end = embed_pattern_end(rest)?;
+        let tail = rest.byte_slice(end, rest.byte_len());
+        let next = text::trim_start(tail);
+        if tail != "" && tail == next {
+            return Result::Err("invalid quoted string in //go:embed")
+        }
+        let literal = rest.byte_slice(0, end);
+        if literal.starts_with("\"") || literal.starts_with("`") {
+            let Ok(constant::ConstValue::String(pattern)) = constant::parse_string_literal(literal) else {
+                return Result::Err("invalid quoted string in //go:embed")
+            };
+            patterns.push(pattern)
+        } else {
+            patterns.push(literal)
+        }
+        rest = next;
+    }
+    Result::Ok(())
+}
+
+fn matched_embed_files(package_value: GoListPackage, patterns: Vec[string]) -> Result[
+    Vec[string],
+    string,
+] {
+    for pattern in patterns {
+        let mut listed = false;
+        for accepted in package_value.embed_patterns {
+            if pattern == accepted {
+                listed = true;
+                break
+            }
+        }
+        if !listed {
+            return Result::Err("invalid go:embed: go list did not resolve pattern " + pattern)
+        }
+    }
+    let result: Vec[string] = Vec::new();
+    for name in package_value.embed_files {
+        for pattern in patterns {
+            if match_embedded_file(pattern, name) {
+                result.push(name);
+                break
+            }
+        }
+    }
+    if result.is_empty() {
+        return Result::Err("invalid go:embed: no matching files found")
+    }
+    Result::Ok(result)
+}

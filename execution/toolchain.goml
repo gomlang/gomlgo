@@ -201,6 +201,8 @@ fn decode_list_package(value: json::Value) -> Result[GoListPackage, string] {
             module_go_version: package_module_string(value, "GoVersion"),
             go_files: optional_json_strings(value, "GoFiles")?,
             imports: optional_json_strings(value, "Imports")?,
+            embed_patterns: optional_json_strings(value, "EmbedPatterns")?,
+            embed_files: optional_json_strings(value, "EmbedFiles")?,
             overlay: Option::None,
         },
     )
@@ -247,7 +249,7 @@ fn list_go_package_patterns(
     listing: string,
 ) -> Result[GoListResult, string] {
     let command = process::Command::new(toolchain.binary).arg("list").arg(listing).arg(
-        "-json=Dir,ImportPath,Name,Standard,DepOnly,Module,GoFiles,Imports,CgoFiles,SFiles,SysoFiles,EmbedPatterns,Error",
+        "-json=Dir,ImportPath,Name,Standard,DepOnly,Module,GoFiles,Imports,CgoFiles,SFiles,SysoFiles,EmbedPatterns,EmbedFiles,Error",
     );
     let command = match workspace {
         Some(workspace) => directory_list_command(command, workspace),
@@ -281,10 +283,9 @@ fn list_go_package_patterns(
                 || !optional_json_strings(value, "SFiles")?.is_empty() {
                 return Result::Err("directory execution does not support cgo or assembly sources")
             }
-            if !optional_json_strings(value, "SysoFiles")?.is_empty()
-                || !optional_json_strings(value, "EmbedPatterns")?.is_empty() {
+            if !optional_json_strings(value, "SysoFiles")?.is_empty() {
                 return Result::Err(
-                    "directory execution does not support binary objects or embedded files in "
+                    "directory execution does not support binary objects in "
                         + required_json_string(value, "ImportPath")?,
                 )
             }

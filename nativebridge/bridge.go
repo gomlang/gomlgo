@@ -5,11 +5,15 @@ import (
 	"encoding/hex"
 	"fmt"
 	"hash/maphash"
+	"io"
+	"io/fs"
 	"math"
 	"os"
+	"path"
 	"reflect"
 	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf8"
@@ -1106,4 +1110,58 @@ func invoke(function reflect.Value, arguments []ValueRef, slice bool) (result Ca
 
 func exitAdapter(code int) {
 	panic(exitSignal{code: code})
+}
+
+func MatchEmbeddedFile(pattern, name string) bool {
+	pattern, all := strings.CutPrefix(pattern, "all:")
+	for {
+		if matched, _ := path.Match(pattern, name); matched {
+			return true
+		}
+		last := strings.LastIndexByte(name, '/')
+		if last < 0 || last+1 >= len(name) {
+			return false
+		}
+		if !all && (name[last+1] == '.' || name[last+1] == '_') {
+			return false
+		}
+		name = name[:last]
+	}
+}
+
+func ReadEmbeddedFile(directory, name string) (string, string) {
+	if !fs.ValidPath(name) || name == "." {
+		return "", "invalid embedded file path outside package directory: " + name
+	}
+	root, err := os.OpenRoot(directory)
+	if err != nil {
+		return "", err.Error()
+	}
+	defer root.Close()
+	for current := name; current != "."; current = path.Dir(current) {
+		info, err := root.Lstat(current)
+		if err != nil {
+			return "", err.Error()
+		}
+		if current == name && !info.Mode().IsRegular() || current != name && !info.IsDir() {
+			return "", "cannot embed irregular file " + current
+		}
+	}
+	file, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", err.Error()
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return "", err.Error()
+	}
+	if !info.Mode().IsRegular() {
+		return "", "cannot embed irregular file " + name
+	}
+	data, err := io.ReadAll(file)
+	if err != nil {
+		return "", err.Error()
+	}
+	return string(data), ""
 }

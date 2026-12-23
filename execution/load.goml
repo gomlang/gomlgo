@@ -254,6 +254,7 @@ fn check_package_order(
                     path: package_path,
                     name: package_value.name,
                     mode,
+                    embedded: Vec::new(),
                     dependencies,
                     syntax: Option::None,
                     info: checker::empty_info(),
@@ -299,12 +300,18 @@ fn check_package_order(
             for diagnostic in indexed.diagnostics {
                 diagnostics.push(diagnostic)
             }
+            let embedded = if mode == ExecutionMode::Interpreted && checked.diagnostics.is_empty() {
+                embedded_variables(package_value, prepared, checked, indexed.index, diagnostics)
+            } else {
+                Vec::new()
+            };
             packages.push(
                 ExecutionPackage {
                     package_id: checked.package_id,
                     path: package_path,
                     name: package_value.name,
                     mode,
+                    embedded,
                     dependencies,
                     syntax: if mode == ExecutionMode::Interpreted {
                         Option::Some(checked.syntax)

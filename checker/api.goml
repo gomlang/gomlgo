@@ -48,6 +48,18 @@ pub struct PreparedPackage {
     source_texts: Vec[(string, string)],
 }
 
+pub fn prepared_source_text(prepared: PreparedPackage, file: syntax::SyntaxFile) -> Option[string] {
+    if file.id.value < 0 || file.id.value >= prepared.source_texts.len() {
+        return Option::None
+    }
+    let (name, text) = prepared.source_texts[file.id.value];
+    if name == file.name {
+        Option::Some(text)
+    } else {
+        Option::None
+    }
+}
+
 pub struct CheckDiagnostic {
     pub file: string,
     pub start: isize,
