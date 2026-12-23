@@ -173,3 +173,45 @@ fn division_normalizes_high_and_low_limbs_without_mutating_inputs() -> () {
         );
     }
 }
+
+fn assert_gcd(left: Natural, right: Natural, expected: Natural) -> () {
+    let first = natural_copy(left);
+    let second = natural_copy(right);
+    let result = natural_gcd(left, right);
+    testing::assert_eq(natural_compare(result, expected), 0);
+    testing::assert_eq(natural_compare(natural_gcd(right, left), expected), 0);
+    if !result.limbs.is_empty() {
+        result.limbs[0] = ~result.limbs[0];
+    }
+    testing::assert_eq(natural_compare(left, first), 0);
+    testing::assert_eq(natural_compare(right, second), 0)
+}
+
+#[test]
+fn gcd_reduces_words_and_shared_powers_of_two_without_aliasing() -> () {
+    let all_bits = parse_natural("18446744073709551615");
+    let wide = natural_shift_left(all_bits, 4096);
+    assert_gcd(natural_zero(), natural_zero(), natural_zero());
+    assert_gcd(wide, natural_zero(), wide);
+    assert_gcd(wide, wide, wide);
+    assert_gcd(all_bits, parse_natural("4294967295"), parse_natural("4294967295"));
+    assert_gcd(wide, parse_natural("4294967295"), parse_natural("4294967295"));
+    assert_gcd(wide, all_bits, all_bits);
+    for shift in[0, 1, 31, 32, 63, 64, 65, 1024] {
+        let shared = natural_shift_left(all_bits, shift);
+        let left = natural_mul(shared, natural_add_small(natural_shift_left(natural_one(), 320), 1));
+        let right = natural_mul(
+            shared,
+            natural_add_small(natural_shift_left(natural_one(), 320), 2),
+        );
+        assert_gcd(left, right, shared);
+    }
+}
+
+#[test]
+fn word_division_preserves_both_halves_of_a_uint64() -> () {
+    assert_division("18446744073709551615", "4294967296", "4294967295", "4294967295");
+    assert_division("18446744073709551615", "3", "6148914691236517205", "0");
+    assert_division("18446744073709551615", "18446744073709551615", "1", "0");
+    assert_division("0", "1", "0", "0")
+}
