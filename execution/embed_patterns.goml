@@ -51,25 +51,56 @@ fn append_embed_patterns(patterns: Vec[string], arguments: string) -> Result[(),
     Result::Ok(())
 }
 
-fn matched_embed_files(package_value: GoListPackage, patterns: Vec[string]) -> Result[
+fn new_embedded_files(package_value: GoListPackage) -> EmbeddedFiles {
+    let contents: HashMap[string, Option[string]] = HashMap::new();
+    for name in package_value.embed_files {
+        contents[name] = Option::None;
+    }
+    let patterns: HashMap[string, Option[string]] = HashMap::new();
+    for pattern in package_value.embed_patterns {
+        let name = if pattern.starts_with("all:") {
+            pattern.byte_slice(4, pattern.byte_len())
+        } else {
+            pattern
+        };
+        patterns[pattern] = if contents[name].is_some() && !name.contains("*")
+            && !name.contains("?")
+            && !name.contains("[")
+            && !name.contains("\\") {
+            Option::Some(name)
+        } else {
+            Option::None
+        };
+    }
+    EmbeddedFiles { package_value, patterns, contents }
+}
+
+fn matched_embed_files(embedded: EmbeddedFiles, patterns: Vec[string]) -> Result[
     Vec[string],
     string,
 ] {
+    let literals: HashMap[string, bool] = HashMap::new();
+    let remaining: Vec[string] = Vec::new();
     for pattern in patterns {
-        let mut listed = false;
-        for accepted in package_value.embed_patterns {
-            if pattern == accepted {
-                listed = true;
-                break
-            }
-        }
-        if !listed {
+        let Some(literal) = embedded.patterns[pattern] else {
             return Result::Err("invalid go:embed: go list did not resolve pattern " + pattern)
+        };
+        if let Some(name) = literal {
+            if patterns.len() == 1 {
+                return Result::Ok(Vec::from_array([name]))
+            }
+            literals[name] = true;
+        } else {
+            remaining.push(pattern)
         }
     }
     let result: Vec[string] = Vec::new();
-    for name in package_value.embed_files {
-        for pattern in patterns {
+    for name in embedded.package_value.embed_files {
+        if literals[name].is_some() {
+            result.push(name);
+            continue
+        }
+        for pattern in remaining {
             if match_embedded_file(pattern, name) {
                 result.push(name);
                 break

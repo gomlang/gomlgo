@@ -65,11 +65,15 @@ fn standalone_directive(source: string, start: isize) -> bool {
 
 struct EmbeddedFiles {
     package_value: GoListPackage,
-    contents: HashMap[string, string],
+    patterns: HashMap[string, Option[string]],
+    contents: HashMap[string, Option[string]],
 }
 
 fn embedded_content(files: EmbeddedFiles, name: string) -> Result[string, string] {
-    if let Some(content) = files.contents[name] {
+    let Some(known) = files.contents[name] else {
+        return Result::Err("invalid go:embed: go list did not resolve file " + name)
+    };
+    if let Some(content) = known {
         return Result::Ok(content)
     }
     let package_value = files.package_value;
@@ -83,7 +87,7 @@ fn embedded_content(files: EmbeddedFiles, name: string) -> Result[string, string
     };
     let (content, error) = read_embedded_file(directory, actual);
     if error == "" {
-        files.contents[name] = content;
+        files.contents[name] = Option::Some(content);
         Result::Ok(content)
     } else {
         Result::Err(error)
@@ -169,7 +173,7 @@ fn resolve_embed(
             "go:embed cannot apply to var of type " + go_types::format_type(world, type_id),
         )
     }
-    let files = matched_embed_files(package_value, patterns)?;
+    let files = matched_embed_files(embedded, patterns)?;
     if !filesystem && files.len() != 1 {
         return Result::Err(
             "invalid go:embed: multiple files for type " + go_types::format_type(world, type_id),
@@ -204,7 +208,7 @@ fn embedded_variables(
 ) -> Vec[EmbeddedVariable] {
     let variables: Vec[EmbeddedVariable] = Vec::new();
     let arena = checked.syntax.arena;
-    let embedded = EmbeddedFiles { package_value, contents: HashMap::new() };
+    let embedded = new_embedded_files(package_value);
     for file in checked.syntax.files {
         let Some(source) = checker::prepared_source_text(prepared, file) else {
             continue
