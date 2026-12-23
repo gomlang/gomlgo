@@ -232,3 +232,36 @@ fn binary_float_exact_strings_preserve_sign_and_storage_after_arithmetic() -> ()
     );
     testing::assert_eq(constant_exact_string(round_trip), exact)
 }
+
+#[test]
+fn real_arithmetic_uses_the_correct_result_kind_and_preserves_operands() -> () {
+    let large = integer_constant("18446744073709551617");
+    let negative = integer_constant("-3");
+    let fraction = float_constant("-3", "5");
+    for (value, expression) in[
+        (constant_add(large, negative), "18446744073709551617 - 3"),
+        (constant_sub(negative, large), "-3 - 18446744073709551617"),
+        (constant_mul(large, negative), "18446744073709551617 * -3"),
+        (constant_div(large, negative), "18446744073709551617 / -3"),
+    ] {
+        testing::assert_eq(constant_kind(value), ConstantKind::Int);
+        testing::assert_eq(constant_exact_string(value), oracle_exact(expression));
+    }
+    for (value, expression) in[
+        (constant_add(large, fraction), "18446744073709551617 - 0.6"),
+        (constant_mul(fraction, negative), "-0.6 * -3"),
+        (constant_div(negative, fraction), "-3 / -0.6"),
+        (constant_div(fraction, negative), "-0.6 / -3"),
+    ] {
+        testing::assert_eq(constant_kind(value), ConstantKind::Float);
+        testing::assert_eq(constant_exact_string(value), oracle_exact(expression));
+    }
+    testing::assert_eq(constant_exact_string(large), "18446744073709551617");
+    testing::assert_eq(constant_exact_string(negative), "-3");
+    testing::assert_eq(constant_exact_string(fraction), "-3/5");
+    testing::assert(constant_equal(negative, float_constant("-3", "1")));
+    testing::assert(!constant_equal(negative, fraction));
+    testing::assert_eq(constant_compare(negative, large).unwrap_or(0), -1);
+    testing::assert_eq(constant_compare(negative, fraction).unwrap_or(0), -1);
+    testing::assert_eq(constant_compare(fraction, float_constant("-4", "5")).unwrap_or(0), 1)
+}
