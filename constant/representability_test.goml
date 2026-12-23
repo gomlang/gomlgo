@@ -1,5 +1,6 @@
 package constant;
 
+use gomlgo::typecheck_diff;
 use gomlgo::types as go_types;
 use std::testing;
 
@@ -255,5 +256,32 @@ fn rounded_dyadic_values_do_not_alias_input_limbs() -> () {
         result.numerator.magnitude.limbs[0] = 3;
         result.denominator.limbs[0] = 5;
         testing::assert_eq(constant_exact_string(value), before)
+    }
+}
+
+#[test]
+fn minimum_binary_exponent_conversions_match_go() -> () {
+    let sizes = amd64_sizes();
+    for (kind, name) in[
+        (go_types::BasicKind::Float32, "float32"),
+        (go_types::BasicKind::Float64, "float64"),
+        (go_types::BasicKind::Complex64, "complex64"),
+        (go_types::BasicKind::Complex128, "complex128"),
+    ] {
+        for literal in["0x.4p-2147483647", "-0x.7fp-2147483647", "0x.8p-2147483647"] {
+            let expression = name + "(" + literal + ")";
+            let reference = testing::expect_ok(
+                typecheck_diff::run_constant(
+                    typecheck_diff::ConstantRequest { expression, go_version: "go1.26" },
+                ),
+                "failed to check conversion",
+            );
+            let rounded = round_constant(signed_float(literal), kind, sizes);
+            testing::assert_eq(rounded.is_some(), reference.ok);
+            if let Some(value) = rounded {
+                let expected = testing::expect_some(reference.value, "missing conversion result");
+                testing::assert_eq(constant_exact_string(value), expected.exact)
+            }
+        }
     }
 }
