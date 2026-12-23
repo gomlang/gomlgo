@@ -13,6 +13,8 @@ const DIAGNOSTIC_LIMIT: isize = 100;
 
 const CURSOR_FUEL: isize = 256;
 
+const RECOVERY_RETRIES: isize = 10;
+
 const TOKEN_WINDOW: isize = 64;
 
 const SIGNATURE_WINDOW: isize = 8;
@@ -22,6 +24,12 @@ pub struct ParseResult {
     pub diagnostics: Vec[diagnostic::Diagnostic],
 }
 
+struct RecoveryPoint {
+    position: isize,
+    retries: isize,
+    pending: bool,
+}
+
 struct Parser {
     tokens: Vec[token::Token],
     scanner_cursor: scanner::Scanner,
@@ -29,6 +37,7 @@ struct Parser {
     cursor: Ref[isize],
     buffer_offset: Ref[isize],
     fuel: Ref[isize],
+    recovery: Ref[RecoveryPoint],
     nesting: Ref[isize],
     expr_level: Ref[isize],
     depth_limit_hit: Ref[bool],
@@ -75,6 +84,7 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
         cursor: Ref::new(0),
         buffer_offset: Ref::new(0),
         fuel: Ref::new(CURSOR_FUEL),
+        recovery: Ref::new(RecoveryPoint { position: -1, retries: 0, pending: false }),
         nesting: Ref::new(0),
         expr_level: Ref::new(0),
         depth_limit_hit: Ref::new(false),
@@ -323,19 +333,40 @@ fn ensure_progress(parser: Parser, before: isize, context: string) -> bool {
     if after > before || eof(parser) {
         true
     } else {
+        let mut point = parser.recovery.get();
+        if point.position == after && point.pending {
+            point.pending = false;
+            parser.recovery.set(point);
+            return true
+        }
         report(parser, current(parser).start, "parser made no progress while parsing " + context);
         let _ = advance(parser);
         false
     }
 }
 
+fn synchronize(parser: Parser) -> bool {
+    let position = cursor_position(parser);
+    let mut point = parser.recovery.get();
+    if point.position != position {
+        point.position = position;
+        point.retries = 0;
+    } else if point.retries >= RECOVERY_RETRIES || parser.diagnostics.len() > DIAGNOSTIC_LIMIT {
+        return false
+    } else {
+        point.retries += 1;
+    }
+    point.pending = true;
+    parser.recovery.set(point);
+    true
+}
+
 fn recover_until(parser: Parser, recovery: Vec[token::Kind]) -> () {
-    while !eof(parser) && !at_any(parser, recovery) {
-        let before = cursor_position(parser);
-        let _ = advance(parser);
-        if !ensure_progress(parser, before, "error recovery") {
+    while !eof(parser) {
+        if at_any(parser, recovery) && synchronize(parser) {
             break
         }
+        let _ = advance(parser);
     }
 }
 
