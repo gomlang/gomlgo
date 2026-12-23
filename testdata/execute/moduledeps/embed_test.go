@@ -201,3 +201,12 @@ func TestEmbeddedSourceFilesAreData(t *testing.T) {
 	f.write("main.go", "package main\nimport \"embed\"\n//go:embed go.mod\nvar Files embed.FS\nfunc main(){}\n")
 	f.reject("reserved or invalid path", "main.go")
 }
+
+func TestEmbeddedScalarWithCatalogCall(t *testing.T) {
+	f := newEmbedFixture(t)
+	f.write("data", "hello")
+	f.write("main.go", "package main\nimport (_ \"embed\"; \"fmt\")\n//go:embed data\nvar text string\nfunc main(){fmt.Println(text)}\n")
+	t.Setenv("GOMLGO_IMAGE_SOURCE", filepath.Join(f.dir, "absent.go"))
+	f.compare(".")
+	f.compare("main.go")
+}
