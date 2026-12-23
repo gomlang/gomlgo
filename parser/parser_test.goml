@@ -297,3 +297,15 @@ fn preserves_detached_groups_and_expression_comment_mode() -> () {
     testing::assert(ast::get_node(field, "doc").is_none());
     testing::assert(ast::get_node(field, "comment").is_none())
 }
+
+#[test]
+fn explicit_semicolons_bind_comments_across_trivia() -> () {
+    let file = assert_valid_file(
+        "package p\nvar (\n A = 1   ; // First\n B = 2 /* inline */; // Second\n C = 3 /* attached */\n)\n",
+    );
+    let specs = ast::get_nodes(ast::get_nodes(file, "decls")[0], "specs");
+    testing::assert_eq(attached_text(specs[0], "comment"), "// First");
+    testing::assert_eq(attached_text(specs[1], "comment"), "// Second");
+    testing::assert_eq(attached_text(specs[2], "comment"), "/* attached */");
+    testing::assert_eq(ast::get_nodes(file, "comments").len(), 4)
+}
