@@ -1,0 +1,165 @@
+package bytecode;
+
+use gomlgo::checker;
+use gomlgo::syntax;
+
+struct ExpressionOrder {
+    active: Ref[bool],
+    results: HashMap[isize, Vec[RegisterId]],
+}
+
+fn new_expression_order() -> ExpressionOrder {
+    ExpressionOrder { active: Ref::new(false), results: HashMap::new() }
+}
+
+fn order_operands(builder: FunctionBuilder, nodes: Vec[syntax::NodeId]) -> Result[(), string] {
+    for node in nodes {
+        order_operand(builder, node, true)?
+    }
+    Result::Ok(())
+}
+
+fn order_optional_operand(builder: FunctionBuilder, node: Option[syntax::NodeId]) -> Result[
+    (),
+    string,
+] {
+    if let Some(value) = node {
+        order_operand(builder, value, true)?
+    }
+    Result::Ok(())
+}
+
+fn order_operand(builder: FunctionBuilder, node: syntax::NodeId, save: bool) -> Result[(), string] {
+    if builder.order.results.len() != 0 && builder.order.results[node.value].is_some() {
+        return Result::Ok(())
+    }
+    let evaluate = match node_kind(builder, node) {
+        syntax::SyntaxKind::CallExpr { function, arguments, .. } => {
+            if let Ok(fact) = node_fact(builder, node) {
+                if checker::type_fact_has_constant(fact) {
+                    return Result::Ok(())
+                }
+            }
+            let conversion = node_fact(builder, function)?.type_expr;
+            if !conversion {
+                order_operand(builder, function, true)?
+            }
+            order_operands(builder, arguments)?;
+            !conversion
+        },
+        syntax::SyntaxKind::UnaryExpr { op, expression, .. } => {
+            order_operand(builder, expression, true)?;
+            op == "<-"
+        },
+        syntax::SyntaxKind::BinaryExpr { left, op, right, .. } => {
+            if op == "&&" || op == "||" {
+                true
+            } else {
+                order_operand(builder, left, true)?;
+                order_operand(builder, right, true)?;
+                false
+            }
+        },
+        syntax::SyntaxKind::ParenExpr { expression, .. } | syntax::SyntaxKind::StarExpr {
+            expression,
+            ..,
+        } | syntax::SyntaxKind::SelectorExpr { expression, .. } | syntax::SyntaxKind::TypeAssertExpr {
+            expression,
+            ..,
+        } | syntax::SyntaxKind::IndexListExpr { expression, .. } => {
+            order_operand(builder, expression, true)?;
+            false
+        },
+        syntax::SyntaxKind::IndexExpr { expression, index, .. } => {
+            order_operand(builder, expression, true)?;
+            order_operand(builder, index, true)?;
+            false
+        },
+        syntax::SyntaxKind::SliceExpr { expression, low, high, max, .. } => {
+            order_operand(builder, expression, true)?;
+            order_optional_operand(builder, low)?;
+            order_optional_operand(builder, high)?;
+            order_optional_operand(builder, max)?;
+            false
+        },
+        syntax::SyntaxKind::CompositeLit { elements, .. } => {
+            if map_type(builder, node_type(builder, node)?) {
+                true
+            } else {
+                order_operands(builder, elements)?;
+                false
+            }
+        },
+        syntax::SyntaxKind::KeyValueExpr { key, value, .. } => {
+            order_operand(builder, key, true)?;
+            order_operand(builder, value, true)?;
+            false
+        },
+        _ => false,
+    };
+    if save && evaluate {
+        builder.order.results[node.value] = lower_ordered_expression(builder, node)?;
+    }
+    Result::Ok(())
+}
+
+fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
+    Vec[RegisterId],
+    string,
+] {
+    if builder.order.results.len() != 0 {
+        if let Some(saved) = builder.order.results[node.value] {
+            let _ = builder.order.results.remove(node.value);
+            return Result::Ok(saved)
+        }
+    }
+    if builder.order.active.get() {
+        return lower_ordered_expression(builder, node)
+    }
+    builder.order.active.set(true);
+    order_operand(builder, node, false)?;
+    let result = lower_ordered_expression(builder, node);
+    builder.order.active.set(false);
+    result
+}
+
+fn lower_expression_list(builder: FunctionBuilder, nodes: Vec[syntax::NodeId]) -> Result[
+    Vec[RegisterId],
+    string,
+] {
+    if builder.order.active.get() || nodes.len() < 2 {
+        return lower_ordered_expression_list(builder, nodes)
+    }
+    builder.order.active.set(true);
+    order_operands(builder, nodes)?;
+    let result = lower_ordered_expression_list(builder, nodes);
+    builder.order.active.set(false);
+    result
+}
+
+fn lower_assignment(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    left: Vec[syntax::NodeId],
+    token: string,
+    right: Vec[syntax::NodeId],
+) -> Result[(), string] {
+    builder.order.active.set(true);
+    order_operands(builder, left)?;
+    order_operands(builder, right)?;
+    let result = lower_ordered_assignment(builder, node, left, token, right);
+    builder.order.active.set(false);
+    result
+}
+
+fn order_pair(builder: FunctionBuilder, left: syntax::NodeId, right: syntax::NodeId) -> Result[
+    (),
+    string,
+] {
+    let active = builder.order.active.get();
+    builder.order.active.set(true);
+    order_operand(builder, left, true)?;
+    order_operand(builder, right, true)?;
+    builder.order.active.set(active);
+    Result::Ok(())
+}

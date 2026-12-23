@@ -54,6 +54,7 @@ fn generated_builder(
     register_interpreted_function(parent, object, function);
     parent.function_capture_objects.push(FunctionCaptures { objects: Vec::new() });
     let builder = FunctionBuilder {
+        order: new_expression_order(),
         world: parent.world,
         syntax: parent.syntax,
         index: parent.index,

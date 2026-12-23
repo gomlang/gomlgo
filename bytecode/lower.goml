@@ -144,6 +144,7 @@ struct OpenBlock {
 }
 
 struct FunctionBuilder {
+    order: ExpressionOrder,
     world: go_types::World,
     syntax: syntax::PackageSyntax,
     index: execution::TypeInfoIndex,
@@ -1330,6 +1331,8 @@ fn lower_short_circuit(
     right_node: syntax::NodeId,
     and_operator: bool,
 ) -> Result[RegisterId, string] {
+    let active = builder.order.active.get();
+    builder.order.active.set(false);
     let left = lower_single_expression(builder, left_node)?;
     let right_block = new_block(builder);
     let join_block = new_block(builder);
@@ -1363,6 +1366,7 @@ fn lower_short_circuit(
         TerminatorKind::Jump { target: join_block, arguments: Vec::from_array([right]) },
     )?;
     switch_to(builder, join_block);
+    builder.order.active.set(active);
     Result::Ok(result)
 }
 
@@ -2499,6 +2503,7 @@ fn lower_composite_literal(
             for element in elements {
                 match node_kind(builder, element) {
                     syntax::SyntaxKind::KeyValueExpr { key, colon: _, value } => {
+                        order_pair(builder, key, value)?;
                         let lowered_key = lower_single_expression(builder, key)?;
                         let lowered_value = lower_single_expression(builder, value)?;
                         let coerced_key = coerce_register(builder, key, lowered_key, map_types.0)?;
@@ -2655,11 +2660,18 @@ fn lower_generic_function_value(builder: FunctionBuilder, node: syntax::NodeId) 
     }
 }
 
-fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
+fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
     Vec[RegisterId],
     string,
 ] {
     match node_kind(builder, node) {
+        syntax::SyntaxKind::CallExpr { .. } => {
+            if let Ok(fact) = node_fact(builder, node) {
+                if checker::type_fact_has_constant(fact) {
+                    return Result::Ok(Vec::from_array([emit_constant(builder, node)?]))
+                }
+            }
+        },
         syntax::SyntaxKind::UnaryExpr { op_pos: _, op: _, expression: _ } | syntax::SyntaxKind::BinaryExpr {
             left: _,
             op_pos: _,
@@ -3087,7 +3099,7 @@ fn lower_single_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Re
     }
 }
 
-fn lower_expression_list(builder: FunctionBuilder, nodes: Vec[syntax::NodeId]) -> Result[
+fn lower_ordered_expression_list(builder: FunctionBuilder, nodes: Vec[syntax::NodeId]) -> Result[
     Vec[RegisterId],
     string,
 ] {
@@ -3246,7 +3258,7 @@ fn renew_definition_local(builder: FunctionBuilder, node: syntax::NodeId) -> Res
     }
 }
 
-fn lower_assignment(
+fn lower_ordered_assignment(
     builder: FunctionBuilder,
     node: syntax::NodeId,
     left: Vec[syntax::NodeId],
@@ -3267,11 +3279,6 @@ fn lower_assignment(
             return Result::Err("compound assignment requires one target and one value")
         }
         let type_id = node_type(builder, left[0])?;
-        let early_operand = if !checker::type_fact_has_constant(node_fact(builder, right[0])?) {
-            Option::Some(lower_single_expression(builder, right[0])?)
-        } else {
-            Option::None
-        };
         let current = match targets[0] {
             AssignmentTarget::Place(Some(place)) => emit_load(builder, left[0], place, type_id)?,
             AssignmentTarget::Place(None) => {
@@ -3287,10 +3294,7 @@ fn lower_assignment(
                 target
             },
         };
-        let operand = match early_operand {
-            Some(operand) => operand,
-            None => lower_single_expression(builder, right[0])?,
-        };
+        let operand = lower_single_expression(builder, right[0])?;
         let result = new_register(builder, type_id);
         emit(
             builder,
@@ -4851,6 +4855,9 @@ fn lower_call_statement(
 ) -> Result[(), string] {
     match node_kind(builder, call) {
         syntax::SyntaxKind::CallExpr { function, lparen: _, arguments, ellipsis, rparen: _ } => {
+            builder.order.active.set(true);
+            order_operand(builder, call, false)?;
+            builder.order.active.set(false);
             let target = lower_call_target(builder, function)?;
             let values = lower_call_arguments(builder, node, function, arguments, ellipsis, target)?;
             emit(
@@ -5040,6 +5047,7 @@ fn lower_statement(builder: FunctionBuilder, node: syntax::NodeId) -> Result[(),
             lower_call_statement(builder, node, call, false)
         },
         syntax::SyntaxKind::SendStmt { channel, arrow: _, value } => {
+            order_pair(builder, channel, value)?;
             let element_type = match go_types::get_type(
                 builder.world,
                 go_types::underlying(builder.world, node_type(builder, channel)?),
@@ -5373,6 +5381,7 @@ fn lower_function(
         },
     );
     let builder = FunctionBuilder {
+        order: new_expression_order(),
         world: program.world,
         syntax: package_syntax,
         index: package_value.index,
@@ -5460,6 +5469,7 @@ fn lower_package_initializer(
         },
     );
     let builder = FunctionBuilder {
+        order: new_expression_order(),
         world: program.world,
         syntax: package_syntax,
         index: package_value.index,
