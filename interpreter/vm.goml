@@ -310,6 +310,7 @@ enum FastExpression {
 
 enum FastFunction {
     Unavailable,
+    Native(bytecode::NativeCallId),
     Integer(FastIntegerFunction),
     Constant {
         value: Value,
@@ -2026,6 +2027,12 @@ fn fast_function(world: go_types::World, function: bytecode::BytecodeFunction) -
 fn fast_functions(program: bytecode::BytecodeProgram) -> Vec[FastFunction] {
     let values: Vec[FastFunction] = Vec::with_capacity(program.functions.len());
     for function in program.functions {
+        if !program.native_calls.is_empty() {
+            if let Some(call) = native_adapter_call(program, function) {
+                values.push(FastFunction::Native(call));
+                continue
+            }
+        }
         values.push(fast_function(program.world, function))
     }
     values
@@ -2891,7 +2898,7 @@ fn execute_fast_call(
         return Option::None
     }
     match state.fast_functions[function_id.value] {
-        FastFunction::Unavailable => Option::None,
+        FastFunction::Unavailable | FastFunction::Native(_) => Option::None,
         FastFunction::Integer(plan) => execute_fast_integer_call(
             state,
             frame,
@@ -9188,6 +9195,12 @@ fn execute_function(
     }
     validate_function(state, function_id)?;
     let function = state.program.functions[function_id.value];
+    if let FastFunction::Native(call) = state.fast_functions[function_id.value] {
+        if arguments.len() == function.parameters.len() && captures.is_empty()
+            && fast_steps_available(state, function.blocks[0].instructions.len() + 1) {
+            return execute_native_adapter(state, function, call, arguments)
+        }
+    }
     if let FastFunction::Integer(plan) = state.fast_functions[function_id.value] {
         if function.parameters.len() == arguments.len() && function.captures.len() == captures.len() {
             if let Some(values) = execute_fast_integer_values(state, plan, arguments, captures) {

@@ -1,0 +1,121 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+fn native_adapter_call(program: bytecode::BytecodeProgram, function: bytecode::BytecodeFunction) -> Option[
+    bytecode::NativeCallId,
+] {
+    let count = function.parameters.len();
+    if !function.captures.is_empty() || function.blocks.len() != 1 || function.entry.value != 0
+        || function.locals.len() != count + function.results.len()
+        || function.place_count != count
+        || function.register_types.len() != function.locals.len() {
+        return Option::None
+    }
+    let block = function.blocks[0];
+    if !block.parameters.is_empty() || block.instructions.len() != count * 2 + 1 {
+        return Option::None
+    }
+    let bytecode::InstructionKind::Call {
+        results,
+        target: bytecode::CallTarget::Native(call),
+        arguments,
+        variadic,
+    } = block.instructions[count * 2].kind else {
+        return Option::None
+    };
+    let bytecode::TerminatorKind::Return { values } = block.terminator.kind else {
+        return Option::None
+    };
+    if call.value < 0 || call.value >= program.native_calls.len() {
+        return Option::None
+    }
+    let native = program.native_calls[call.value];
+    if function.signature.value != native.signature.value || native.variadic != variadic
+        || arguments.len() != count
+        || native.parameter_types.len() != count
+        || results.len() != function.results.len()
+        || results.len() != native.result_types.len()
+        || values.len() != results.len() {
+        return Option::None
+    }
+    for index in 0..count {
+        let bytecode::InstructionKind::LocalPlace { target: place, local } = block.instructions[index
+            * 2].kind else {
+            return Option::None
+        };
+        let bytecode::InstructionKind::Load { target, source } = block.instructions[index * 2 + 1].kind else {
+            return Option::None
+        };
+        if place.value != index || source.value != index || local.value != index
+            || function.parameters[index].value != index
+            || target.value != index
+            || arguments[index].value != index {
+            return Option::None
+        }
+    }
+    for index in 0..results.len() {
+        if results[index].value != count + index || values[index].value != count + index
+            || function.results[index].value != count + index {
+            return Option::None
+        }
+    }
+    for index in 0..function.locals.len() {
+        let expected = if index < count {
+            native.parameter_types[index]
+        } else {
+            native.result_types[index - count]
+        };
+        if function.locals[index].type_id.value != expected.value
+            || function.register_types[index].value != expected.value {
+            return Option::None
+        }
+        let basic = if index < count {
+            go_types::underlying(program.world, expected)
+        } else {
+            go_types::unalias(program.world, expected)
+        };
+        match go_types::type_data(program.world, basic).kind {
+            go_types::TypeKind::Basic { basic, untyped: false, .. } if basic
+                != go_types::BasicKind::UnsafePointer
+                && basic != go_types::BasicKind::Invalid => {},
+            _ => return Option::None,
+        }
+    }
+    Option::Some(call)
+}
+
+fn execute_native_adapter(
+    state: VmState,
+    function: bytecode::BytecodeFunction,
+    call: bytecode::NativeCallId,
+    arguments: Vec[Value],
+) -> Result[InvocationOutcome, string] {
+    let instructions = function.blocks[0].instructions;
+    consume_fast_steps(state, instructions.len());
+    state.depth.set(state.depth.get() + 1);
+    let outcome = invoke_native(state, call, arguments);
+    state.depth.set(state.depth.get() - 1);
+    match outcome {
+        Ok(InvocationOutcome::Returned(_)) => consume_fast_steps(state, 1),
+        Ok(InvocationOutcome::Exited(_)) => {},
+        _ => {
+            state.location.set(
+                bytecode::expand_location(
+                    function.package_id,
+                    function.id,
+                    instructions[instructions.len() - 1].location,
+                ),
+            );
+            if let Err(message) = outcome {
+                if runtime_fault(message) {
+                    return Result::Ok(
+                        InvocationOutcome::Panicked(runtime_fault_payload(state, message)?),
+                    )
+                }
+            }
+        },
+    }
+    outcome
+}
