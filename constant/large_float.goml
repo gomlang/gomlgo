@@ -99,13 +99,8 @@ fn round_binary_float(magnitude: Natural, exponent: isize, negative: bool, preci
     let mut result_exponent = exponent;
     if bits > precision {
         let shift = bits - precision;
-        let round_bit = natural_bit(rounded, shift - 1);
-        let sticky = low_bits_nonzero(rounded, shift - 1);
-        rounded = natural_shift_right(rounded, shift);
+        rounded = round_natural_binary_shift(rounded, -shift);
         result_exponent = exponent_add(result_exponent, shift)?;
-        if round_bit && (sticky || natural_bit(rounded, 0)) {
-            rounded = natural_add_small(rounded, 1.to_u32());
-        }
         if natural_bit_len(rounded) > precision {
             rounded = natural_shift_right(rounded, 1);
             result_exponent = exponent_add(result_exponent, 1)?;
@@ -120,16 +115,77 @@ fn round_binary_float(magnitude: Natural, exponent: isize, negative: bool, preci
 }
 
 fn rational_binary_exponent_parts(numerator: Natural, denominator: Natural) -> isize {
-    let mut exponent = natural_bit_len(numerator) - natural_bit_len(denominator);
-    let compared = if exponent >= 0 {
-        natural_compare(numerator, natural_shift_left(denominator, exponent))
+    let numerator_bits = natural_bit_len(numerator);
+    let denominator_bits = natural_bit_len(denominator);
+    let exponent = numerator_bits - denominator_bits;
+    let lower = if exponent == 0 {
+        natural_compare(numerator, denominator) < 0
+    } else if numerator_bits <= 64 && denominator_bits <= 64 {
+        if exponent > 0 {
+            natural_low64(numerator) < (natural_low64(denominator) << exponent)
+        } else {
+            (natural_low64(numerator) << (-exponent)) < natural_low64(denominator)
+        }
+    } else if exponent > 0 {
+        natural_compare(numerator, natural_shift_left(denominator, exponent)) < 0
     } else {
-        natural_compare(natural_shift_left(numerator, -exponent), denominator)
+        natural_compare(natural_shift_left(numerator, -exponent), denominator) < 0
     };
-    if compared < 0 {
-        exponent -= 1;
+    if lower {
+        exponent - 1
+    } else {
+        exponent
     }
-    exponent
+}
+
+fn rounded_word_ratio(numerator: u64, denominator: u64) -> Natural {
+    let quotient = numerator / denominator;
+    let remainder = numerator % denominator;
+    let gap = denominator - remainder;
+    if remainder > gap || (remainder == gap && (quotient & 1.to_u64()) != 0.to_u64()) {
+        natural_from_uint64(quotient + 1.to_u64())
+    } else {
+        natural_from_uint64(quotient)
+    }
+}
+
+fn rounded_ratio(numerator: Natural, denominator: Natural, scale: isize) -> Option[Natural] {
+    if natural_is_one(denominator) {
+        return Option::Some(round_natural_binary_shift(numerator, scale))
+    }
+    if numerator.limbs.len() <= 2 && denominator.limbs.len() <= 2 {
+        if scale >= 0 && natural_bit_len(numerator) + scale <= 64 {
+            return Option::Some(
+                rounded_word_ratio(natural_low64(numerator) << scale, natural_low64(denominator)),
+            )
+        } else if scale < 0 && natural_bit_len(denominator) - scale <= 64 {
+            return Option::Some(
+                rounded_word_ratio(natural_low64(numerator), natural_low64(denominator) << (-scale)),
+            )
+        }
+    }
+    let scaled_numerator = if scale > 0 {
+        natural_shift_left(numerator, scale)
+    } else {
+        numerator
+    };
+    let scaled_denominator = if scale < 0 {
+        natural_shift_left(denominator, -scale)
+    } else {
+        denominator
+    };
+    let Ok((quotient, remainder)) = natural_div_rem(scaled_numerator, scaled_denominator) else {
+        return Option::None;
+    };
+    if natural_is_zero(remainder) {
+        return Option::Some(quotient)
+    }
+    let comparison = natural_compare(natural_shift_left(remainder, 1), scaled_denominator);
+    if comparison > 0 || (comparison == 0 && natural_bit(quotient, 0)) {
+        Option::Some(natural_add_small(quotient, 1.to_u32()))
+    } else {
+        Option::Some(quotient)
+    }
 }
 
 fn binary_float_from_ratio(
@@ -144,25 +200,7 @@ fn binary_float_from_ratio(
     }
     let mantissa_exponent = rational_binary_exponent_parts(numerator, denominator) + 1;
     let scale = precision - mantissa_exponent;
-    let scaled_numerator = if scale >= 0 {
-        natural_shift_left(numerator, scale)
-    } else {
-        numerator
-    };
-    let scaled_denominator = if scale < 0 {
-        natural_shift_left(denominator, -scale)
-    } else {
-        denominator
-    };
-    let Ok(divided) = natural_div_rem(scaled_numerator, scaled_denominator) else {
-        return Option::None;
-    };
-    let mut magnitude = divided.0;
-    let doubled_remainder = natural_mul_small(divided.1, 2.to_u32());
-    let comparison = natural_compare(doubled_remainder, scaled_denominator);
-    if comparison > 0 || (comparison == 0 && natural_bit(magnitude, 0)) {
-        magnitude = natural_add_small(magnitude, 1.to_u32());
-    }
+    let mut magnitude = rounded_ratio(numerator, denominator, scale)?;
     let mut exponent = exponent_add(exponent_add(mantissa_exponent, binary_exponent)?, -precision)?;
     if natural_bit_len(magnitude) > precision {
         magnitude = natural_shift_right(magnitude, 1);
@@ -497,45 +535,24 @@ pub fn binary_float_round_rational(
     minimum_exponent: isize,
     maximum_exponent: isize,
 ) -> Option[BigRat] {
-    let overflow = BinaryFloat {
-        magnitude: natural_sub(natural_shift_left(natural_one(), precision + 1), natural_one()).unwrap_or(
-            natural_zero(),
-        ),
-        exponent: maximum_exponent - precision,
-        negative: false,
-    };
-    let absolute = BinaryFloat {
-        magnitude: value.magnitude,
-        exponent: value.exponent,
-        negative: false,
-    };
-    if binary_float_compare(absolute, overflow) >= 0 {
-        return Option::None
-    }
     let exponent = binary_float_mantissa_exponent(value) - 1;
-    let scale = if exponent < minimum_exponent {
-        precision - 1 - minimum_exponent
-    } else {
-        precision - 1 - exponent
-    };
-    let rounded = round_natural_binary_shift(value.magnitude, value.exponent + scale);
-    if natural_is_zero(rounded) {
-        return Option::Some(rational_zero())
-    }
+    let scale = rounding_scale(exponent, precision, minimum_exponent, maximum_exponent)?;
     let sign = if value.negative {
         -1
     } else {
         1
     };
-    let result = if scale >= 0 {
-        rational_new(integer_from_parts(sign, rounded), natural_shift_left(natural_one(), scale))
-    } else {
-        rational_new(integer_from_parts(sign, natural_shift_left(rounded, -scale)), natural_one())
-    };
-    match result {
-        Ok(value) => Option::Some(value),
-        Err(_) => Option::None,
+    let shift = value.exponent + scale;
+    if shift >= 0 {
+        return scaled_binary_rational(
+            natural_copy(value.magnitude),
+            sign,
+            -value.exponent,
+            maximum_exponent,
+        )
     }
+    let rounded = round_natural_binary_shift(value.magnitude, shift);
+    scaled_binary_rational(rounded, sign, scale, maximum_exponent)
 }
 
 pub fn binary_float_default_precision() -> isize {

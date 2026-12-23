@@ -642,11 +642,24 @@ pub fn natural_parse_digits(value: string, radix: u32) -> Result[Natural, string
     Result::Ok(Natural { limbs })
 }
 
+fn natural_power_of_two(exponent: isize) -> Natural {
+    if exponent < 64 {
+        return natural_from_uint64(1.to_u64() << exponent)
+    }
+    let words = exponent / 32;
+    let limbs: Vec[u32] = Vec::with_capacity(words + 1);
+    for _ in 0..words {
+        limbs.push(0.to_u32())
+    }
+    limbs.push(1.to_u32() << (exponent % 32));
+    Natural { limbs }
+}
+
 pub fn natural_pow_small(base: u32, exponent: isize) -> Natural {
     if exponent <= 0 {
         return natural_one()
     } else if base == 2.to_u32() {
-        return natural_shift_left(natural_one(), exponent)
+        return natural_power_of_two(exponent)
     } else if (base == 10.to_u32() && exponent <= 19) || (base == 5.to_u32() && exponent <= 27) {
         let mut result = 1.to_u64();
         for _ in 0..exponent {
