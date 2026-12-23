@@ -154,28 +154,20 @@ fn builtin_signature_tuple(state: CheckState, values: Vec[go_types::TypeId]) -> 
 }
 
 fn builtin_empty_interface(state: CheckState) -> go_types::TypeId {
-    if !state.config.enable_alias {
-        return go_types::add_type(
-            state.world,
-            go_types::TypeKind::Interface {
-                methods: Vec::new(),
-                embeddeds: Vec::new(),
-                comparable: false,
-                implicit: false,
-            },
-        )
+    if let Some(id) = state.builtin_interface {
+        return id
     }
-    match go_types::lookup(state.world, state.world.universe, "any") {
-        Some(object) => {
-            let index = checked_object_index(state, object);
-            if index >= 0 {
-                go_types::unalias(state.world, state.world.objects[index].type_id)
-            } else {
-                state.world.invalid
-            }
+    let id = go_types::add_type(
+        state.world,
+        go_types::TypeKind::Interface {
+            methods: Vec::new(),
+            embeddeds: Vec::new(),
+            comparable: false,
+            implicit: false,
         },
-        None => state.world.invalid,
-    }
+    );
+    state.builtin_interface = Option::Some(id);
+    id
 }
 
 fn record_builtin_signature(

@@ -19,17 +19,7 @@ fn predeclared_any_type(world: World, id: TypeId) -> bool {
         return false;
     };
     match get_object(world, object) {
-        Some(value) => if value.type_id.value != id.value {
-            false
-        } else {
-            match get_type(world, id) {
-                Some(TypeData {
-                    id: _,
-                    kind: TypeKind::Alias { object: _, rhs: _, type_params: _, type_args: _ },
-                }) => false,
-                _ => true,
-            }
-        },
+        Some(value) => unalias(world, value.type_id).value == id.value,
         None => false,
     }
 }
@@ -128,19 +118,34 @@ fn type_parameter_name(world: World, object: ObjectId) -> string {
     }
 }
 
-fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
-    if predeclared_any_type(world, id) {
-        return "any"
+fn type_parameter_parts(world: World, parameters: Vec[TypeParameter], visited: Vec[isize]) -> Vec[
+    string,
+] {
+    let values: Vec[string] = Vec::with_capacity(parameters.len());
+    for index in 0..parameters.len() {
+        let parameter = parameters[index];
+        if get_object(world, parameter.object).is_none() {
+            values.push("?")
+        } else {
+            let name = type_parameter_name(world, parameter.object);
+            values.push(
+                if type_parameter_is_grouped(parameters, index) {
+                    name
+                } else {
+                    name + " " + format_type_inner(world, parameter.constraint, visited)
+                },
+            )
+        }
     }
+    values
+}
+
+fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
     if contains_id(visited, id.value) {
         return "<cycle>"
     }
-    let next: Vec[isize] = Vec::with_capacity(visited.len() + 1);
-    for value in visited {
-        next.push(value)
-    }
-    next.push(id.value);
-    match get_type(world, id) {
+    visited.push(id.value);
+    let formatted = match get_type(world, id) {
         None => "invalid type",
         Some(TypeData { id: _, kind }) => match kind {
             TypeKind::Invalid => "invalid type",
@@ -150,16 +155,16 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 name
             },
             TypeKind::Array { length, element } => {
-                f"[{length}]" + format_type_inner(world, element, next)
+                f"[{length}]" + format_type_inner(world, element, visited)
             },
-            TypeKind::Slice { element } => "[]" + format_type_inner(world, element, next),
+            TypeKind::Slice { element } => "[]" + format_type_inner(world, element, visited),
             TypeKind::Struct { fields } => {
                 let values: Vec[string] = Vec::with_capacity(fields.len());
                 for field in fields {
                     let mut value = if field.embedded {
-                        format_type_inner(world, field.variable.type_id, next)
+                        format_type_inner(world, field.variable.type_id, visited)
                     } else {
-                        variable_text(world, field.variable, next)
+                        variable_text(world, field.variable, visited)
                     };
                     if field.tag != "" {
                         value += " " + quote_string(field.tag);
@@ -168,11 +173,11 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 }
                 "struct{" + text::join(values, "; ") + "}"
             },
-            TypeKind::Pointer { element } => "*" + format_type_inner(world, element, next),
+            TypeKind::Pointer { element } => "*" + format_type_inner(world, element, visited),
             TypeKind::Tuple { variables } => {
                 let values: Vec[string] = Vec::with_capacity(variables.len());
                 for variable in variables {
-                    values.push(variable_text(world, variable, next))
+                    values.push(variable_text(world, variable, visited))
                 }
                 "(" + text::join(values, ", ") + ")"
             },
@@ -184,23 +189,9 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 results,
                 variadic,
             } => {
-                let parameter_values = parameter_parts(world, params, next, variadic);
-                let result_values = tuple_parts(world, results, next);
-                let type_parameter_values: Vec[string] = Vec::new();
-                for index in 0..type_params.len() {
-                    let parameter = type_params[index];
-                    match get_object(world, parameter.object) {
-                        Some(_) => type_parameter_values.push(
-                            if type_parameter_is_grouped(type_params, index) {
-                                type_parameter_name(world, parameter.object)
-                            } else {
-                                type_parameter_name(world, parameter.object) + " "
-                                    + format_type_inner(world, parameter.constraint, next)
-                            },
-                        ),
-                        None => type_parameter_values.push("?"),
-                    }
-                }
+                let parameter_values = parameter_parts(world, params, visited, variadic);
+                let result_values = tuple_parts(world, results, visited);
+                let type_parameter_values = type_parameter_parts(world, type_params, visited);
                 let type_parameters = if type_parameter_values.is_empty() {
                     ""
                 } else {
@@ -215,23 +206,26 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 };
                 "func" + type_parameters + "(" + text::join(parameter_values, ", ") + ")" + result
             },
-            TypeKind::Interface { methods, embeddeds, comparable, implicit } => {
-                let values: Vec[string] = Vec::new();
+            TypeKind::Interface { methods, embeddeds, comparable, implicit } => if predeclared_any_type(
+                world,
+                id,
+            ) {
+                "any"
+            } else {
+                let values: Vec[string] = Vec::with_capacity(methods.len() + embeddeds.len());
                 for method in methods {
-                    match get_object(world, method) {
-                        Some(object) => values.push(
-                            object.name
-                                + format_type_inner(world, object.type_id, next).byte_slice(
-                                    4,
-                                    format_type_inner(world, object.type_id, next).byte_len(),
-                                ),
-                        ),
-                        None => {},
+                    if let Some(object) = get_object(world, method) {
+                        let signature = format_type_inner(world, object.type_id, visited);
+                        if signature.starts_with("func") {
+                            values.push(object.name + signature.byte_slice(4, signature.byte_len()))
+                        } else {
+                            values.push(object.name + " " + signature)
+                        }
                     }
                 }
                 let mut has_comparable = false;
                 for embedded in embeddeds {
-                    let value = format_type_inner(world, embedded, next);
+                    let value = format_type_inner(world, embedded, visited);
                     if value == "comparable" {
                         has_comparable = true;
                     }
@@ -246,17 +240,22 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                     "interface{" + text::join(values, "; ") + "}"
                 }
             },
-            TypeKind::Map { key, value } => "map[" + format_type_inner(world, key, next) + "]"
-                + format_type_inner(world, value, next),
+            TypeKind::Map { key, value } => "map[" + format_type_inner(world, key, visited) + "]"
+                + format_type_inner(world, value, visited),
             TypeKind::Chan { direction, element } => {
-                let prefix = if direction == 1 {
-                    "chan<- "
+                let text = format_type_inner(world, element, visited);
+                if direction == 1 {
+                    "chan<- " + text
                 } else if direction == 2 {
-                    "<-chan "
+                    "<-chan " + text
+                } else if let TypeKind::Chan { direction: 2, element: _ } = type_data(
+                    world,
+                    element,
+                ).kind {
+                    "chan (" + text + ")"
                 } else {
-                    "chan "
-                };
-                prefix + format_type_inner(world, element, next)
+                    "chan " + text
+                }
             },
             TypeKind::Named { object, underlying: _, type_params, type_args, methods: _ } | TypeKind::Alias {
                 object,
@@ -265,26 +264,15 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 type_args,
             } => match get_object(world, object) {
                 Some(value) => {
-                    let arguments: Vec[string] = Vec::new();
-                    for argument in type_args {
-                        arguments.push(format_type_inner(world, argument, next))
-                    }
-                    if arguments.is_empty() {
-                        for index in 0..type_params.len() {
-                            let parameter = type_params[index];
-                            match get_object(world, parameter.object) {
-                                Some(_) => arguments.push(
-                                    if type_parameter_is_grouped(type_params, index) {
-                                        type_parameter_name(world, parameter.object)
-                                    } else {
-                                        type_parameter_name(world, parameter.object) + " "
-                                            + format_type_inner(world, parameter.constraint, next)
-                                    },
-                                ),
-                                None => arguments.push("?"),
-                            }
+                    let arguments = if type_args.is_empty() {
+                        type_parameter_parts(world, type_params, visited)
+                    } else {
+                        let result: Vec[string] = Vec::with_capacity(type_args.len());
+                        for argument in type_args {
+                            result.push(format_type_inner(world, argument, visited))
                         }
-                    }
+                        result
+                    };
                     package_prefix(world, value.owner) + value.name
                         + if arguments.is_empty() {
                             ""
@@ -299,7 +287,7 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                 object,
             ),
             TypeKind::Union { terms } => {
-                let values: Vec[string] = Vec::new();
+                let values: Vec[string] = Vec::with_capacity(terms.len());
                 for term in terms {
                     values.push(
                         if term.tilde {
@@ -307,13 +295,15 @@ fn format_type_inner(world: World, id: TypeId, visited: Vec[isize]) -> string {
                         } else {
                             ""
                         }
-                            + format_type_inner(world, term.type_id, next),
+                            + format_type_inner(world, term.type_id, visited),
                     )
                 }
                 text::join(values, " | ")
             },
         },
-    }
+    };
+    let _ = visited.pop();
+    formatted
 }
 
 pub fn format_type(world: World, id: TypeId) -> string {
