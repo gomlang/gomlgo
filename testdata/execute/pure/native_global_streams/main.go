@@ -7,6 +7,13 @@ import (
 )
 
 func main() {
+	if len(process.Args) == 2 && process.Args[1] == "copy" {
+		_, err := stream.Copy(process.Stdout, process.Stdin)
+		if err != nil {
+			panic(err)
+		}
+		return
+	}
 	fmt.Fprintln(process.Stdout, len(process.Args))
 	n, err := stream.ReadFull(process.Stdin, nil)
 	fmt.Fprintln(process.Stdout, n, err == nil)

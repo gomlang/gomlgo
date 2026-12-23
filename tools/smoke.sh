@@ -11,13 +11,32 @@ mkdir -p "$output"
 "$binary" parse testdata/execute/pure/basic_values/main.go > "$output/parse.json"
 "$binary" check testdata/execute/pure/basic_values/main.go > "$output/check.json"
 
-for fixture in pure/basic_values pure/float_conversion pure/integer_float_conversion pure/native_calls pure/native_bytes pure/native_generics pure/native_globals pure/native_global_reads pure/native_global_streams pure/native_global_image pure/native_zero_types pure/native_collect pure/native_send_select native_callback; do
+for fixture in pure/basic_values pure/float_conversion pure/integer_float_conversion pure/native_calls pure/native_bytes pure/native_generics pure/native_globals pure/native_global_reads pure/native_global_streams pure/native_output_order pure/native_global_image pure/native_zero_types pure/native_collect pure/native_send_select native_callback; do
     source_file="testdata/execute/$fixture/main.go"
     label="${fixture//\//-}"
     bash toolchain/go.sh run "$source_file" > "$output/$label.expected" 2> "$output/$label.expected.stderr"
     "$binary" run "$source_file" > "$output/$label.actual" 2> "$output/$label.actual.stderr"
     diff -u "$output/$label.expected" "$output/$label.actual"
     diff -u "$output/$label.expected.stderr" "$output/$label.actual.stderr"
+done
+
+printf 'input\0test\n中文\n' > "$output/native-copy.input"
+"$binary" run testdata/execute/pure/native_global_streams/main.go -- copy < "$output/native-copy.input" > "$output/native-copy.output" 2> "$output/native-copy.stderr"
+cmp "$output/native-copy.input" "$output/native-copy.output"
+test ! -s "$output/native-copy.stderr"
+
+for mode in exit panic; do
+    code=0
+    "$binary" run testdata/execute/pure/native_output_order/main.go -- "$mode" > "$output/native-$mode.stdout" 2> "$output/native-$mode.stderr" || code=$?
+    test ! -s "$output/native-$mode.stdout"
+    if [[ "$mode" == exit ]]; then
+        test "$code" -eq 7
+        diff -u "$output/pure-native_output_order.expected.stderr" "$output/native-$mode.stderr"
+    else
+        test "$code" -eq 1
+        { cat "$output/pure-native_output_order.expected.stderr"; printf 'panic: output check'; } > "$output/native-panic.expected"
+        diff -u "$output/native-panic.expected" "$output/native-$mode.stderr"
+    fi
 done
 
 "$binary" run testdata/execute/pure/generated_task_scope/main.goml.go > "$output/generated-task-scope.actual"
