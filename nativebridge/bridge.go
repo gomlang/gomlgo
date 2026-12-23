@@ -221,7 +221,19 @@ func DynamicType(value any) (string, string) {
 	if t.Kind() == reflect.Pointer && t.Name() == "" && t.Elem().Name() != "" {
 		return t.Elem().PkgPath(), "*" + t.Elem().Name()
 	}
+	if t.Kind() == reflect.Slice && t.Name() == "" && t.Elem().PkgPath() == "" && t.Elem().Name() != "" {
+		return "", "[]" + t.Elem().Name()
+	}
 	return t.PkgPath(), t.Name()
+}
+
+func ImplementsError(value any) bool {
+	ref, ok := reflectedValue(value)
+	if !ok || !ref.CanInterface() {
+		return false
+	}
+	_, ok = ref.Interface().(error)
+	return ok
 }
 
 func EqualValues(left, right any) (equal bool, message string) {

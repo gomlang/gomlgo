@@ -201,7 +201,8 @@ struct VmState {
     instruction_exit: Ref[isize],
     zero_values: Vec[Option[Value]],
     native_type_indices: Vec[isize],
-    native_pointer_types: HashMap[isize, go_types::TypeId],
+    native_pointer_types: HashMap[isize, Option[go_types::TypeId]],
+    native_slice_types: HashMap[isize, Option[go_types::TypeId]],
     constant_values: HashMap[string, Vec[CachedConstant]],
     frame_slots: Vec[FrameSlots],
     false_value: Value,
@@ -5249,22 +5250,36 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
     if name == "" {
         return Option::None
     }
-    if name.starts_with("*") {
-        let Some(element) = native_dynamic_type(state, path, name.byte_slice(1, name.byte_len())) else {
+    let pointer = name.starts_with("*");
+    if pointer || name.starts_with("[]") {
+        let (cache, offset) = if pointer {
+            (state.native_pointer_types, 1)
+        } else {
+            (state.native_slice_types, 2)
+        };
+        let Some(element) = native_dynamic_type(
+            state,
+            path,
+            name.byte_slice(offset, name.byte_len()),
+        ) else {
             return Option::None;
         };
-        if let Some(pointer) = state.native_pointer_types[element.value] {
-            return Option::Some(pointer)
+        if let Some(found) = cache[element.value] {
+            return found
         }
         let world = state.program.world;
         for data in world.types {
-            if let go_types::TypeKind::Pointer { element: target } = data.kind {
-                if go_types::unalias(world, target).value == element.value {
-                    state.native_pointer_types[element.value] = data.id;
-                    return Option::Some(data.id)
-                }
+            let target = match data.kind {
+                go_types::TypeKind::Pointer { element } if pointer => element,
+                go_types::TypeKind::Slice { element } if !pointer => element,
+                _ => continue,
+            };
+            if target.value == element.value || go_types::identical(world, target, element) {
+                cache[element.value] = Option::Some(data.id);
+                return Option::Some(data.id)
             }
         }
+        cache[element.value] = Option::None;
         return Option::None
     }
     if path == "" {
@@ -5291,6 +5306,35 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
         }
     }
     Option::None
+}
+
+fn native_error_assertion(world: go_types::World, value: Value, target: go_types::TypeId) -> bool {
+    let Value::Host { value: host, .. } = value else {
+        return false;
+    };
+    if !native_implements_error(host) {
+        return false
+    }
+    let Some(object) = go_types::lookup_local(world, world.universe, "error") else {
+        return false;
+    };
+    go_types::implements(world, world.objects[object.value].type_id, target)
+}
+
+fn asserted_concrete_value(state: VmState, value: Value, target: go_types::TypeId) -> Result[
+    Value,
+    string,
+] {
+    if let Value::Host { value: host, .. } = value {
+        let world = state.program.world;
+        if let go_types::TypeKind::Slice { .. } = go_types::type_data(
+            world,
+            go_types::unalias(world, target),
+        ).kind {
+            return native_slice_result(state, host, target, runtime_native_type_key(state, target)?)
+        }
+    }
+    Result::Ok(copy_value(value))
 }
 
 fn native_interface_result(
@@ -6353,7 +6397,8 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                     value: Some(value),
                 } => if go_types::identical(state.program.world, dynamic_type, type_id)
                     || (go_types::is_interface(state.program.world, type_id)
-                        && go_types::implements(state.program.world, dynamic_type, type_id)) {
+                        && (go_types::implements(state.program.world, dynamic_type, type_id)
+                            || native_error_assertion(state.program.world, value.get(), type_id))) {
                     Option::Some(
                         if go_types::is_interface(state.program.world, type_id) {
                             Value::Interface {
@@ -6362,7 +6407,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                                 value: Option::Some(Ref::new(copy_value(value.get()))),
                             }
                         } else {
-                            copy_value(value.get())
+                            asserted_concrete_value(state, value.get(), type_id)?
                         },
                     )
                 } else {
@@ -9708,6 +9753,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         zero_values: empty_slots(program.world.types.len()),
         native_type_indices: native_type_cache(program.world.types.len()),
         native_pointer_types: HashMap::new(),
+        native_slice_types: HashMap::new(),
         constant_values: HashMap::new(),
         frame_slots: Vec::new(),
         false_value: Value::Local(LocalValue::Bool(false)),

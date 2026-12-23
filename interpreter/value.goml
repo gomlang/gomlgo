@@ -47,6 +47,9 @@ extern fn native_dynamic_value(value: HostValueRef) -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "DynamicType")]
 extern fn native_dynamic_type_name(value: HostValueRef) -> (string, string);
 
+#[go_ffi("gomlgo/nativebridge", "ImplementsError")]
+extern fn native_implements_error(value: HostValueRef) -> bool;
+
 #[go_ffi("gomlgo/nativebridge", "EqualValues")]
 extern fn equal_native_values(left: HostValueRef, right: HostValueRef) -> (bool, string);
 
