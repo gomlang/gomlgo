@@ -775,6 +775,75 @@ fn interface_implementation_uses_completed_embedded_method_sets() -> () {
 }
 
 #[test]
+fn named_instance_methods_reuse_substitutions_until_declarations_change() -> () {
+    let world = new_world();
+    let pkg = add_package(world, "example/p", "p", world.universe, false);
+    let int_type = required_type(world, "int");
+    let string_type = required_type(world, "string");
+    let constraint = world.objects[required_object(world, world.universe, "any").value].type_id;
+    let object = add_object(
+        world,
+        ObjectKind::TypeName,
+        "T",
+        Option::Some(pkg),
+        Option::None,
+        Option::None,
+        -1,
+        world.invalid,
+    );
+    let parameter = add_type(world, TypeKind::TypeParam { object, constraint, index: 0 });
+    testing::assert(set_object_type(world, object, parameter));
+    let origin = test_named_type(world, pkg, "Box", int_type);
+    let method = test_method(world, pkg, "Get", origin, parameter);
+    testing::assert(
+        set_type(
+            world,
+            origin,
+            TypeKind::Named {
+                object: object_id(world.named_type_objects[origin.value]),
+                underlying: int_type,
+                type_params: Vec::from_array([TypeParameter { object, constraint, grouped: false }]),
+                type_args: Vec::new(),
+                methods: Vec::from_array([method]),
+            },
+        ),
+    );
+    let first = testing::expect_some(
+        instantiate(world, origin, Vec::from_array([int_type])),
+        "missing Box[int]",
+    );
+    let second = testing::expect_some(
+        instantiate_receiver(world, origin, Vec::from_array([string_type])),
+        "missing Box[string]",
+    );
+    let get = |receiver| testing::expect_some(
+        lookup_field_or_method(world, receiver, false, "Get"),
+        "missing Get",
+    ).object;
+    let first_method = get(first);
+    let second_method = get(second);
+    testing::assert_eq(format_type(world, world.objects[first_method.value].type_id), "func() int");
+    testing::assert_eq(
+        format_type(world, world.objects[second_method.value].type_id),
+        "func() string",
+    );
+    let revision = type_revision(world);
+    let type_count = world.types.len();
+    let object_count = world.objects.len();
+    testing::assert_eq(get(first).value, first_method.value);
+    testing::assert_eq(get(second).value, second_method.value);
+    testing::assert_eq(type_revision(world), revision);
+    testing::assert_eq(world.types.len(), type_count);
+    testing::assert_eq(world.objects.len(), object_count);
+    let replacement = test_method(world, pkg, "Get", origin, string_type);
+    testing::assert(set_object_type(world, method, world.objects[replacement.value].type_id));
+    testing::assert_eq(format_type(world, world.objects[get(first).value].type_id), "func() string");
+    set_named_methods(world, origin, Vec::new());
+    testing::assert(lookup_field_or_method(world, first, false, "Get").is_none());
+    testing::assert(lookup_field_or_method(world, second, false, "Get").is_none())
+}
+
+#[test]
 fn named_instance_refresh_handles_new_instances_and_type_revisions() -> () {
     let world = new_world();
     let package_id = add_package(world, "example/p", "p", world.universe, false);
