@@ -423,6 +423,26 @@ fn compare_diagnostic(left: diagnostic::Diagnostic, right: diagnostic::Diagnosti
     }
 }
 
+fn order_diagnostics(diagnostics: Vec[diagnostic::Diagnostic]) -> () {
+    let mut moved = 0;
+    for index in 1..diagnostics.len() {
+        let value = diagnostics[index];
+        let mut position = index;
+        while position > 0 && compare_diagnostic(diagnostics[position - 1], value) > 0 {
+            diagnostics[position] = diagnostics[position - 1];
+            position -= 1;
+        }
+        if position < index {
+            diagnostics[position] = value;
+            moved += index - position;
+            if moved > diagnostics.len() * 2 {
+                collections::stable_sort_by(diagnostics, compare_diagnostic);
+                return
+            }
+        }
+    }
+}
+
 fn result(parser: Parser, root: Option[ast::Node]) -> ParseResult {
     while !parser.scan_finished.get() {
         let value = scanner::next_token(parser.scanner_cursor);
@@ -445,6 +465,6 @@ fn result(parser: Parser, root: Option[ast::Node]) -> ParseResult {
             break
         }
     }
-    collections::stable_sort_by(diagnostics, compare_diagnostic);
+    order_diagnostics(diagnostics);
     ParseResult { root, diagnostics }
 }
