@@ -1,0 +1,55 @@
+package typecheck_compare;
+
+use gomlgo::checker;
+use gomlgo::typecheck_diff;
+use std::bytes;
+use std::testing;
+
+fn method_source() -> string {
+    "package p\ntype S struct{}\nfunc (S) M() {}\nvar A, B S\nvar F = S.M\nvar G = A.M\nfunc H() { A.M(); A.M() }\n"
+}
+
+fn method_check() -> checker::CheckResult {
+    checker::check(
+        checker::default_config(),
+        checker::PackageInput {
+            path: "example/p",
+            files: Vec::from_array(
+                [
+                    checker::SourceFile {
+                        name: "a.go",
+                        source: bytes::Bytes::from_string(method_source()),
+                    },
+                ],
+            ),
+        },
+    )
+}
+
+#[test]
+fn compares_method_expressions_and_repeated_references() -> () {
+    let result = method_check();
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let expected = testing::expect_ok(
+        typecheck_diff::run_check(
+            typecheck_diff::request(
+                "example/p",
+                Vec::from_array(
+                    [typecheck_diff::SourceFile { name: "a.go", source: method_source() }],
+                ),
+            ),
+        ),
+        "oracle check failed",
+    );
+    testing::assert(expected.ok);
+    testing::expect_ok(compare_info("a.go", result, expected), "method information differs");
+    let context = new_normalizer(result);
+    let facts = normalize_selections(context);
+    testing::assert_eq(facts.len(), 4);
+    testing::assert_eq(json_string_field(facts[0], "kind"), "MethodExpr");
+    testing::assert_eq(json_string_field(facts[1], "kind"), "MethodVal");
+    testing::assert_eq(context.objects.len(), 1);
+    let size = context.roots.len();
+    normalize_selections(context);
+    testing::assert_eq(context.roots.len(), size)
+}
