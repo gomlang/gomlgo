@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn preserves_numeric_slice_values_aliases_and_floating_point_bits() -> () {
+    assert_catalog_program_matches_go("numeric_storage")
+}
