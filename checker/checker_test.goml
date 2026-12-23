@@ -2549,3 +2549,47 @@ fn rejects_mismatched_typed_constant_initializers() -> () {
         "package p\ntype A int\nconst Value int8 = 5\nconst C int = Value\nconst D int = int8(1)\nvar B int = Value\nvar X int = int8(1)\nvar Y any = 1 << 70\nvar Z int = A(8)\n",
     )
 }
+
+#[test]
+fn keeps_package_references_before_local_shadows_in_initializer_functions() -> () {
+    let prefix = "package p\nvar x = \"text\"\nfunc value() string { x := ";
+    let result = check_source(prefix + "x; return x }\nvar Initializer = value\n");
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let outer = package_object(result, "x");
+    let mut matches = 0;
+    for fact in result.info.uses {
+        if let Some(object) = fact.object {
+            if result.world.objects[object.value].name == "x" {
+                let node = testing::expect_some(
+                    syntax::get_node(result.syntax.arena, fact.node),
+                    "missing use",
+                );
+                testing::assert_eq(
+                    object.value == outer.id.value,
+                    node.span.start == prefix.byte_len(),
+                );
+                matches += 1;
+            }
+        }
+    }
+    testing::assert_eq(matches, 2)
+}
+
+#[test]
+fn refreshes_cycle_references_with_the_completed_constant() -> () {
+    let prefix = "package p\nimport \"unsafe\"\nconst Size = unsafe.Sizeof((func() { _ = ";
+    let result = check_source(prefix + "Size })) + 1\n");
+    testing::assert(!result.diagnostics.is_empty());
+    testing::assert(result.diagnostics[0].message.contains("initialization cycle"));
+    let mut found = false;
+    for fact in result.info.types {
+        if let Some(node) = syntax::get_node(result.syntax.arena, fact.node) {
+            if node.span.start == prefix.byte_len() {
+                testing::assert_eq(go_types::format_type(result.world, fact.type_id), "uintptr");
+                testing::assert_eq(type_fact_constant(fact).unwrap_or(""), "9");
+                found = true;
+            }
+        }
+    }
+    testing::assert(found)
+}

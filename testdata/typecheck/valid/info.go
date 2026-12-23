@@ -1,6 +1,9 @@
 package fixture
 
-import "unsafe"
+import (
+	"strconv"
+	"unsafe"
+)
 
 type Box[T any] struct {
 	Value T
@@ -38,4 +41,11 @@ func commaOK(input map[int]int, channel <-chan int) {
 	value, ok := input[1]
 	var a, b any = (<-channel)
 	_, _, _, _ = value, ok, a, b
+}
+
+var Parse = parse
+
+func parse(input string) int {
+	strconv, _ := strconv.Atoi(input)
+	return strconv
 }
