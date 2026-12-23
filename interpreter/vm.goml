@@ -9347,6 +9347,13 @@ fn execute_function(
     }
     validate_function(state, function_id)?;
     let function = state.program.functions[function_id.value];
+    if let FastFunction::Integer(plan) = state.fast_functions[function_id.value] {
+        if function.parameters.len() == arguments.len() && function.captures.len() == captures.len() {
+            if let Some(values) = execute_fast_integer_values(state, plan, arguments, captures) {
+                return Result::Ok(InvocationOutcome::Returned(values))
+            }
+        }
+    }
     state.depth.set(state.depth.get() + 1);
     let frame_result = frame_for_call(state, function, arguments, captures, recover_state, true);
     if frame_result.error != "" {

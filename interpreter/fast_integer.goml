@@ -227,14 +227,13 @@ fn fast_integer_function(world: go_types::World, function: bytecode::BytecodeFun
     Option::Some(FastIntegerFunction { inputs, values, operations, stores, result, steps })
 }
 
-fn execute_fast_integer_call(
-    state: VmState,
-    frame: Frame,
-    function: FastIntegerFunction,
-    arguments: Vec[bytecode::RegisterId],
-    captures: Vec[CellId],
-    results: Vec[bytecode::RegisterId],
-) -> Option[Result[(), string]] {
+fn integer_layout_matches(layout: ScalarLayout, width: isize, signed: bool) -> bool {
+    width == layout.width && signed == layout.signed
+}
+
+fn execute_fast_integer_plan(state: VmState, function: FastIntegerFunction, captures: Vec[CellId]) -> Option[
+    (),
+] {
     if !fast_steps_available(state, function.steps) {
         return Option::None
     }
@@ -267,17 +266,6 @@ fn execute_fast_integer_call(
         }
         values[index] = captured_integer(state.memory, cell, function.inputs[index])?;
     }
-    for index in 0..arguments.len() {
-        let Ok((bits, width, signed)) = integer_register(frame, arguments[index]) else {
-            return Option::None
-        };
-        let target = captures.len() + index;
-        let layout = function.inputs[target];
-        if width != layout.width || signed != layout.signed {
-            return Option::None
-        }
-        values[target] = bits;
-    }
     for op in function.operations {
         let left = values[op.left];
         let right = values[op.right];
@@ -302,6 +290,29 @@ fn execute_fast_integer_call(
             function.inputs[store.capture],
         )
     }
+    Option::Some(())
+}
+
+fn execute_fast_integer_call(
+    state: VmState,
+    frame: Frame,
+    function: FastIntegerFunction,
+    arguments: Vec[bytecode::RegisterId],
+    captures: Vec[CellId],
+    results: Vec[bytecode::RegisterId],
+) -> Option[Result[(), string]] {
+    for index in 0..arguments.len() {
+        let Ok((bits, width, signed)) = integer_register(frame, arguments[index]) else {
+            return Option::None
+        };
+        let target = captures.len() + index;
+        if !integer_layout_matches(function.inputs[target], width, signed) {
+            return Option::None
+        }
+        function.values[target] = bits;
+    }
+    execute_fast_integer_plan(state, function, captures)?;
+    let values = function.values;
     Option::Some(
         match function.result {
             FastIntegerResult::Nothing => Result::Ok(()),
@@ -313,6 +324,34 @@ fn execute_fast_integer_call(
                 values[source],
                 layout.width,
                 layout.signed,
+            ),
+        },
+    )
+}
+
+fn execute_fast_integer_values(
+    state: VmState,
+    function: FastIntegerFunction,
+    arguments: Vec[Value],
+    captures: Vec[CellId],
+) -> Option[Vec[Value]] {
+    for index in 0..arguments.len() {
+        let Ok((bits, width, signed)) = integer_bits(arguments[index]) else {
+            return Option::None
+        };
+        let target = captures.len() + index;
+        if !integer_layout_matches(function.inputs[target], width, signed) {
+            return Option::None
+        }
+        function.values[target] = bits;
+    }
+    execute_fast_integer_plan(state, function, captures)?;
+    Option::Some(
+        match function.result {
+            FastIntegerResult::Nothing => Vec::new(),
+            FastIntegerResult::Yield => Vec::from_array([state.true_value]),
+            FastIntegerResult::Integer { source, layout } => Vec::from_array(
+                [integer_value(function.values[source], layout.width, layout.signed)],
             ),
         },
     )
