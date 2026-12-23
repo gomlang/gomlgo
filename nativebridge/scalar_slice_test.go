@@ -42,6 +42,7 @@ func checkStorage[T storageWord, U comparable](t *testing.T, key string, example
 
 func TestScalarSliceStorageSharesCapacity(t *testing.T) {
 	checkStorage(t, "[]bool", true, true)
+	checkStorage(t, "[]string", "🙂\x00\xff", "🙂\x00\xff")
 	checkStorage(t, "[]int8", int8(-1), byte(255))
 	checkStorage(t, "[]uint16", uint16(0x8000), uint16(0x8000))
 	checkStorage(t, "[]int16", int16(-2), uint16(0xfffe))
@@ -95,5 +96,28 @@ func TestScalarSliceStorageRejectsInvalidViews(t *testing.T) {
 	}
 	if StorageAddress(data, -1) != 0 || StorageAddress(data, len(data)) != 0 || BoolSliceStorage(reflect.ValueOf([]byte{1})) != nil {
 		t.Fatal("invalid address or boolean slice")
+	}
+}
+
+func TestStringSliceStoragePreservesPointerFields(t *testing.T) {
+	type text string
+	host := []text{"first", "", "last"}
+	view := StringSliceStorage(reflect.ValueOf(host[1:2]))
+	if len(view) != 2 {
+		t.Fatal("missing string storage")
+	}
+	view[0] = string([]byte{1, 2, 3, 4})
+	view[1] = "updated"
+	runtime.GC()
+	if host[1] != "\x01\x02\x03\x04" || host[2] != "updated" {
+		t.Fatal("changes to the named string slice did not survive collection")
+	}
+	for _, key := range []string{"[]uint64", "[]complex128", "[]interface", "[][]byte", "[]*string"} {
+		if ValidValue(NewStorageSlice(view, 1, key)) {
+			t.Fatalf("reinterpreted string storage as %s", key)
+		}
+	}
+	if StringSliceStorage(reflect.ValueOf([]complex128{1})) != nil || StringSliceStorage(reflect.ValueOf([]any{"a"})) != nil {
+		t.Fatal("accepted incompatible pointer layout")
 	}
 }

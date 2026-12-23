@@ -5,7 +5,7 @@ import (
 	"slices"
 )
 
-func exercise[T int8 | int | uint16 | bool | float32](a, b, c T) {
+func exercise[T int8 | int | uint16 | bool | float32 | string](a, b, c T) {
 	data := make([]T, 6, 9)
 	data[0], data[1], data[2], data[3] = a, b, c, b
 	ptr := &data[1]
@@ -33,6 +33,7 @@ func main() {
 	exercise[uint16](65535, 0, 1)
 	exercise[float32](1.2, 3, -4)
 	exercise[bool](false, true, false)
+	exercise[string]("a", "你好", "\x00\xff")
 	s := make([]float64, 3, 5)
 	s[0] = math.Float64frombits(0xfff0000000000123)
 	s[1] = math.Float64frombits(0x8000000000000000)

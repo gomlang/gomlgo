@@ -46,3 +46,8 @@ fn preserves_heap_pointers_across_calls_reslicing_and_growth() -> () {
 fn copies_overlapping_boolean_slices_and_traps_impossible_allocations() -> () {
     assert_matches_go("primitive_storage")
 }
+
+#[test]
+fn retains_string_slice_aliases_and_bytes_through_overlapping_copies() -> () {
+    assert_matches_go("string_storage")
+}
