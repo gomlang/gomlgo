@@ -149,7 +149,10 @@ fn compare_package(
     request.goos = config.goos;
     request.goarch = config.goarch;
     request.config.fake_import_c = config.checker_config.fake_import_c;
-    let expected = typecheck_diff::run_check(request)?;
+    let (expected, lines) = match mode {
+        CompareMode::Acceptance => (typecheck_diff::run_check(request)?, Vec::new()),
+        CompareMode::Info => typecheck_diff::run_indexed_check(request)?,
+    };
     if import_path == "unsafe" {
         if expected.ok {
             return Result::Ok((true, false))
@@ -207,7 +210,7 @@ fn compare_package(
     } else if actual_ok {
         match (mode, actual) {
             (CompareMode::Info, Ok(result)) => {
-                typecheck_compare::compare_info(import_path, result, expected)?;
+                typecheck_compare::compare_indexed_info(import_path, result, expected, lines)?;
                 Result::Ok((true, true))
             },
             (_, Ok(_)) => Result::Ok((true, false)),

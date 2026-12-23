@@ -174,31 +174,40 @@ fn compare_diagnostics(
     Result::Ok(())
 }
 
+fn compare_fact(
+    file: string,
+    name: string,
+    index: isize,
+    actual: json::Value,
+    expected: json::Value,
+) -> Result[(), string] {
+    if ordered_equal(actual, expected) {
+        return Result::Ok(())
+    }
+    match parser_diff::compare_ast(actual, expected, parser_diff::Mode::Position) {
+        Some(difference) => return Result::Err(
+            f"{file}: {name} mismatch at $[{index}]"
+                + difference.path.byte_slice(1, difference.path.byte_len())
+                + "\nactual="
+                + difference.actual
+                + "\nexpected="
+                + difference.expected
+                + "\nactual fact="
+                + json::try_to_string(actual).unwrap_or("")
+                + "\nexpected fact="
+                + json::try_to_string(expected).unwrap_or(""),
+        ),
+        None => Result::Ok(()),
+    }
+}
+
 fn compare_section(file: string, name: string, actual: Vec[json::Value], expected: Vec[json::Value]) -> Result[
     (),
     string,
 ] {
     if actual.len() == expected.len() {
         for index in 0..actual.len() {
-            match parser_diff::compare_ast(
-                actual[index],
-                expected[index],
-                parser_diff::Mode::Position,
-            ) {
-                Some(difference) => return Result::Err(
-                    f"{file}: {name} mismatch at $[{index}]"
-                        + difference.path.byte_slice(1, difference.path.byte_len())
-                        + "\nactual="
-                        + difference.actual
-                        + "\nexpected="
-                        + difference.expected
-                        + "\nactual fact="
-                        + json::try_to_string(actual[index]).unwrap_or("")
-                        + "\nexpected fact="
-                        + json::try_to_string(expected[index]).unwrap_or(""),
-                ),
-                None => {},
-            }
+            compare_fact(file, name, index, actual[index], expected[index])?
         }
         return Result::Ok(())
     }
@@ -276,7 +285,7 @@ fn compare_section(file: string, name: string, actual: Vec[json::Value], expecte
     }
 }
 
-pub fn compare_info(
+fn compare_metadata(
     file: string,
     actual: checker::CheckResult,
     expected: typecheck_diff::CheckResponse,
@@ -289,6 +298,15 @@ pub fn compare_info(
             f"{file}: package metadata mismatch\nactual={actual_package.path} {actual_package.name} complete={actual_package.complete}\nexpected={expected.package_info.path} {expected.package_info.name} complete={expected.package_info.complete}",
         )
     }
+    Result::Ok(())
+}
+
+pub fn compare_info(
+    file: string,
+    actual: checker::CheckResult,
+    expected: typecheck_diff::CheckResponse,
+) -> Result[(), string] {
+    compare_metadata(file, actual, expected)?;
     let normalized = normalize_result(actual);
     compare_section(file, "package_scope", normalized.package_scope, expected.package_scope)?;
     compare_section(file, "types", normalized.types, expected.types)?;

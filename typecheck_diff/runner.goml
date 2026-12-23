@@ -3,6 +3,7 @@ package typecheck_diff;
 use std::bytes;
 use std::env;
 use std::process;
+use std::text;
 use std::utf8;
 use utf8::BytesUtf8;
 
@@ -34,6 +35,20 @@ pub fn run_check_at(executable: string, value: CheckRequest) -> Result[CheckResp
 
 pub fn run_check(value: CheckRequest) -> Result[CheckResponse, string] {
     run_check_at(oracle_path(), value)
+}
+
+pub fn run_indexed_check(value: CheckRequest) -> Result[(CheckResponse, Vec[string]), string] {
+    let lines = text::lines(
+        invoke(oracle_path(), "type-check-indexed", encode_check_request(value))?,
+    );
+    if lines.len() < 2 {
+        return Result::Err("truncated indexed oracle response")
+    }
+    let header = decode_check_response(lines[0])?;
+    if header.mode != "type-check-indexed" {
+        return Result::Err("unexpected indexed oracle response mode")
+    }
+    Result::Ok((header, lines))
 }
 
 pub fn run_constant_at(executable: string, value: ConstantRequest) -> Result[

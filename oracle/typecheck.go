@@ -117,14 +117,14 @@ type normalizedObject struct {
 	File         string              `json:"file"`
 	Offset       int                 `json:"offset"`
 	Exported     bool                `json:"exported"`
-	Type         *normalizedType     `json:"type"`
+	Type         *factType           `json:"type"`
 	Value        *normalizedConstant `json:"value"`
 	ImportedPath string              `json:"imported_path"`
 }
 
 type normalizedTypeFact struct {
 	Node        string              `json:"node"`
-	Type        *normalizedType     `json:"type"`
+	Type        *factType           `json:"type"`
 	Value       *normalizedConstant `json:"value"`
 	Void        bool                `json:"void"`
 	TypeExpr    bool                `json:"type_expr"`
@@ -144,9 +144,9 @@ type normalizedObjectFact struct {
 type normalizedSelection struct {
 	Node     string            `json:"node"`
 	Kind     string            `json:"kind"`
-	Receiver *normalizedType   `json:"receiver"`
+	Receiver *factType         `json:"receiver"`
 	Object   *normalizedObject `json:"object"`
-	Type     *normalizedType   `json:"type"`
+	Type     *factType         `json:"type"`
 	Index    []int             `json:"index"`
 	Indirect bool              `json:"indirect"`
 }
@@ -165,7 +165,7 @@ type normalizedScope struct {
 type normalizedInstance struct {
 	Node          string            `json:"node"`
 	TypeArguments []*normalizedType `json:"type_arguments"`
-	Type          *normalizedType   `json:"type"`
+	Type          *factType         `json:"type"`
 }
 
 type normalizedInitializer struct {
@@ -208,7 +208,8 @@ type typeCheckResponse struct {
 type typeNormalizer struct {
 	fset        *token.FileSet
 	packagePath string
-	roots       map[types.Type]*normalizedType
+	roots       map[types.Type]*factType
+	table       *typeTable
 	objects     map[types.Object]*normalizedObject
 	activeTypes map[types.Type]bool
 	activeNamed map[*types.TypeName]bool
@@ -337,13 +338,13 @@ func (normalizer *typeNormalizer) objectKey(value types.Object) string {
 	return fmt.Sprintf("%s|%s|%s|%s|%d", packagePath(value.Pkg()), objectKind(value), value.Name(), file, offset)
 }
 
-func (normalizer *typeNormalizer) rootType(value types.Type) *normalizedType {
+func (normalizer *typeNormalizer) rootType(value types.Type) *factType {
 	if cached := normalizer.roots[value]; cached != nil {
 		return cached
 	}
-	result := normalizer.normalizeType(value)
+	result := normalizer.table.intern(normalizer.normalizeType(value))
 	if normalizer.roots == nil {
-		normalizer.roots = make(map[types.Type]*normalizedType)
+		normalizer.roots = make(map[types.Type]*factType)
 	}
 	normalizer.roots[value] = result
 	return result
@@ -722,8 +723,8 @@ func channelDirection(value types.ChanDir) string {
 	}
 }
 
-func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*ast.File, paths map[ast.Node]string, pkg *types.Package, info *types.Info) {
-	normalizer := &typeNormalizer{fset: fset, packagePath: pkg.Path()}
+func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*ast.File, paths map[ast.Node]string, pkg *types.Package, info *types.Info, table *typeTable) {
+	normalizer := &typeNormalizer{fset: fset, packagePath: pkg.Path(), table: table}
 	response.Package = normalizedPackage{Path: pkg.Path(), Name: pkg.Name(), Complete: pkg.Complete()}
 	response.UniverseScope = normalizedObjects(normalizer, types.Universe)
 	response.UnsafeScope = normalizedObjects(normalizer, types.Unsafe.Scope())
@@ -845,6 +846,10 @@ func stabilizeTypeDiagnostics(diagnostics []typeCheckDiagnostic) {
 }
 
 func typeCheckPackage(input []byte) typeCheckResponse {
+	return checkPackage(input, nil)
+}
+
+func checkPackage(input []byte, table *typeTable) typeCheckResponse {
 	response := emptyTypeCheckResponse()
 	var request typeCheckRequest
 	if err := json.Unmarshal(input, &request); err != nil {
@@ -906,7 +911,7 @@ func typeCheckPackage(input []byte) typeCheckResponse {
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)
 	stabilizeTypeDiagnostics(response.Diagnostics)
 	if pkg != nil && collectInfo {
-		normalizeInfo(&response, fset, files, paths, pkg, info)
+		normalizeInfo(&response, fset, files, paths, pkg, info, table)
 	}
 	response.OK = len(response.Diagnostics) == 0
 	return response

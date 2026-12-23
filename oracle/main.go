@@ -227,6 +227,15 @@ func main() {
 		mode = os.Args[1]
 	}
 	source, readError := io.ReadAll(os.Stdin)
+	encoder := json.NewEncoder(os.Stdout)
+	encoder.SetEscapeHTML(false)
+	if mode == "type-check-indexed" && readError == nil {
+		if err := writeIndexedCheck(encoder, source); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	var response any = emptyResponse(mode)
 	if readError != nil {
 		failure := emptyResponse(mode)
@@ -236,8 +245,6 @@ func main() {
 	} else {
 		response = executeProtocol(mode, source)
 	}
-	encoder := json.NewEncoder(os.Stdout)
-	encoder.SetEscapeHTML(false)
 	if encodeError := encoder.Encode(response); encodeError != nil {
 		fmt.Fprintln(os.Stderr, encodeError)
 		os.Exit(1)

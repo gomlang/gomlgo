@@ -602,6 +602,7 @@ fn normalize_type_inner(value: checker::CheckResult, id: go_types::TypeId, activ
 struct Normalizer {
     result: checker::CheckResult,
     roots: HashMap[isize, json::Value],
+    table: HashMap[string, json::Value],
     objects: HashMap[isize, json::Value],
     type_expressions: collections::HashSet[isize],
 }
@@ -615,7 +616,13 @@ fn new_normalizer(result: checker::CheckResult) -> Normalizer {
             }
         }
     }
-    Normalizer { result, roots: HashMap::new(), objects: HashMap::new(), type_expressions }
+    Normalizer {
+        result,
+        roots: HashMap::new(),
+        table: HashMap::new(),
+        objects: HashMap::new(),
+        type_expressions,
+    }
 }
 
 fn normalize_type(context: Normalizer, id: go_types::TypeId) -> json::Value {
@@ -623,8 +630,13 @@ fn normalize_type(context: Normalizer, id: go_types::TypeId) -> json::Value {
         return cached
     }
     let result = normalize_type_inner(context.result, id, Vec::new());
-    context.roots.insert(id.value, result);
-    result
+    let shared = if context.table.len() > 0 {
+        context.table.get(json::encode(result)).unwrap_or(result)
+    } else {
+        result
+    };
+    context.roots.insert(id.value, shared);
+    shared
 }
 
 fn normalize_object(context: Normalizer, id: go_types::ObjectId) -> json::Value {
@@ -880,7 +892,7 @@ fn normalize_instances(context: Normalizer) -> Vec[json::Value] {
     for fact in value.info.instances {
         let arguments: Vec[json::Value] = Vec::new();
         for argument in fact.type_args {
-            arguments.push(normalize_type(context, argument))
+            arguments.push(normalize_type_inner(value, argument, Vec::new()))
         }
         result.push(
             object_value(

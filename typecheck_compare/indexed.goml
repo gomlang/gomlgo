@@ -1,0 +1,171 @@
+package typecheck_compare;
+
+use gomlgo::checker;
+use gomlgo::typecheck_diff;
+use std::json;
+use json::Deserialize;
+
+#[derive(Deserialize)]
+struct FactBatch {
+    section: string,
+    #[serde(rename = "final")]
+    last: bool,
+    rows: Vec[json::Value],
+}
+
+struct IndexedCheck {
+    file: string,
+    lines: Vec[string],
+    position: Ref[isize],
+    table: Vec[json::Value],
+}
+
+fn ordered_equal(actual: json::Value, expected: json::Value) -> bool {
+    match (actual, expected) {
+        (json::Value::Object(left), json::Value::Object(right)) => {
+            if left.len() != right.len() {
+                return false
+            }
+            for index in 0..left.len() {
+                if left[index].0 != right[index].0 || !ordered_equal(left[index].1, right[index].1) {
+                    return false
+                }
+            }
+            true
+        },
+        (json::Value::Array(left), json::Value::Array(right)) => {
+            if left.len() != right.len() {
+                return false
+            }
+            for index in 0..left.len() {
+                if !ordered_equal(left[index], right[index]) {
+                    return false
+                }
+            }
+            true
+        },
+        (json::Value::String(left), json::Value::String(right)) => left == right,
+        (json::Value::Number(left), json::Value::Number(right)) => left == right,
+        (json::Value::Bool(left), json::Value::Bool(right)) => left == right,
+        (json::Value::Null, json::Value::Null) => true,
+        _ => false,
+    }
+}
+
+fn expand_references(value: json::Value, table: Vec[json::Value]) -> Result[json::Value, string] {
+    match value {
+        json::Value::Object(fields) => {
+            if fields.len() == 1 && fields[0].0 == "type_ref" {
+                let index = json::as_int(fields[0].1).ok_or("invalid type reference")?;
+                if index <= 0 || index > table.len() {
+                    return Result::Err(f"type reference {index} outside table")
+                }
+                return Result::Ok(table[index - 1])
+            }
+            let result: Vec[(string, json::Value)] = Vec::with_capacity(fields.len());
+            for field in fields {
+                result.push((field.0, expand_references(field.1, table)?))
+            }
+            Result::Ok(object_value(result))
+        },
+        json::Value::Array(values) => {
+            let result: Vec[json::Value] = Vec::with_capacity(values.len());
+            for item in values {
+                result.push(expand_references(item, table)?)
+            }
+            Result::Ok(array_value(result))
+        },
+        _ => Result::Ok(value),
+    }
+}
+
+fn compare_indexed_section(check: IndexedCheck, name: string, actual: Vec[json::Value]) -> Result[
+    (),
+    string,
+] {
+    let file = check.file;
+    let mut index = 0;
+    while check.position.get() < check.lines.len() {
+        let line = check.position.get();
+        check.position.set(line + 1);
+        let batch: FactBatch = json::from_string(check.lines[line])?;
+        if batch.section != name {
+            return Result::Err(f"{file}: expected {name} section, got {batch.section}")
+        }
+        for expected in batch.rows {
+            if index >= actual.len() {
+                return Result::Err(
+                    f"{file}: {name} missing expected fact at $[{index}]\nexpected fact="
+                        + json::encode(expand_references(expected, check.table)?),
+                )
+            }
+            if !ordered_equal(actual[index], expected) {
+                compare_fact(
+                    file,
+                    name,
+                    index,
+                    expand_references(actual[index], check.table)?,
+                    expand_references(expected, check.table)?,
+                )?
+            }
+            index += 1;
+        }
+        if batch.last {
+            if index != actual.len() {
+                return Result::Err(
+                    f"{file}: {name} extra actual fact at $[{index}]\nactual fact="
+                        + json::encode(expand_references(actual[index], check.table)?),
+                )
+            }
+            return Result::Ok(())
+        }
+    }
+    Result::Err(f"{file}: truncated {name} section")
+}
+
+pub fn compare_indexed_info(
+    file: string,
+    actual: checker::CheckResult,
+    expected: typecheck_diff::CheckResponse,
+    lines: Vec[string],
+) -> Result[(), string] {
+    compare_metadata(file, actual, expected)?;
+    if lines.len() < 2 {
+        return Result::Err("missing oracle type table")
+    }
+    let table = json::as_array(json::parse(lines[1])?).ok_or("invalid oracle type table")?;
+    let context = new_normalizer(actual);
+    for index in 0..table.len() {
+        context.table.insert(
+            json::encode(table[index]),
+            object_value(Vec::from_array([("type_ref", number_value(index + 1))])),
+        );
+    }
+    let check = IndexedCheck { file, lines, position: Ref::new(2), table };
+    let package_scope = actual.world.packages[actual.package_id.value].scope;
+    let unsafe_scope = actual.world.packages[actual.world.unsafe_package.value].scope;
+    compare_indexed_section(check, "package_scope", normalize_scope_objects(context, package_scope))?;
+    compare_indexed_section(check, "types", normalize_type_facts(context))?;
+    compare_indexed_section(check, "defs", normalize_object_facts(context, actual.info.defs))?;
+    compare_indexed_section(check, "uses", normalize_object_facts(context, actual.info.uses))?;
+    compare_indexed_section(
+        check,
+        "implicits",
+        normalize_object_facts(context, actual.info.implicits),
+    )?;
+    compare_indexed_section(check, "selections", normalize_selections(context))?;
+    compare_indexed_section(check, "scopes", normalize_scopes(context))?;
+    compare_indexed_section(check, "instances", normalize_instances(context))?;
+    compare_indexed_section(check, "init_order", normalize_init_order(context))?;
+    compare_indexed_section(check, "file_versions", normalize_file_versions(actual))?;
+    compare_indexed_section(
+        check,
+        "universe_scope",
+        normalize_scope_objects(context, actual.world.universe),
+    )?;
+    compare_indexed_section(check, "unsafe_scope", normalize_scope_objects(context, unsafe_scope))?;
+    if check.position.get() != lines.len() {
+        return Result::Err(f"{file}: unexpected trailing oracle batches")
+    }
+    Result::Ok(())
+}
