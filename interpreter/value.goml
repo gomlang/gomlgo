@@ -339,6 +339,9 @@ extern fn new_native_float(type_key: string, bits: u64) -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "NewComplexValue")]
 extern fn new_native_complex(type_key: string, real: u64, imaginary: u64) -> HostValueRef;
 
+#[go_ffi("gomlgo/rawstring", "FromBytes")]
+extern fn string_from_bytes(value: Slice[byte]) -> string;
+
 #[go_ffi("gomlgo/nativebridge", "NewStringValue")]
 extern fn new_native_string(value: string) -> HostValueRef;
 
