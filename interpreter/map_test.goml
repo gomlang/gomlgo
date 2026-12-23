@@ -77,3 +77,32 @@ fn map_key_identity_and_unhashable_values_match_go() -> () {
     assert_matches_go("map_keys");
     assert_matches_go("map_blank_fields")
 }
+
+#[test]
+fn empty_map_range_does_not_materialize_zero_elements() -> () {
+    assert_matches_go("map_empty");
+    let program = load_bytecode("map_empty");
+    let state = testing::expect_ok(
+        initialize_state(program, default_config()),
+        "VM initialization failed",
+    );
+    match testing::expect_ok(execute_program(state), "empty map execution failed") {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail("empty map range did not return"),
+    }
+    let mut checked = 0;
+    for data in program.world.types {
+        if let go_types::TypeKind::Array { length, .. } = data.kind {
+            if length == 4096.to_i64() || length == 4097.to_i64() {
+                testing::assert(state.zero_values[data.id.value].is_none());
+                checked += 1;
+            }
+        }
+    }
+    testing::assert(checked >= 2)
+}
+
+#[test]
+fn scheduled_map_range_matches_go() -> () {
+    assert_matches_go("map_scheduled")
+}
