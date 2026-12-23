@@ -26,14 +26,14 @@ fn load_bytecode(name: string) -> bytecode::BytecodeProgram {
         "execution loading failed",
     );
     if !loaded.diagnostics.is_empty() {
-        testing::fail(loaded.diagnostics[0].message);
+        testing::fail(name + ": " + loaded.diagnostics[0].message);
         loop {}
     }
     let lowered = bytecode::lower(
         testing::expect_some(loaded.program, "execution program is missing"),
     );
     if !lowered.diagnostics.is_empty() {
-        testing::fail(lowered.diagnostics[0].message);
+        testing::fail(name + ": " + lowered.diagnostics[0].message);
         loop {}
     }
     testing::expect_some(lowered.program, "bytecode program is missing")
@@ -630,6 +630,7 @@ fn matches_go126_for_m1_single_file_corpus() -> () {
     assert_matches_go("slice_backing");
     assert_matches_go("slice_bulk");
     assert_matches_go("append_interface");
+    assert_matches_go("assignable_arguments");
     assert_matches_go("bool_slice");
     assert_matches_go("byte_storage");
     assert_matches_go("string_byte_conversion");
