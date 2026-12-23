@@ -1115,6 +1115,23 @@ fn reports_function_body_assignment_and_return_errors() -> () {
 }
 
 #[test]
+fn reports_each_mismatched_return_on_the_shared_call_expression() -> () {
+    let prefix = "package p\nfunc pair() (int, string) { return 2, \"bad\" }\nfunc f() (bool, int) { return ";
+    let result = check_source(prefix + "pair() }\n");
+    testing::assert_eq(result.diagnostics.len(), 2);
+    testing::assert_eq(result.diagnostics[0].start, prefix.byte_len());
+    testing::assert_eq(result.diagnostics[1].start, prefix.byte_len());
+    testing::assert_eq(
+        result.diagnostics[0].message,
+        "cannot use pair() (value of type int) as bool value in return statement",
+    );
+    testing::assert_eq(
+        result.diagnostics[1].message,
+        "cannot use pair() (value of type string) as int value in return statement",
+    )
+}
+
+#[test]
 fn accepts_terminating_panic_calls_without_returns() -> () {
     let source = "package p\nfunc Exit(flag bool) int { if flag { return 1 }; panic(\"unreachable\") }\n";
     let result = check_source(source);
