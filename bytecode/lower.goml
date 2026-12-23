@@ -3275,10 +3275,8 @@ fn lower_value_spec(
             let object = definition_object(builder, name)?.ok_or(
                 "variable declaration has no object",
             )?;
-            if object.value < 0 || object.value >= builder.world.objects.len() {
-                return Result::Err("variable object is outside the world")
-            }
-            result.push(emit_zero(builder, name, builder.world.objects[object.value].type_id)?)
+            let type_id = object_type(builder, object).ok_or("variable object is outside the world")?;
+            result.push(emit_zero(builder, name, type_id)?)
         }
         result
     } else {
