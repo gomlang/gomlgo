@@ -3422,7 +3422,10 @@ fn check_statement(
 ) -> bool {
     let map_start = state.deferred_map_keys.len();
     let terminating = match syntax::get_kind(state.syntax.arena, node) {
-        Some(syntax::SyntaxKind::EmptyStmt { semicolon: _, implicit: _ }) => false,
+        Some(syntax::SyntaxKind::EmptyStmt { semicolon: _, implicit: _ } | syntax::SyntaxKind::BadStmt {
+            from: _,
+            to: _,
+        }) => false,
         Some(syntax::SyntaxKind::ExprStmt { expression }) => {
             let operand = check_expression(state, scope, expression);
             if operand.type_id.value == state.world.invalid.value {
