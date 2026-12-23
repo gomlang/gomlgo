@@ -10,11 +10,21 @@ use utf8::BytesUtf8;
 fn dispatches_generic_methods_without_invalidating_bytecode_indices() -> () {
     let name = "generic_interface_dispatch";
     let program = load_bytecode(name);
-    testing::assert(!program_needs_scheduler(program));
     testing::assert(interface_method_function(program, go_types::object_id(-1)).is_none());
     testing::assert(
         interface_method_function(program, go_types::object_id(program.world.objects.len())).is_none(),
     );
+    assert_interface_execution(name, program)
+}
+
+#[test]
+fn preserves_runtime_errors_for_nil_value_method_receivers() -> () {
+    let name = "nil_method_receiver";
+    assert_interface_execution(name, load_bytecode(name))
+}
+
+fn assert_interface_execution(name: string, program: bytecode::BytecodeProgram) -> () {
+    testing::assert(!program_needs_scheduler(program));
     assert_program_matches_go(name, program);
     testing::assert(bytecode::verify(program).is_empty());
     let sequential = run(program, default_config());
