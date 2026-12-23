@@ -722,11 +722,17 @@ fn sequential_single_operation(
             && target.value < function.place_count
             && local.value >= 0
             && local.value < function.locals.len() {
+            let scalar_local = if local.value < uses.scalar_locals.len()
+                && uses.scalar_locals[local.value].width > 0 {
+                local.value + 1
+            } else {
+                0
+            };
             return SequentialOperation {
                 kind: 27,
                 place: target.value,
                 source: local.value,
-                target: 0,
+                target: scalar_local,
             }
         },
         bytecode::InstructionKind::Unary { target, op: bytecode::UnaryOp::Not, operand } => if target.value
@@ -7857,23 +7863,18 @@ fn execute_sequential_local_place(
     instruction_index: isize,
     target: isize,
     local: isize,
+    scalar_local: isize,
 ) -> string {
-    let instruction = block.instructions[instruction_index];
     if !count_step(state) {
-        return sequential_error_at(state, frame, instruction.location, "instruction limit exceeded")
+        return sequential_limit_error(state, frame, block, instruction_index)
     }
     frame.place_roots[target] = frame.locals[local].value;
     frame.places[target] = Option::None;
     frame.element_places[target] = Option::None;
-    replace_scalar_place_local(
-        frame,
-        bytecode::place_id(target),
-        if scalar_local_layout(frame, local).is_some() {
-            local
-        } else {
-            -1
-        },
-    );
+    if !frame.scalar.is_empty() {
+        let slot = frame.registers.len() * 2 + frame.locals.len() * 2 + target;
+        frame.scalar[slot] = scalar_local.to_u64();
+    }
     ""
 }
 
@@ -9486,6 +9487,7 @@ fn execute_function(
                         instruction_index,
                         operation.place,
                         operation.source,
+                        operation.target,
                     ),
                     28 => execute_sequential_boolean_not(
                         state,
