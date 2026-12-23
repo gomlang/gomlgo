@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"runtime"
 	"strconv"
 	"sync/atomic"
 )
@@ -27,6 +28,11 @@ func checkError(v any) {
 	}
 }
 
+func missingDetail(v any) {
+	defer func() { println(recover().(runtime.Error).Error()) }()
+	_ = v.(detail)
+}
+
 func compareMixed(a, b any) {
 	defer func() { println(recover() != nil) }()
 	println(a == b)
@@ -37,6 +43,7 @@ func main() {
 	e := errors.New("marker")
 	failures.Store(e)
 	checkError(failures.Load())
+	missingDetail(failures.Load())
 	_, err := strconv.Atoi("invalid")
 	var parsed atomic.Value
 	parsed.Store(err)
