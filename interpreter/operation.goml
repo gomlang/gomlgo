@@ -36,6 +36,12 @@ extern fn widen_float32(value: f32) -> f64;
 #[go_ffi("gomlgo/nativebridge", "NarrowFloat64")]
 extern fn narrow_float64(value: f64) -> f32;
 
+#[go_ffi("gomlgo/nativebridge", "Float32Extreme")]
+extern fn float32_extreme(left: f32, right: f32, minimum: bool) -> f32;
+
+#[go_ffi("gomlgo/nativebridge", "Float64Extreme")]
+extern fn float64_extreme(left: f64, right: f64, minimum: bool) -> f64;
+
 fn float_integer_bits(bits: u64, source_width: isize, width: isize, signed: bool) -> u64 {
     let value = float_number_bits(bits, source_width);
     if width < 32 || (width == 32 && signed) {
@@ -651,50 +657,37 @@ fn integer_float_result(bits: u64, width: isize, signed: bool, result_width: isi
     Value::Local(LocalValue::Float { bits: result, width: result_width })
 }
 
-fn builtin_float(value: Value, width: isize) -> Result[f64, string] {
-    let converted = match value {
-        Value::Local(LocalValue::Integer { bits, width: source_width, signed }) => integer_float_result(
-            bits,
-            source_width,
-            signed,
-            width,
+fn float_argument_bits(value: Value, width: isize) -> Result[u64, string] {
+    match value {
+        Value::Local(LocalValue::Integer { bits, width: source_width, signed }) => Result::Ok(
+            integer_float_bits(bits, source_width, signed, width),
         ),
-        _ => value,
-    };
-    let (number, source_width) = float_number(converted)?;
-    if width == 32 && source_width != 32 {
-        Result::Ok(widen_float32(narrow_float64(number)))
-    } else {
-        Result::Ok(number)
+        Value::Local(LocalValue::Float { bits, width: source_width }) => if source_width == width {
+            Result::Ok(bits)
+        } else {
+            Result::Ok(float_result_bits(float_number_bits(bits, source_width), width))
+        },
+        _ => Result::Err("value is not floating-point"),
     }
-}
-
-fn complex_component_bits(value: Value, width: isize) -> Result[u64, string] {
-    if let Value::Local(LocalValue::Float { bits, width: source_width }) = value {
-        if source_width == width {
-            return Result::Ok(bits)
-        }
-    }
-    Result::Ok(float_result_bits(builtin_float(value, width)?, width))
 }
 
 fn float_extreme(arguments: Vec[Value], width: isize, minimum: bool) -> Result[Value, string] {
-    let mut selected = builtin_float(arguments[0], width)?;
+    let mut bits = float_argument_bits(arguments[0], width)?;
     for index in 1..arguments.len() {
-        let candidate = builtin_float(arguments[index], width)?;
-        if candidate != candidate {
-            selected = candidate;
-            break
-        }
-        if selected == 0.0 && candidate == 0.0 {
-            if (float64_bits(candidate) != 0.to_u64()) == minimum {
-                selected = candidate;
-            }
-        } else if (minimum && candidate < selected) || (!minimum && candidate > selected) {
-            selected = candidate;
-        }
+        let next = float_argument_bits(arguments[index], width)?;
+        bits = if width == 32 {
+            float32_bits(
+                float32_extreme(
+                    float32_from_bits(bits.to_u32()),
+                    float32_from_bits(next.to_u32()),
+                    minimum,
+                ),
+            ).to_u64()
+        } else {
+            float64_bits(float64_extreme(float64_from_bits(bits), float64_from_bits(next), minimum))
+        };
     }
-    Result::Ok(float_result(selected, width))
+    Result::Ok(Value::Local(LocalValue::Float { bits, width }))
 }
 
 fn float_binary_bits(op: bytecode::BinaryOp, left: f64, right: f64, width: isize) -> Result[

@@ -618,6 +618,20 @@ func WidenFloat32(value float32) float64 { return float64(value) }
 
 func NarrowFloat64(value float64) float32 { return float32(value) }
 
+func Float32Extreme(a, b float32, minimum bool) float32 {
+	if minimum {
+		return min(a, b)
+	}
+	return max(a, b)
+}
+
+func Float64Extreme(a, b float64, minimum bool) float64 {
+	if minimum {
+		return min(a, b)
+	}
+	return max(a, b)
+}
+
 func NewFloatValue(typeKey string, bits uint64) any {
 	value, err := newValue(typeKey)
 	if err != nil {

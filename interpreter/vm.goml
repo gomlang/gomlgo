@@ -3878,8 +3878,8 @@ fn execute_builtin(
             } else {
                 64
             };
-            let real = complex_component_bits(arguments[0], width)?;
-            let imaginary = complex_component_bits(arguments[1], width)?;
+            let real = float_argument_bits(arguments[0], width)?;
+            let imaginary = float_argument_bits(arguments[1], width)?;
             Result::Ok(
                 Vec::from_array(
                     [Value::Local(LocalValue::Complex { real, imaginary, width: width * 2 })],
