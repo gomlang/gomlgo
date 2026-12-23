@@ -105,3 +105,77 @@ fn scans_package_header_without_function_body() -> () {
     testing::assert_eq(imports[1], "\"strings\"");
     testing::assert_eq(imports[2], "`embed`")
 }
+
+#[test]
+fn ascii_runs_preserve_unicode_and_semicolon_boundaries() -> () {
+    assert_scan_matches(
+        "long_ascii_9世界٢more_π2 0xaaaa_bbbbCCCCdd00ℕ 0b1010_0101 00128 1.000_01e+25i\r\n"
+            + "\t  \t// prefix 世界 suffix\r\nname_1\t\r // x\n"
+            + "\t\t/* block\r\nnext */\t\tname_2 /* inline */\r\n"
+            + "return\t\t\n\n\n\tfinal // tail",
+    );
+    assert_scan_matches("abc123界def456πghi789٠")
+}
+
+#[test]
+fn reports_invalid_bytes_once_inside_comment_runs() -> () {
+    let source = bytes::Bytes::from_string("name // prefix");
+    let nul = source.len();
+    source.push(0);
+    source.push(b'x');
+    let invalid = source.len();
+    source.push(0xff);
+    source.push(b'y');
+    source.push(b'\r');
+    source.push(b'\n');
+    source.push(b'z');
+    assert_scan_matches_bytes(source);
+    let result = scan_bytes(source);
+    testing::assert_eq(result.diagnostics.len(), 2);
+    testing::assert_eq(result.diagnostics[0].offset, nul);
+    testing::assert_eq(result.diagnostics[0].message, "illegal character NUL");
+    testing::assert_eq(result.diagnostics[1].offset, invalid);
+    testing::assert_eq(result.diagnostics[1].message, "illegal UTF-8 encoding");
+    testing::assert(result.tokens[2].synthetic);
+    testing::assert_eq(result.tokens[2].start, source.len() - 2);
+    testing::assert_eq(result.tokens[3].literal, "z")
+}
+
+#[test]
+fn header_queries_preserve_unicode_when_body_is_invalid() -> () {
+    let source = bytes::Bytes::from_string(
+        "// π\r\n/* 世界 */\npackage 例子\nimport (\n_ \"example/世界\"\n. `fmt`\n)\nfunc f() {\n",
+    );
+    source.push(0x80);
+    source.push(0);
+    let comments = leading_comments(source);
+    testing::assert_eq(comments.len(), 2);
+    testing::assert_eq(comments[0], "// π");
+    testing::assert_eq(comments[1], "/* 世界 */");
+    testing::assert_eq(package_name_bytes(source), "例子");
+    let imports = import_literals(source);
+    testing::assert_eq(imports.len(), 2);
+    testing::assert_eq(imports[0], "\"example/世界\"");
+    testing::assert_eq(imports[1], "`fmt`");
+    testing::assert(!scan_bytes(source).diagnostics.is_empty())
+}
+
+#[test]
+fn token_buffer_growth_preserves_dense_and_sparse_offsets() -> () {
+    let source = bytes::Bytes::new();
+    for _ in 0..16384 {
+        source.push(b' ')
+    }
+    for _ in 0..8192 {
+        source.push(b';')
+    }
+    let result = scan_bytes(source);
+    testing::assert(result.diagnostics.is_empty());
+    testing::assert_eq(result.tokens.len(), 8193);
+    for index in 0..8192 {
+        testing::assert_eq(result.tokens[index].start, 16384 + index);
+        testing::assert_eq(result.tokens[index].end, 16385 + index);
+        testing::assert(!result.tokens[index].synthetic)
+    }
+    testing::assert(token::equal(result.tokens[8192].kind, token::Kind::Eof))
+}
