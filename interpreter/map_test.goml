@@ -50,3 +50,9 @@ fn map_reuses_deleted_slots_and_unlinks_empty_buckets() -> () {
     testing::assert_eq(state.maps[id].entries.len(), 0);
     testing::assert_eq(state.maps[id].buckets.len(), 0)
 }
+
+#[test]
+fn map_key_identity_and_unhashable_values_match_go() -> () {
+    assert_matches_go("map_keys");
+    assert_matches_go("map_blank_fields")
+}
