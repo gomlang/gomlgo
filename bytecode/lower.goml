@@ -2269,6 +2269,26 @@ fn lower_call_arguments(
         }
     }
     let callable = match target {
+        CallTarget::Builtin(BuiltinKind::Append) => {
+            if raw_arguments.is_empty() {
+                return Result::Err("append requires a slice")
+            }
+            if ellipsis < 0 && raw_arguments.len() > 1 {
+                let slice = builder.register_types[raw_arguments[0].value];
+                let element = go_types::slice_element(builder.world, slice).ok_or(
+                    "append requires a slice",
+                )?;
+                for index in 1..raw_arguments.len() {
+                    raw_arguments[index] = coerce_register(
+                        builder,
+                        node,
+                        raw_arguments[index],
+                        element,
+                    )?;
+                }
+            }
+            return Result::Ok(raw_arguments)
+        },
         CallTarget::Builtin(BuiltinKind::Delete) => {
             if raw_arguments.len() != 2 {
                 return Result::Err("delete has an invalid call shape")
@@ -2295,15 +2315,9 @@ fn lower_call_arguments(
             )
         }
         let slice_type = parameter_types[fixed];
-        let element_type = match go_types::get_type(
-            builder.world,
-            go_types::underlying(builder.world, slice_type),
-        ) {
-            Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Slice { element } }) => {
-                element
-            },
-            _ => return Result::Err("variadic parameter is not a slice"),
-        };
+        let element_type = go_types::slice_element(builder.world, slice_type).ok_or(
+            "variadic parameter is not a slice",
+        )?;
         if raw_arguments.len() == fixed {
             argument_values.push(emit_zero(builder, node, slice_type)?)
         } else {
@@ -2957,14 +2971,9 @@ fn lower_expression(builder: FunctionBuilder, node: syntax::NodeId) -> Result[
             let target = new_register(builder, type_id);
             match base_place {
                 Some(base) => {
-                    let underlying = go_types::underlying(builder.world, type_id);
-                    let element_type = match go_types::get_type(builder.world, underlying) {
-                        Some(go_types::TypeData {
-                            id: _,
-                            kind: go_types::TypeKind::Slice { element },
-                        }) => element,
-                        _ => return Result::Err("array slice result is not a slice"),
-                    };
+                    let element_type = go_types::slice_element(builder.world, type_id).ok_or(
+                        "array slice result is not a slice",
+                    )?;
                     emit(
                         builder,
                         node,

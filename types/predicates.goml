@@ -642,7 +642,7 @@ fn is_string_type(world: World, value: TypeId) -> bool {
     }
 }
 
-fn slice_element(world: World, value: TypeId) -> Option[TypeId] {
+pub fn slice_element(world: World, value: TypeId) -> Option[TypeId] {
     match get_type(world, underlying(world, value)) {
         Some(TypeData { id: _, kind: TypeKind::Slice { element } }) => Option::Some(element),
         _ => Option::None,
