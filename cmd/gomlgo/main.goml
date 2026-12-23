@@ -365,6 +365,7 @@ fn run_files(arguments: Vec[string]) -> () {
     let files: Vec[string] = Vec::new();
     let vm_config = interpreter::default_config();
     let load_config = execution::default_config();
+    load_config.prune_native_imports = true;
     let mut allow_dependencies = false;
     let mut index = 2;
     while index < arguments.len() && arguments[index] != "--" {

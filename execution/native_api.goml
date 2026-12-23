@@ -1,0 +1,111 @@
+package execution;
+
+use gomlgo::checker;
+use gomlgo::constant;
+use gomlgo::types as go_types;
+use gomlgo::syntax;
+
+struct NativeApiPlan {
+    prepared: HashMap[string, checker::PreparedPackage],
+    omitted: HashMap[string, bool],
+}
+
+fn declaration_imports(
+    arena: syntax::SyntaxArena,
+    imports: Vec[string],
+    names: HashMap[string, string],
+) -> Option[Vec[string]] {
+    let qualifiers: HashMap[string, bool] = HashMap::new();
+    let aliased: HashMap[string, bool] = HashMap::new();
+    for node in arena.nodes {
+        match node.kind {
+            syntax::SyntaxKind::SelectorExpr { expression, selector: _ } => if let Some(syntax::SyntaxKind::Ident {
+                name_pos: _,
+                name,
+            }) = syntax::get_kind(arena, expression) {
+                qualifiers[name] = true;
+            },
+            syntax::SyntaxKind::ImportSpec { name: Some(_), path, end_pos: _ } => {
+                let Some(syntax::SyntaxKind::BasicLit {
+                    value_pos: _,
+                    value_end: _,
+                    token: _,
+                    value,
+                }) = syntax::get_kind(arena, path) else {
+                    return Option::None
+                };
+                let Ok(constant::ConstValue::String(path)) = constant::parse_string_literal(value) else {
+                    return Option::None
+                };
+                if names[path].is_none() {
+                    return Option::None
+                }
+                aliased[path] = true;
+            },
+            _ => {},
+        }
+    }
+    let result: Vec[string] = Vec::new();
+    for path in imports {
+        let name = names[path]?;
+        if aliased[path].is_some() || qualifiers[name].is_some() {
+            result.push(path)
+        }
+    }
+    Option::Some(result)
+}
+
+fn native_api_plan(order: Vec[GoListPackage], sizes: go_types::TargetSizes) -> Option[NativeApiPlan] {
+    if order.len() < 3 || order[order.len() - 1].standard {
+        return Option::None
+    }
+    let names: HashMap[string, string] = HashMap::new();
+    for package_value in order {
+        if package_value.standard {
+            names[package_value.import_path] = package_value.name;
+        }
+    }
+    if names.len() == 0 {
+        return Option::None
+    }
+    let plan = NativeApiPlan { prepared: HashMap::new(), omitted: HashMap::new() };
+    let required: HashMap[string, bool] = HashMap::new();
+    let mut index = order.len();
+    while index > 0 {
+        index -= 1;
+        let package_value = order[index];
+        let path = package_value.import_path;
+        if !package_value.standard {
+            for dependency in package_value.imports {
+                required[dependency] = true;
+            }
+        } else if path == "unsafe" {
+            continue
+        } else if required[path].is_none() {
+            plan.omitted[path] = true;
+        } else {
+            let Ok(files) = package_sources(package_value) else {
+                return Option::None
+            };
+            let prepared = checker::prepare_package(
+                execution_checker_config(package_value, ExecutionMode::Native, sizes),
+                checker::PackageInput { path, files },
+            );
+            plan.prepared[path] = prepared;
+            if !prepared.diagnostics.is_empty() {
+                plan.omitted = HashMap::new();
+                return Option::Some(plan)
+            }
+            if !package_value.imports.is_empty() {
+                for dependency in declaration_imports(
+                    prepared.syntax.arena,
+                    package_value.imports,
+                    names,
+                ).unwrap_or(package_value.imports) {
+                    required[dependency] = true;
+                }
+            }
+        }
+    }
+    Option::Some(plan)
+}

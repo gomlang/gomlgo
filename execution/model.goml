@@ -17,6 +17,7 @@ pub struct ExecutionConfig {
     pub cgo: bool,
     pub tags: Vec[string],
     pub interpret_dependencies: bool,
+    pub prune_native_imports: bool,
 }
 
 pub struct GoToolchain {

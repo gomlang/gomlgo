@@ -176,6 +176,21 @@ fn linker_diagnostic(package_path: string, message: string) -> ExecutionDiagnost
     }
 }
 
+fn execution_checker_config(
+    package_value: GoListPackage,
+    mode: ExecutionMode,
+    sizes: go_types::TargetSizes,
+) -> checker::CheckConfig {
+    let config = checker::default_config();
+    config.go_version = checker_language_version(package_value);
+    config.sizes = sizes;
+    config.ignore_func_bodies = mode == ExecutionMode::Native;
+    config.exported_api_only = mode == ExecutionMode::Native;
+    config.disable_unused_import_check = mode == ExecutionMode::Native;
+    config.retain_syntax_paths = false;
+    config
+}
+
 fn load_checked_packages(
     config: ExecutionConfig,
     listed: GoListResult,
@@ -183,6 +198,30 @@ fn load_checked_packages(
 ) -> Result[ExecutionLoadResult, string] {
     let order = package_order(listed)?;
     let sizes = go_types::gc_sizes(config.goarch).ok_or("unsupported GOARCH " + config.goarch)?;
+    let plan = if config.prune_native_imports {
+        native_api_plan(order, sizes)
+    } else {
+        Option::None
+    };
+    let result = check_package_order(config, listed, order, sizes, entry_sources, plan);
+    match (result, plan) {
+        (Ok(loaded), _) if loaded.program.is_some() => Result::Ok(loaded),
+        (_, Some(plan)) if plan.omitted.len() > 0 => {
+            plan.omitted = HashMap::new();
+            check_package_order(config, listed, order, sizes, entry_sources, Option::Some(plan))
+        },
+        _ => result,
+    }
+}
+
+fn check_package_order(
+    config: ExecutionConfig,
+    listed: GoListResult,
+    order: Vec[GoListPackage],
+    sizes: go_types::TargetSizes,
+    entry_sources: Option[Vec[checker::SourceFile]],
+    plan: Option[NativeApiPlan],
+) -> Result[ExecutionLoadResult, string] {
     let mut world = go_types::new_world();
     let packages: Vec[ExecutionPackage] = Vec::with_capacity(order.len());
     let initialization_order: Vec[go_types::PackageId] = Vec::with_capacity(order.len());
@@ -192,40 +231,51 @@ fn load_checked_packages(
         let package_path = package_value.import_path;
         let mode = execution_mode(config, package_value, listed.root_path);
         let dependencies = package_dependencies(loaded, package_value)?;
-        if package_path == "unsafe" {
-            loaded[package_path] = world.unsafe_package;
+        if package_path == "unsafe" || plan.and_then(|plan| plan.omitted[package_path]).is_some() {
+            let id = if package_path == "unsafe" {
+                world.unsafe_package
+            } else {
+                go_types::add_package(
+                    world,
+                    package_path,
+                    package_value.name,
+                    world.universe,
+                    false,
+                )
+            };
+            loaded[package_path] = id;
             packages.push(
                 ExecutionPackage {
-                    package_id: world.unsafe_package,
+                    package_id: id,
                     path: package_path,
-                    name: "unsafe",
+                    name: package_value.name,
                     mode,
                     dependencies,
                     syntax: Option::None,
                     info: checker::empty_info(),
-                    index: empty_type_info_index(world.unsafe_package),
+                    index: empty_type_info_index(id),
                 },
             );
-            initialization_order.push(world.unsafe_package)
+            initialization_order.push(id)
         } else {
-            let checker_config = checker::default_config();
-            checker_config.go_version = checker_language_version(package_value);
-            checker_config.sizes = sizes;
-            checker_config.ignore_func_bodies = mode == ExecutionMode::Native;
-            checker_config.exported_api_only = mode == ExecutionMode::Native;
-            checker_config.disable_unused_import_check = mode == ExecutionMode::Native;
-            checker_config.retain_syntax_paths = false;
-            let checked = checker::check_package_in_world(
-                checker_config,
-                checker::PackageInput {
-                    path: package_value.import_path,
-                    files: match entry_sources {
+            let prepared = match plan.and_then(|plan| plan.prepared[package_path]) {
+                Some(prepared) => prepared,
+                None => {
+                    let files = match entry_sources {
                         Some(files) if package_path == listed.root_path => files,
                         _ => package_sources(package_value)?,
-                    },
+                    };
+                    let prepared = checker::prepare_package(
+                        execution_checker_config(package_value, mode, sizes),
+                        checker::PackageInput { path: package_path, files },
+                    );
+                    if let Some(plan) = plan {
+                        plan.prepared[package_path] = prepared;
+                    }
+                    prepared
                 },
-                world,
-            );
+            };
+            let checked = checker::check_prepared_package_in_world(prepared, world);
             world = checked.world;
             for diagnostic in checked.diagnostics {
                 diagnostics.push(execution_diagnostic(package_path, diagnostic))

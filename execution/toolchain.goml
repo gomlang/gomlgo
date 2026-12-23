@@ -16,6 +16,7 @@ pub fn default_config() -> ExecutionConfig {
         cgo: false,
         tags: Vec::new(),
         interpret_dependencies: true,
+        prune_native_imports: false,
     }
 }
 
