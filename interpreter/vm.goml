@@ -3788,11 +3788,53 @@ fn execute_size_builtin(
     } else {
         value_length(state, register(frame, arguments[0])?)?
     };
+    store_builtin_size(state, frame, results, size)
+}
+
+fn store_builtin_size(state: VmState, frame: Frame, results: Vec[bytecode::RegisterId], size: isize) -> Result[
+    (),
+    string,
+] {
+    if set_scalar_integer_register(frame, results[0].value, size.to_u64()) {
+        return Result::Ok(())
+    }
     set_register(
         frame,
         results[0],
         size_value(state, result_type(state, frame, results, 0)?, size)?,
     )
+}
+
+fn execute_copy(
+    state: VmState,
+    frame: Frame,
+    arguments: Vec[bytecode::RegisterId],
+    results: Vec[bytecode::RegisterId],
+) -> Result[(), string] {
+    if arguments.len() != 2 || results.len() > 1 {
+        return Result::Err("copy has an invalid call shape")
+    }
+    let copied = copy_target(state, register(frame, arguments[0])?, register(frame, arguments[1])?)?;
+    if results.is_empty() {
+        Result::Ok(())
+    } else {
+        store_builtin_size(state, frame, results, copied)
+    }
+}
+
+fn copy_target(state: VmState, destination: Value, source: Value) -> Result[isize, string] {
+    let Value::Local(LocalValue::Slice(slice)) = destination else {
+        return Result::Err("copy destination is not a slice")
+    };
+    copy_builtin(state, slice, source)
+}
+
+fn clear_target(state: VmState, target: Value) -> Result[(), string] {
+    match target {
+        Value::Local(LocalValue::Map(handle)) => clear_map(state, handle),
+        Value::Local(LocalValue::Slice(slice)) => clear_slice(state, slice),
+        _ => Result::Err("clear target is not a map or slice"),
+    }
 }
 
 fn execute_builtin(
@@ -3861,20 +3903,11 @@ fn execute_builtin(
         } else {
             Result::Err("slices.Grow has an invalid call shape")
         },
-        bytecode::BuiltinKind::Copy => {
-            if arguments.len() != 2 || results.len() > 1 {
-                return Result::Err("copy has an invalid call shape")
-            }
-            let Value::Local(LocalValue::Slice(destination)) = arguments[0] else {
-                return Result::Err("copy destination is not a slice")
-            };
-            let copied = copy_builtin(state, destination, arguments[1])?;
-            if results.is_empty() {
-                Result::Ok(Vec::new())
-            } else {
-                let value = integer_for_type(state, result_type(state, frame, results, 0)?, copied)?;
-                Result::Ok(Vec::from_array([value]))
-            }
+        bytecode::BuiltinKind::Copy => if arguments.len() == 2 && results.is_empty() {
+            let _ = copy_target(state, arguments[0], arguments[1])?;
+            Result::Ok(Vec::new())
+        } else {
+            Result::Err("copy has an invalid call shape")
         },
         bytecode::BuiltinKind::Complex => if arguments.len() == 2 && results.len() == 1 {
             let kind = basic_kind(state.program.world, result_type(state, frame, results, 0)?).ok_or(
@@ -3963,17 +3996,8 @@ fn execute_builtin(
             Result::Err("delete has an invalid call shape")
         },
         bytecode::BuiltinKind::Clear => if arguments.len() == 1 && results.is_empty() {
-            match arguments[0] {
-                Value::Local(LocalValue::Map(handle)) => {
-                    clear_map(state, handle)?;
-                    Result::Ok(Vec::new())
-                },
-                Value::Local(LocalValue::Slice(value)) => {
-                    clear_slice(state, value)?;
-                    Result::Ok(Vec::new())
-                },
-                _ => Result::Err("clear target is not a map or slice"),
-            }
+            clear_target(state, arguments[0])?;
+            Result::Ok(Vec::new())
         } else {
             Result::Err("clear has an invalid call shape")
         },
@@ -6809,6 +6833,15 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
         bytecode::InstructionKind::Call { results, target, arguments, variadic } => match target {
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Len) => {
                 execute_size_builtin(state, frame, arguments, results, false)
+            },
+            bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Copy) => {
+                execute_copy(state, frame, arguments, results)
+            },
+            bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Clear) => {
+                if arguments.len() != 1 || !results.is_empty() {
+                    return Result::Err("clear has an invalid call shape")
+                }
+                clear_target(state, register(frame, arguments[0])?)
             },
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Append) => {
                 execute_append(state, frame, arguments, results, variadic)
