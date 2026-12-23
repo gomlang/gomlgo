@@ -516,7 +516,13 @@ fn instantiate_checked(
     } else if parameters.len() != arguments.len() {
         if state.defer_constraint_checks.get() {
             state.deferred_instances.push(
-                DeferredInstanceCheck { node, origin, arguments, count_only: true, emitted: false },
+                DeferredInstanceCheck {
+                    node,
+                    origin,
+                    arguments,
+                    count_only: true,
+                    self_constraint: false,
+                },
             )
         } else {
             diagnostic(
@@ -563,7 +569,7 @@ fn instantiate_checked(
                 origin,
                 arguments,
                 count_only: false,
-                emitted: identity_self_constraint_instance(state, origin, arguments),
+                self_constraint: identity_self_constraint_instance(state, origin, arguments),
             },
         )
     } else {
@@ -646,7 +652,8 @@ fn verify_type_arguments(
                         constraint,
                     );
                     let terms: Vec[string] = Vec::new();
-                    if detail == "" && !go_types::is_type_parameter(state.world, arguments[index]) {
+                    if detail == "" && !go_types::is_type_parameter(state.world, arguments[index])
+                        && !go_types::is_interface(state.world, arguments[index]) {
                         for term in go_types::type_set_terms(state.world, constraint) {
                             terms.push(union_term_string(state, term))
                         }
@@ -761,10 +768,8 @@ fn constraint_mentions_type_inner(
     }
 }
 
-fn check_deferred_instances(state: CheckState) -> () {
-    let count = state.deferred_instances.len();
-    for index in state.checked_deferred_instances..count {
-        let pending = state.deferred_instances[index];
+fn refresh_deferred_instances(state: CheckState) -> () {
+    for pending in state.deferred_instances {
         match go_types::get_type(state.world, go_types::unalias(state.world, pending.origin)) {
             Some(go_types::TypeData {
                 id: _,
@@ -780,33 +785,13 @@ fn check_deferred_instances(state: CheckState) -> () {
             },
             _ => {},
         }
-        if pending.count_only && !pending.emitted {
-            diagnostic(
-                state,
-                pending.node,
-                type_argument_count_message(
-                    state,
-                    pending.origin,
-                    pending.arguments.len(),
-                    generic_parameter_count(state, pending.origin),
-                ),
-                false,
-            );
-            state.deferred_instances[index].emitted = true;
-        } else {
-            if !pending.count_only && !pending.emitted {
-                verify_type_arguments(state, pending.node, pending.origin, pending.arguments)
-            }
-        }
     }
-    state.checked_deferred_instances = count;
 }
 
-fn check_deferred_instance_counts(state: CheckState) -> () {
-    let mut preceding_constraint = false;
-    for index in state.checked_deferred_instances..state.deferred_instances.len() {
-        let pending = state.deferred_instances[index];
-        if pending.count_only && !pending.emitted && !preceding_constraint {
+fn check_deferred_instances(state: CheckState) -> () {
+    refresh_deferred_instances(state);
+    for pending in state.deferred_instances {
+        if pending.count_only {
             diagnostic(
                 state,
                 pending.node,
@@ -817,11 +802,9 @@ fn check_deferred_instance_counts(state: CheckState) -> () {
                     generic_parameter_count(state, pending.origin),
                 ),
                 false,
-            );
-            state.deferred_instances[index].emitted = true;
-        }
-        if !pending.count_only {
-            preceding_constraint = true;
+            )
+        } else if !pending.self_constraint {
+            verify_type_arguments(state, pending.node, pending.origin, pending.arguments)
         }
     }
 }
@@ -2616,7 +2599,8 @@ fn infer_signature(
                         diagnostic_constraint,
                     );
                     let terms: Vec[string] = Vec::new();
-                    if detail == "" && !go_types::is_type_parameter(state.world, argument) {
+                    if detail == "" && !go_types::is_type_parameter(state.world, argument)
+                        && !go_types::is_interface(state.world, argument) {
                         for term in go_types::type_set_terms(state.world, constraint) {
                             terms.push(union_term_string(state, term))
                         }

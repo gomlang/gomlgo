@@ -107,7 +107,7 @@ struct DeferredInstanceCheck {
     origin: go_types::TypeId,
     arguments: Vec[go_types::TypeId],
     count_only: bool,
-    emitted: bool,
+    self_constraint: bool,
 }
 
 struct DeferredTypeInfoExpression {
@@ -276,7 +276,6 @@ struct CheckState {
     checked_function_bodies: collections::BitSet,
     defer_constraint_checks: Ref[bool],
     deferred_instances: Vec[DeferredInstanceCheck],
-    checked_deferred_instances: isize,
     deferred_type_info_expressions: Vec[DeferredTypeInfoExpression],
     deferred_constraint_type_uses: Vec[DeferredConstraintTypeUse],
     deferred_function_bodies: Vec[DeferredFunctionBody],
@@ -2689,7 +2688,20 @@ fn recursive_cycle_diagnostic_rank(state: CheckState, value: CheckDiagnostic) ->
     3
 }
 
+fn instance_diagnostic(value: CheckDiagnostic) -> bool {
+    type_argument_count_diagnostic(value)
+        || (value.soft
+            && (value.message.contains(" does not satisfy ")
+                || value.message.starts_with("cannot satisfy ")))
+}
+
 fn diagnostic_before(state: CheckState, left: CheckDiagnostic, right: CheckDiagnostic) -> bool {
+    if instance_diagnostic(left) && instance_diagnostic(right) {
+        let left_type = diagnostic_in_type_declaration(state, left);
+        if left_type != diagnostic_in_type_declaration(state, right) {
+            return left_type
+        }
+    }
     let left_cycle_rank = recursive_cycle_diagnostic_rank(state, left);
     let right_cycle_rank = recursive_cycle_diagnostic_rank(state, right);
     if (left_cycle_rank >= 0) != (right_cycle_rank >= 0)
@@ -2827,7 +2839,7 @@ fn type_argument_count_diagnostic(value: CheckDiagnostic) -> bool {
         || value.message.starts_with("too many type arguments for type ")
 }
 
-fn sort_type_argument_count_runs(values: Vec[CheckDiagnostic]) -> () {
+fn sort_type_argument_count_runs(state: CheckState, values: Vec[CheckDiagnostic]) -> () {
     let mut start = 0;
     while start < values.len() {
         if !type_argument_count_diagnostic(values[start]) {
@@ -2839,7 +2851,8 @@ fn sort_type_argument_count_runs(values: Vec[CheckDiagnostic]) -> () {
             }
             for index in start + 1..end {
                 let mut current = index;
-                while current > start && values[current].start < values[current - 1].start {
+                while current > start
+                    && diagnostic_before(state, values[current], values[current - 1]) {
                     let previous = values[current - 1];
                     values[current - 1] = values[current];
                     values[current] = previous;
@@ -6247,7 +6260,6 @@ fn check_prepared_package(
         checked_function_bodies: collections::BitSet::new(),
         defer_constraint_checks: Ref::new(false),
         deferred_instances: Vec::new(),
-        checked_deferred_instances: 0,
         deferred_type_info_expressions: Vec::new(),
         deferred_constraint_type_uses: Vec::new(),
         deferred_function_bodies: Vec::new(),
@@ -6311,11 +6323,9 @@ fn check_prepared_package(
             }
         }
         check_init_function_signatures(state);
-        state.defer_constraint_checks.set(false);
-        check_deferred_instances(state);
+        refresh_deferred_instances(state);
         let ignore_func_bodies = state.config.ignore_func_bodies;
         state.config.ignore_func_bodies = true;
-        state.defer_constraint_checks.set(true);
         let type_diagnostic_start = state.diagnostics.len();
         for index in 0..state.syntax.files.len() {
             check_file_type_declarations(state, index, false)
@@ -6389,7 +6399,6 @@ fn check_prepared_package(
                 state.diagnostics.push(value)
             }
         }
-        check_deferred_instance_counts(state);
         let late_soft_diagnostic_start = state.diagnostics.len();
         check_deferred_embedded_fields(state, 0);
         check_deferred_type_validations(state);
@@ -6469,7 +6478,7 @@ fn check_prepared_package(
             state.diagnostics.push(deferred_instance_diagnostics[deferred_index]);
             deferred_index += 1;
         }
-        sort_type_argument_count_runs(state.diagnostics);
+        sort_type_argument_count_runs(state, state.diagnostics);
         reorder_type_argument_cycle_diagnostics(state, state.diagnostics);
         report_value_cycles(state, false);
         check_unused_imports(state);
