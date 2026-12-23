@@ -248,6 +248,7 @@ fn check_package_order(
 ) -> Result[ExecutionLoadResult, string] {
     let mut world = go_types::new_world();
     let packages: Vec[ExecutionPackage] = Vec::with_capacity(order.len());
+    let source_texts: Vec[string] = Vec::new();
     let initialization_order: Vec[go_types::PackageId] = Vec::with_capacity(order.len());
     let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
     let loaded: HashMap[string, go_types::PackageId] = HashMap::new();
@@ -319,6 +320,13 @@ fn check_package_order(
                 diagnostics.push(diagnostic)
             }
             let embedded = if mode == ExecutionMode::Interpreted && checked.diagnostics.is_empty() {
+                for file in checked.syntax.files {
+                    source_texts.push(
+                        checker::prepared_source_text(prepared, file).ok_or(
+                            "missing source text for " + file.name,
+                        )?,
+                    )
+                }
                 embedded_variables(package_value, prepared, checked, indexed.index, diagnostics)
             } else {
                 Vec::new()
@@ -381,6 +389,7 @@ fn check_package_order(
         main_function.map(
             |main_function| ExecutionProgram {
                 world,
+                source_texts,
                 packages,
                 package_indices,
                 initialization_order,
@@ -522,6 +531,14 @@ fn probe_entry(
     }
 }
 
+fn explicit_source_path(file: string, overlay: bool) -> Result[string, string] {
+    if overlay {
+        path::absolute_structured(file).map_err(|error| error.to_string())
+    } else {
+        fs::canonicalize(file).map_err(|error| error.to_string())
+    }
+}
+
 pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
     ExecutionLoadResult,
     string,
@@ -529,7 +546,12 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
     if files.is_empty() {
         return Result::Err("execution requires at least one Go source file")
     }
-    let first = fs::canonicalize(files[0]).map_err(|error| error.to_string())?;
+    let discovery = discover_toolchain_in(config.go_binary, ".", true);
+    let overlay = match discovery {
+        Ok((_, _, Some(flags))) => overlay_flag(flags) != "",
+        _ => false,
+    };
+    let first = explicit_source_path(files[0], overlay)?;
     let directory = path::parent(first).ok_or("Go source file has no parent directory")?;
     let names: Vec[string] = Vec::with_capacity(files.len());
     let seen: HashMap[string, bool] = HashMap::new();
@@ -537,7 +559,7 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
         let canonical = if names.is_empty() {
             first
         } else {
-            fs::canonicalize(file).map_err(|error| error.to_string())?
+            explicit_source_path(file, overlay)?
         };
         if path::parent(canonical) != Option::Some(directory) {
             return Result::Err("Go source files must be in the same directory")
@@ -550,9 +572,20 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
             return Result::Err("duplicate Go source file: " + file)
         }
         seen[canonical] = true;
-        names.push(name)
+        names.push(
+            if overlay {
+                canonical
+            } else {
+                name
+            },
+        )
     }
-    let (toolchain, _, flags) = discover_toolchain_in(config.go_binary, ".", true)?;
+    let (toolchain, _, flags) = discovery?;
+    let directory = if overlay {
+        path::absolute_structured(".").map_err(|error| error.to_string())?
+    } else {
+        directory
+    };
     let entry_sources = if flags == Option::Some("") {
         match probe_entry(config, toolchain, directory, names, Option::None) {
             EntryProbe::Loaded(result) => return Result::Ok(result),

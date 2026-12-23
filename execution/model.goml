@@ -105,6 +105,7 @@ pub struct TypeInfoIndexResult {
 
 pub struct ExecutionProgram {
     pub world: go_types::World,
+    pub source_texts: Vec[string],
     pub packages: Vec[ExecutionPackage],
     pub package_indices: Vec[Option[isize]],
     pub initialization_order: Vec[go_types::PackageId],

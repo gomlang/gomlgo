@@ -160,7 +160,7 @@ fn canonical_bridge_sources(values: Vec[GeneratedFile]) -> Result[Vec[GeneratedF
 }
 
 #[go_ffi("gomlgo/nativebridge", "ImageCacheFieldsHash")]
-extern fn image_cache_fields_hash(fields: Slice[string]) -> string;
+pub extern fn image_cache_fields_hash(fields: Slice[string]) -> string;
 
 fn generated_files_hash(values: Vec[GeneratedFile]) -> string {
     let fields: Vec[string] = Vec::with_capacity(1 + values.len() * 2);

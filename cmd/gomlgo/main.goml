@@ -160,16 +160,6 @@ fn write_stderr(message: string) -> () {
     }
 }
 
-fn source_hash(files: Vec[string]) -> Result[string, string] {
-    let builder = bytes::Bytes::new();
-    for file in files {
-        for value in read_bytes(file)?.to_vec() {
-            builder.push(value)
-        }
-    }
-    Result::Ok(hash::sha256(builder))
-}
-
 fn imported_paths_hash(program: bytecode::BytecodeProgram) -> string {
     let builder = bytes::Bytes::new();
     for package_value in program.packages {
@@ -265,7 +255,7 @@ fn bridge_sources(module_root: string) -> Result[Vec[native::GeneratedFile], str
 fn native_image(
     program: bytecode::BytecodeProgram,
     manifest: native::Manifest,
-    files: Vec[string],
+    sources: Vec[string],
     embedded: Vec[native::EmbeddedFileSet],
     toolchain: execution::GoToolchain,
 ) -> Result[string, string] {
@@ -292,7 +282,7 @@ fn native_image(
                 goexperiment: env::var_structured("GOEXPERIMENT").unwrap_or(""),
                 cgo: false,
                 tags: Vec::new(),
-                source_hash: source_hash(files)?,
+                source_hash: native::image_cache_fields_hash(sources.slice(0, sources.len())),
                 import_manifest_hash: imported_paths_hash(program),
             },
             bridge_sources: bridge_sources(module_root)?,
@@ -316,17 +306,12 @@ fn execute_loaded(result: execution::ExecutionLoadResult, vm_config: interpreter
         process::exit(1);
         return
     };
-    let sources: Vec[string] = Vec::new();
+    let sources = program.source_texts;
     let embedded: Vec[native::EmbeddedFileSet] = Vec::new();
     for package_value in program.packages {
         for variable in package_value.embedded {
             if let execution::EmbeddedValue::Files(files) = variable.value {
                 embedded.push(native::EmbeddedFileSet { object_id: variable.object.value, files })
-            }
-        }
-        if let Some(syntax) = package_value.syntax {
-            for file in syntax.files {
-                sources.push(file.name)
             }
         }
     }
