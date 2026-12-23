@@ -1,5 +1,6 @@
 package parser;
 
+use gomlgo::diagnostic;
 use gomlgo::token;
 use std::bytes;
 use std::testing;
@@ -91,5 +92,29 @@ fn bounds_recovered_identifiers_and_delimiters_at_inserted_semicolons() -> () {
         testing::assert_eq(missing.end, source.len());
         testing::assert_eq(parse_ident(parser).span.end, source.len());
         testing::assert(eof(parser))
+    }
+}
+
+#[test]
+fn sorts_nearly_ordered_and_reversed_diagnostics_by_offset_then_message() -> () {
+    for reverse in[false, true] {
+        let diagnostics: Vec[diagnostic::Diagnostic] = Vec::new();
+        for index in 0..128 {
+            let offset = if reverse {
+                127 - index
+            } else {
+                index
+            };
+            diagnostics.push(diagnostic::make("z", offset));
+            diagnostics.push(diagnostic::make("a", offset))
+        }
+        order_diagnostics(diagnostics);
+        testing::assert_eq(diagnostics.len(), 256);
+        for index in 0..128 {
+            testing::assert_eq(diagnostics[index * 2].offset, index);
+            testing::assert_eq(diagnostics[index * 2].message, "a");
+            testing::assert_eq(diagnostics[index * 2 + 1].offset, index);
+            testing::assert_eq(diagnostics[index * 2 + 1].message, "z")
+        }
     }
 }
