@@ -1750,7 +1750,8 @@ fn sequential_program(program: bytecode::BytecodeProgram, constants: Vec[Option[
                     continue
                 }
             }
-            if header.kind == 45 || header.kind == 43 {
+            if header.kind == 45 || header.kind == 43
+                || (header.kind == 14 && !registers.is_empty()) {
                 if let Some(plan) = arithmetic_loop_candidate(
                     function,
                     blocks,

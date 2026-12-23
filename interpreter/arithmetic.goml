@@ -65,6 +65,7 @@ fn arithmetic_body(
     constants: Vec[Option[Value]],
     block: bytecode::BasicBlock,
     operations: Vec[SequentialOperation],
+    range_index: isize,
 ) -> Option[Vec[ArithmeticStep]] {
     let count = block.instructions.len();
     let locals = uses.scalar_locals;
@@ -134,7 +135,11 @@ fn arithmetic_body(
             },
             bytecode::InstructionKind::Store { target, value } => {
                 let local = arithmetic_slot(places, first_place, target.value);
-                let source = arithmetic_slot(slots, first_register, value.value);
+                let source = if range_index >= 0 && value.value == range_index {
+                    range_index
+                } else {
+                    arithmetic_slot(slots, first_register, value.value)
+                };
                 if last_load_use > index || local < 0 || source < 0
                     || scalar_layout_code(locals[local])
                         != scalar_layout_code(registers[value.value]) {
@@ -252,6 +257,37 @@ fn arithmetic_body(
     }
 }
 
+fn arithmetic_range_update(
+    uses: FunctionUses,
+    registers: Vec[ScalarLayout],
+    constants: Vec[Option[Value]],
+    block: bytecode::BasicBlock,
+    operations: Vec[SequentialOperation],
+    header: isize,
+    index: isize,
+) -> bool {
+    if operations.len() != 2 {
+        return false
+    }
+    let step = operations[0];
+    let add = operations[1];
+    if step.kind != 18 || add.kind != 1 || add.place != index || add.source != step.target
+        || step.target < 0
+        || step.target >= registers.len()
+        || scalar_layout_code(registers[index]) != scalar_layout_code(registers[add.target])
+        || arithmetic_literal(constants[step.source], registers[index]) != Option::Some(1.to_u64())
+        || !uses_within(uses.registers, step.target, block.id.value, 1, 2, false)
+        || !uses_within(uses.registers, add.target, block.id.value, 2, 2, true) {
+        return false
+    }
+    match block.terminator.kind {
+        bytecode::TerminatorKind::Jump { target, arguments } => target.value == header
+            && arguments.len() == 1
+            && arguments[0].value == add.target,
+        _ => false,
+    }
+}
+
 fn arithmetic_loop_candidate(
     function: bytecode::BytecodeFunction,
     blocks: Vec[Vec[SequentialOperation]],
@@ -262,29 +298,57 @@ fn arithmetic_loop_candidate(
     start: isize,
     condition: SequentialOperation,
 ) -> Option[ArithmeticLoop] {
-    if condition.target % 18 < 12 {
+    let ranged = condition.kind == 14;
+    let comparison = if ranged {
+        14
+    } else {
+        condition.target % 18
+    };
+    if comparison < 12 {
         return Option::None
     }
-    let layout = uses.scalar_locals[condition.place];
+    let layout = if ranged {
+        registers[condition.place]
+    } else {
+        uses.scalar_locals[condition.place]
+    };
+    let counter = if ranged {
+        condition.place
+    } else {
+        2 * registers.len() + condition.place
+    };
     let (body, exit, limit, limit_slot) = if condition.kind == 45 {
         let targets = condition.target / 18;
         let bits = arithmetic_literal(constants[condition.source], layout)?;
         (targets % blocks.len(), targets / blocks.len(), bits, -1)
     } else {
         let block = function.blocks[header];
-        if start + 5 != block.instructions.len()
-            || scalar_layout_code(layout)
-                != scalar_layout_code(uses.scalar_locals[condition.source]) {
-            return Option::None
-        }
-        let bytecode::InstructionKind::Binary { target, .. } = block.instructions[start + 4].kind else {
+        let limit_slot = if ranged {
+            if start != 0 || block.instructions.len() != 1 || block.parameters.len() != 1
+                || block.parameters[0].value != counter
+                || condition.source == counter
+                || layout.kind != ScalarKind::Integer
+                || scalar_layout_code(layout) != scalar_layout_code(registers[condition.source]) {
+                return Option::None
+            }
+            condition.source
+        } else {
+            if start + 5 != block.instructions.len()
+                || scalar_layout_code(layout)
+                    != scalar_layout_code(uses.scalar_locals[condition.source]) {
+                return Option::None
+            }
+            registers.len() * 2 + condition.source
+        };
+        let end = block.instructions.len();
+        let bytecode::InstructionKind::Binary { target, .. } = block.instructions[end - 1].kind else {
             return Option::None
         };
-        if !uses_within(uses.registers, target.value, header, start, start + 5, true) {
+        if !uses_within(uses.registers, target.value, header, start, end, true) {
             return Option::None
         }
         let (body, exit) = sequential_direct_branch_targets(block, target)?;
-        (body, exit, 0.to_u64(), registers.len() * 2 + condition.source)
+        (body, exit, 0.to_u64(), limit_slot)
     };
     if body < 0 || body >= blocks.len() || exit < 0 || exit >= blocks.len() || body == header
         || body == exit
@@ -296,16 +360,47 @@ fn arithmetic_loop_candidate(
         || !function.blocks[update].parameters.is_empty() {
         return Option::None
     }
-    let index = sequential_prefix_operation_index(blocks[update]);
-    if index >= blocks[update].len() {
-        return Option::None
-    }
-    let increment = blocks[update][index];
-    if (increment.kind != 48 && increment.kind != 49) || increment.place != header
-        || increment.source != condition.place {
-        return Option::None
-    }
-    let steps = arithmetic_body(uses, registers, constants, function.blocks[body], blocks[body])?;
+    let increment = if ranged {
+        if !arithmetic_range_update(
+            uses,
+            registers,
+            constants,
+            function.blocks[update],
+            blocks[update],
+            header,
+            counter,
+        ) {
+            return Option::None
+        }
+        1.to_u64()
+    } else {
+        let index = sequential_prefix_operation_index(blocks[update]);
+        if index >= blocks[update].len() {
+            return Option::None
+        }
+        let operation = blocks[update][index];
+        if (operation.kind != 48 && operation.kind != 49) || operation.place != header
+            || operation.source != condition.place {
+            return Option::None
+        }
+        if operation.kind == 48 {
+            1.to_u64()
+        } else {
+            maximum_uint64()
+        }
+    };
+    let steps = arithmetic_body(
+        uses,
+        registers,
+        constants,
+        function.blocks[body],
+        blocks[body],
+        if ranged {
+            counter
+        } else {
+            -1
+        },
+    )?;
     let sign = if layout.signed {
         1.to_u64() << (layout.width - 1)
     } else {
@@ -315,21 +410,30 @@ fn arithmetic_loop_candidate(
         ArithmeticLoop {
             body,
             exit,
-            counter: 2 * registers.len() + condition.place,
+            counter,
             mask: integer_mask(layout.width),
             sign,
             limit: limit ^ sign,
             limit_slot,
-            comparison: condition.target % 18,
-            increment: if increment.kind == 48 {
-                1.to_u64()
-            } else {
-                maximum_uint64()
-            },
+            comparison,
+            increment,
             cost: (blocks[header].len() + blocks[body].len() + blocks[update].len() + 3).to_i64(),
             steps,
         },
     )
+}
+
+fn arithmetic_range_value(frame: Frame, slot: isize) -> Result[(), string] {
+    if frame.scalar[frame.registers.len() + slot] & SCALAR_READY == 0.to_u64() {
+        let (bits, width, _) = integer_register(frame, bytecode::register_id(slot))?;
+        store_scalar_register_bits(frame, slot, normalize_integer(bits, width))
+    }
+    Result::Ok(())
+}
+
+fn arithmetic_range_values(frame: Frame, plan: ArithmeticLoop) -> Result[(), string] {
+    arithmetic_range_value(frame, plan.counter)?;
+    arithmetic_range_value(frame, plan.limit_slot)
 }
 
 fn execute_arithmetic_loop(
@@ -338,6 +442,14 @@ fn execute_arithmetic_loop(
     header: bytecode::BasicBlock,
     plan: ArithmeticLoop,
 ) -> string {
+    if plan.counter < frame.registers.len() {
+        if let Err(message) = arithmetic_range_values(frame, plan) {
+            if !count_step(state) {
+                return sequential_limit_error(state, frame, header, 0)
+            }
+            return sequential_error_at(state, frame, header.instructions[0].location, message)
+        }
+    }
     let slots = frame.scalar;
     let maximum = state.config.max_steps;
     let mut elapsed = state.steps.get();
