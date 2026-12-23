@@ -174,3 +174,61 @@ fn large_complex_arithmetic_matches_go_constant_precision() -> () {
         oracle_exact("(1 + 1e5000i) / (2 + 3i)"),
     )
 }
+
+#[test]
+fn large_float_constants_compare_with_integer_and_rational_zero() -> () {
+    for nonzero in[signed_float("1e5000"), signed_float("1e-5000")] {
+        for zero in[integer_constant("0"), float_constant("0", "1")] {
+            testing::assert_eq(constant_compare(nonzero, zero).unwrap_or(0), 1);
+            testing::assert_eq(constant_compare(zero, nonzero).unwrap_or(0), -1);
+            testing::assert_eq(constant_compare(constant_neg(nonzero), zero).unwrap_or(0), -1);
+            testing::assert_eq(constant_compare(zero, constant_neg(nonzero)).unwrap_or(0), 1);
+        }
+    }
+}
+
+#[test]
+fn large_float_quotients_convert_to_integer_only_within_precision_bounds() -> () {
+    let huge = signed_float("1e5000");
+    let integral = constant_div(huge, huge);
+    let fractional = constant_div(huge, signed_float("2e5000"));
+    let integer = testing::expect_some(constant_to_integer(integral), "missing integer quotient");
+    testing::assert_eq(integer_to_string(integer), oracle_exact("int(1e5000 / 1e5000)"));
+    testing::assert(constant_to_integer(fractional).is_none());
+    testing::assert(constant_to_integer(huge).is_none());
+    testing::assert(constant_to_integer(signed_float("1e-5000")).is_none());
+    for offset in["0x1p-509", "-0x1p-510"] {
+        let close = constant_add(integral, signed_float(offset));
+        let rounded = testing::expect_some(
+            constant_to_integer(close),
+            "near-integer conversion failed",
+        );
+        testing::assert_eq(
+            integer_to_string(rounded),
+            oracle_exact("int(1e5000 / 1e5000 + (" + offset + "))"),
+        );
+    }
+    testing::assert(constant_to_integer(constant_add(integral, signed_float("0x1p-505"))).is_none())
+}
+
+#[test]
+fn binary_float_exact_strings_preserve_sign_and_storage_after_arithmetic() -> () {
+    let huge = signed_float("-1e5000");
+    let small = constant_div(huge, signed_float("2e5000"));
+    for value in[huge, small] {
+        let exact = constant_exact_string(value);
+        let round_trip = testing::expect_some(
+            constant_from_exact("Float", exact),
+            "float round trip failed",
+        );
+        testing::assert_eq(constant_exact_string(round_trip), exact);
+        testing::assert(constant_equal(round_trip, value))
+    }
+    let complex = make_complex(small, huge);
+    let exact = constant_exact_string(complex);
+    let round_trip = testing::expect_some(
+        constant_from_exact("Complex", exact),
+        "complex round trip failed",
+    );
+    testing::assert_eq(constant_exact_string(round_trip), exact)
+}
