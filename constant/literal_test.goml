@@ -168,3 +168,40 @@ fn decimal_underflow_preserves_exact_zero_without_expanding_large_powers() -> ()
     testing::assert(parse_float_literal("0.001e-2147483647").is_err());
     testing::assert(parse_float_literal("0x.01p-2147483647").is_err());
 }
+
+#[test]
+fn floating_mantissas_preserve_digit_positions_across_word_boundaries() -> () {
+    for literal in[
+        ".125",
+        "125.",
+        ".0000000000000000001",
+        "1.25e-18",
+        "1844674407370955161.5",
+        "1844674407370955161.6",
+        "0x.f_fff_ffff_ffff_ffffp+1",
+        "0x12345678.9abcdef01p-27",
+        "0x12345678.9abcdef01p-28",
+        "0x.00000000000000001p+4",
+    ] {
+        testing::assert_eq(exact(parse_float_literal(literal)), oracle_exact(literal))
+    }
+}
+
+#[test]
+fn malformed_mantissas_keep_the_first_diagnostic() -> () {
+    for (literal, message) in[
+        (".", "missing mantissa"),
+        ("0x.p1", "missing mantissa"),
+        ("1..2", "multiple decimal points"),
+        ("0x.dea.dbeefp1", "multiple decimal points"),
+        ("0x1.2345g6789abcdefp2", "invalid digit"),
+        ("7.f", "digit is outside radix"),
+        ("1..2e+", "missing exponent"),
+    ] {
+        testing::assert_eq(
+            testing::expect_err(parse_float_literal(literal), "invalid mantissa accepted"),
+            message,
+        )
+    }
+    testing::assert(natural_parse_digits("123.4", 10.to_u32()).is_err())
+}
