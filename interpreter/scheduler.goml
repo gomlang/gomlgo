@@ -2,6 +2,8 @@ package interpreter;
 
 use gomlgo::bytecode;
 use gomlgo::types as go_types;
+use std::collections;
+use std::math::bits as math_bits;
 
 struct ScheduledInvocation {
     function: bytecode::FunctionId,
@@ -87,6 +89,8 @@ struct Scheduler {
     random: Ref[u64],
     ready_cases: Vec[isize],
     native_completions: NativeCompletionQueue,
+    pending_calls: collections::BitSet,
+    pending_channels: collections::BitSet,
 }
 
 struct WaitingOperation {
@@ -140,6 +144,8 @@ fn new_scheduler(state: VmState) -> Scheduler {
         random: Ref::new(state.config.select_seed),
         ready_cases: Vec::new(),
         native_completions: state.native_completions,
+        pending_calls: collections::BitSet::new(),
+        pending_channels: collections::BitSet::new(),
     }
 }
 
@@ -948,6 +954,7 @@ fn start_scheduled_native_call(
     goroutine.native.set(
         Option::Some(ScheduledNativeCall { native, invocation, owner, results, deferred }),
     );
+    let _ = scheduler.pending_calls.insert(goroutine_index);
     goroutine.state.set(1);
     Result::Ok(())
 }
@@ -959,6 +966,7 @@ fn complete_scheduled_native(
 ) -> Result[Option[InvocationOutcome], string] {
     let goroutine = scheduler.goroutines[goroutine_index];
     goroutine.native.set(Option::None);
+    let _ = scheduler.pending_calls.remove(goroutine_index);
     let _ = take_native_completion(scheduler.native_completions);
     let outcome = finish_native_value_invocation(
         scheduler.state,
@@ -1012,8 +1020,26 @@ fn complete_scheduled_native(
     }
 }
 
+fn next_pending_native(pending: collections::BitSet, start: isize) -> isize {
+    if pending.is_empty() {
+        return -1
+    }
+    let mut word = start / 64;
+    let mut skip = start % 64;
+    while word < pending.words.len() {
+        let occupied = pending.words[word] >> skip;
+        if occupied != 0.to_u64() {
+            return word * 64 + skip + math_bits::trailing_zeros64(occupied)
+        }
+        word += 1;
+        skip = 0;
+    }
+    return -1
+}
+
 fn poll_scheduled_native(scheduler: Scheduler) -> Result[Option[InvocationOutcome], string] {
-    for index in 0..scheduler.goroutines.len() {
+    let mut index = next_pending_native(scheduler.pending_calls, 0);
+    while index >= 0 {
         if let Some(pending) = scheduler.goroutines[index].native.get() {
             if native_completion_ready(pending.invocation) {
                 if let Some(outcome) = complete_scheduled_native(scheduler, index, pending)? {
@@ -1021,20 +1047,23 @@ fn poll_scheduled_native(scheduler: Scheduler) -> Result[Option[InvocationOutcom
                 }
             }
         }
+        index = next_pending_native(scheduler.pending_calls, index + 1);
     }
     Result::Ok(Option::None)
 }
 
 fn has_scheduled_native(scheduler: Scheduler) -> bool {
-    for goroutine in scheduler.goroutines {
-        if goroutine.native.get().is_some() {
-            return true
-        }
-        if let Some(pending) = goroutine.native_channel.get() {
+    if !scheduler.pending_calls.is_empty() {
+        return true
+    }
+    let mut index = next_pending_native(scheduler.pending_channels, 0);
+    while index >= 0 {
+        if let Some(pending) = scheduler.goroutines[index].native_channel.get() {
             if native_channel_invocation_can_wake(pending.invocation.value) {
                 return true
             }
         }
+        index = next_pending_native(scheduler.pending_channels, index + 1);
     }
     false
 }
@@ -1081,6 +1110,7 @@ fn start_native_channel(
     }
     let goroutine = scheduler.goroutines[goroutine_index];
     goroutine.native_channel.set(Option::Some(ScheduledNativeChannel { invocation, owner, target }));
+    let _ = scheduler.pending_channels.insert(goroutine_index);
     owner.waiting.set(true);
     goroutine.state.set(1);
     Result::Ok(())
@@ -1108,6 +1138,7 @@ fn complete_native_channel(
 ) -> Result[(), string] {
     let goroutine = scheduler.goroutines[goroutine_index];
     goroutine.native_channel.set(Option::None);
+    let _ = scheduler.pending_channels.remove(goroutine_index);
     dequeue_channel_waiter(pending.owner, goroutine_index);
     let _ = take_native_completion(scheduler.native_completions);
     pending.owner.waiting.set(false);
@@ -1184,12 +1215,14 @@ fn close_scheduled_channel(scheduler: Scheduler, value: Value) -> Result[
 ] {
     match value {
         Value::Host { type_id: _, value: host } => {
-            for index in 0..scheduler.goroutines.len() {
+            let mut index = next_pending_native(scheduler.pending_channels, 0);
+            while index >= 0 {
                 if let Some(pending) = scheduler.goroutines[index].native_channel.get() {
                     if native_channel_invocation_sends_to(pending.invocation.value, host) {
                         cancel_scheduled_native_channel(scheduler, index, pending)?
                     }
                 }
+                index = next_pending_native(scheduler.pending_channels, index + 1);
             }
             let invocation = invoke_native_channel_close(host);
             let message = native_invocation_error(invocation);
@@ -1240,12 +1273,14 @@ fn invoke_scheduled_prepared(
 }
 
 fn poll_scheduled_native_channels(scheduler: Scheduler) -> Result[(), string] {
-    for index in 0..scheduler.goroutines.len() {
+    let mut index = next_pending_native(scheduler.pending_channels, 0);
+    while index >= 0 {
         if let Some(pending) = scheduler.goroutines[index].native_channel.get() {
             if native_channel_invocation_ready_value(pending.invocation.value) {
                 complete_native_channel(scheduler, index, pending)?
             }
         }
+        index = next_pending_native(scheduler.pending_channels, index + 1);
     }
     Result::Ok(())
 }
