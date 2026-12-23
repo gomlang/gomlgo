@@ -31,12 +31,12 @@ fn matches_go_for_integer_calls_captures_and_range_guards() -> () {
     assert_program_matches_go("fast_integer", program)
 }
 
-#[test]
-fn preserves_integer_call_steps_and_limit_locations() -> () {
-    let program = load_bytecode("fast_integer");
+fn compare_integer_call_limits(name: string, limits: Vec[isize]) -> () {
+    let program = load_bytecode(name);
     let complete = run(program, default_config());
     testing::assert_eq(complete.exit_code, 0);
-    for limit in Vec::from_array([7, 32, 108, 204, 407, 518, 647, complete.steps.to_isize()]) {
+    limits.push(complete.steps.to_isize());
+    for limit in limits {
         let config = default_config();
         config.max_steps = limit.to_i64();
         let regular = testing::expect_ok(
@@ -72,6 +72,20 @@ fn preserves_integer_call_steps_and_limit_locations() -> () {
             _ => testing::fail("unexpected integer program result"),
         }
     }
+}
+
+#[test]
+fn preserves_integer_call_steps_and_limit_locations() -> () {
+    compare_integer_call_limits("fast_integer", Vec::from_array([7, 32, 108, 204, 407, 518, 647]))
+}
+
+#[test]
+fn preserves_defer_arguments_order_recovery_and_limits() -> () {
+    assert_matches_go("fast_defer");
+    compare_integer_call_limits(
+        "fast_defer",
+        Vec::from_array([18, 52, 81, 130, 142, 211, 252, 297, 325, 340]),
+    )
 }
 
 #[test]
