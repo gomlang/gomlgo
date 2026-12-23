@@ -87,11 +87,18 @@ fn type_parameter_list_start(parser: Parser) -> bool {
     }
 }
 
-fn parse_type_instance(parser: Parser, expression: ast::Node) -> ast::Node {
+fn parse_type_instance(parser: Parser, expression: ast::Node, embedded: bool) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrack);
     let arguments: Vec[ast::Node] = Vec::new();
     while !at(parser, token::Kind::Rbrack) && !eof(parser) {
-        arguments.push(parse_type(parser));
+        if embedded && arguments.is_empty() {
+            let saved_level = parser.expr_level.get();
+            parser.expr_level.set(saved_level + 1);
+            arguments.push(parse_expression(parser));
+            parser.expr_level.set(saved_level);
+        } else {
+            arguments.push(parse_type(parser));
+        }
         if eat(parser, token::Kind::Comma).is_none() {
             break
         }
@@ -145,12 +152,15 @@ fn parse_named_type(parser: Parser, allow_field_name: bool) -> ast::Node {
     }
     if at(parser, token::Kind::Lbrack) && !token::equal(nth(parser, 1).kind, token::Kind::Ellipsis) {
         if allow_field_name && ast::kind_equal(result.kind, ast::Kind::Ident) {
+            if token::equal(nth(parser, 1).kind, token::Kind::Rbrack) {
+                return result
+            }
             let (_, followed_by_type) = bracket_lookahead(parser);
             if followed_by_type {
                 return result
             }
         }
-        result = parse_type_instance(parser, result);
+        result = parse_type_instance(parser, result, false);
     }
     result
 }
@@ -355,7 +365,7 @@ fn parse_type_parameters(parser: Parser) -> Option[ast::Node] {
                 report(parser, ellipsis.start, "invalid use of ...");
                 Option::Some(bad_expr(ellipsis.start, element.span.end))
             } else if at(parser, token::Kind::Tilde) || type_first(peek(parser)) {
-                Option::Some(parse_interface_term(parser))
+                Option::Some(parse_interface_term(parser, false))
             } else {
                 report(parser, current(parser).start, "missing type constraint");
                 Option::None
@@ -376,8 +386,7 @@ fn parse_type_parameters(parser: Parser) -> Option[ast::Node] {
     }
 }
 
-fn parse_func_type_after_keyword(parser: Parser, function_position: isize) -> ast::Node {
-    let type_parameters = parse_type_parameters(parser);
+fn parse_signature(parser: Parser, function_position: isize, type_parameters: Option[ast::Node]) -> ast::Node {
     let parameters = parse_parameters(parser, false);
     let results = if at(parser, token::Kind::Lparen) {
         Option::Some(parse_parameters(parser, true))
@@ -416,15 +425,27 @@ fn parse_func_type_after_keyword(parser: Parser, function_position: isize) -> as
 
 fn parse_func_type(parser: Parser) -> ast::Node {
     let function = expect(parser, token::Kind::Func);
-    parse_func_type_after_keyword(parser, function.start)
+    if let Some(parameters) = parse_type_parameters(parser) {
+        if !ast::get_nodes(parameters, "list").is_empty() {
+            report(parser, parameters.span.start, "function type must have no type parameters")
+        }
+    }
+    parse_signature(parser, function.start, Option::None)
 }
 
 fn parse_struct_field(parser: Parser) -> ast::Node {
     let names: Vec[ast::Node] = Vec::new();
     let mut type_value: Option[ast::Node] = Option::None;
     if at(parser, token::Kind::Mul) {
+        let element = nth(parser, 1);
+        if token::equal(element.kind, token::Kind::Lparen) {
+            report(parser, element.start, "cannot parenthesize embedded type")
+        } else if !token::equal(element.kind, token::Kind::Ident) {
+            report(parser, element.start, "expected identifier")
+        }
         type_value = Option::Some(parse_pointer_type(parser));
     } else if at(parser, token::Kind::Lparen) {
+        report(parser, current(parser).start, "cannot parenthesize embedded type");
         type_value = Option::Some(parse_type(parser));
     } else {
         let first = parse_named_type(parser, true);
@@ -482,7 +503,7 @@ fn parse_struct_type(parser: Parser) -> ast::Node {
     )
 }
 
-fn parse_interface_term(parser: Parser) -> ast::Node {
+fn parse_interface_term(parser: Parser, embedded: bool) -> ast::Node {
     let mut left = if let Some(tilde) = eat(parser, token::Kind::Tilde) {
         let operand = parse_type(parser);
         ast::typed_node(
@@ -491,6 +512,10 @@ fn parse_interface_term(parser: Parser) -> ast::Node {
             operand.span.end,
             ast::Fields::UnaryExpr { op_pos: tilde.start, op: "~", x: operand },
         )
+    } else if embedded && at(parser, token::Kind::Ident)
+        && token::equal(nth(parser, 1).kind, token::Kind::Lbrack) {
+        let name = parse_ident(parser);
+        parse_type_instance(parser, name, true)
     } else {
         parse_type(parser)
     };
@@ -517,26 +542,15 @@ fn parse_interface_term(parser: Parser) -> ast::Node {
 }
 
 fn interface_method_type_parameters(parser: Parser) -> bool {
-    if !at(parser, token::Kind::Ident) || !token::equal(nth(parser, 1).kind, token::Kind::Lbrack) {
+    if !token::equal(nth(parser, 1).kind, token::Kind::Lbrack)
+        || !token::equal(nth(parser, 2).kind, token::Kind::Ident) {
         return false
     }
-    let mut depth = 0;
-    let mut distance = 1;
-    while distance < CURSOR_FUEL {
-        let kind = nth(parser, distance).kind;
-        if token::equal(kind, token::Kind::Lbrack) {
-            depth += 1;
-        } else if token::equal(kind, token::Kind::Rbrack) {
-            depth -= 1;
-            if depth == 0 {
-                return token::equal(nth(parser, distance + 1).kind, token::Kind::Lparen)
-            }
-        } else if token::equal(kind, token::Kind::Eof) {
-            return false
-        }
-        distance += 1;
-    }
-    false
+    let following = nth(parser, 3).kind;
+    token::equal(following, token::Kind::Tilde) || token::equal(following, token::Kind::Ellipsis)
+        || (type_first(following) && !token::equal(following, token::Kind::Mul)
+            && !token::equal(following, token::Kind::Lbrack)
+            && !token::equal(following, token::Kind::Lparen))
 }
 
 fn parse_interface_type(parser: Parser) -> ast::Node {
@@ -555,9 +569,10 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
                     parser,
                     current(parser).start,
                     "interface method must have no type parameters",
-                )
+                );
+                let _ = parse_type_parameters(parser);
             }
-            let signature = parse_func_type_after_keyword(parser, -1);
+            let signature = parse_signature(parser, -1, Option::None);
             methods.push(
                 with_comments(
                     parser,
@@ -568,7 +583,11 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
             methods.push(
                 with_comments(
                     parser,
-                    field_node(Vec::new(), Option::Some(parse_interface_term(parser)), Option::None),
+                    field_node(
+                        Vec::new(),
+                        Option::Some(parse_interface_term(parser, true)),
+                        Option::None,
+                    ),
                 ),
             )
         } else {

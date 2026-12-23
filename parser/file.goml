@@ -196,7 +196,7 @@ fn parse_function_declaration(parser: Parser) -> ast::Node {
         Option::None
     };
     let name = parse_ident(parser);
-    let function_type = parse_func_type_after_keyword(parser, keyword.start);
+    let function_type = parse_signature(parser, keyword.start, parse_type_parameters(parser));
     if receiver.is_some() {
         if let Some(type_parameters) = ast::get_node(function_type, "type_params") {
             if !ast::get_nodes(type_parameters, "list").is_empty() {
