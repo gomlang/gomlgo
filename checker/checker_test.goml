@@ -2607,3 +2607,56 @@ fn interleaves_package_map_key_errors_with_deferred_bodies() -> () {
         "package p\nvar V map[[]int]int\nvar _ = missing\nfunc f() {\n    var x map[[]string]int\n    _ = missing2\n    _ = map[[]byte]int{5: 3}\n    _ = missing3\n}\ntype Bad = map[[]rune]int\nfunc g(src map[[]bool]string) { _ = missing4 }\nvar Z = map[map[[]int]int]int{}\n",
     )
 }
+
+#[test]
+fn orders_grouped_initializers_with_shared_method_dependencies() -> () {
+    let result = check_source(
+        "package p\ntype Scalar int\nfunc (Scalar) Read() int { return Z + B + A }\nfunc shared() int { return Scalar(0).Read() }\nfunc pair() (int, int) { return shared(), shared() }\nvar Joined = Left + Right\nvar Left, Right = pair()\nvar Middle = shared()\nvar Earlier = A + B\nvar A, B int\nvar Z = 1\nvar End = 2\n",
+    );
+    testing::assert_eq(result.diagnostics.len(), 0);
+    let expected = Vec::from_array(["Earlier", "Z", "Left", "Joined", "Middle", "End"]);
+    testing::assert_eq(result.info.init_order.len(), expected.len());
+    for index in 0..expected.len() {
+        let fact = result.info.init_order[index];
+        testing::assert_eq(result.world.objects[fact.left[0].value].name, expected[index]);
+        if expected[index] == "Left" {
+            testing::assert_eq(fact.left.len(), 2);
+            testing::assert_eq(result.world.objects[fact.left[1].value].name, "Right")
+        }
+    }
+}
+
+#[test]
+fn schedules_each_variable_in_a_group_before_its_dependents() -> () {
+    for group in Vec::from_array(["var X, Y int\n", "var X, Y = pair()\n"]) {
+        let result = check_source(
+            "package p\nfunc pair() (int, int) { return 1, 2 }\nvar A = Y\nvar B = X\n" + group,
+        );
+        testing::assert_eq(result.diagnostics.len(), 0);
+        let expected = if group.contains("pair()") {
+            Vec::from_array(["X", "B", "A"])
+        } else {
+            Vec::from_array(["B", "A"])
+        };
+        testing::assert_eq(result.info.init_order.len(), expected.len());
+        for index in 0..expected.len() {
+            let fact = result.info.init_order[index];
+            testing::assert_eq(result.world.objects[fact.left[0].value].name, expected[index])
+        }
+    }
+}
+
+#[test]
+fn preserves_indirect_dependencies_across_an_initializer_cycle() -> () {
+    let result = check_source(
+        "package p\nfunc pair() (int, int) { return Via, 0 }\nvar First, Second = pair()\nvar Via = Second\n",
+    );
+    testing::assert(!result.diagnostics.is_empty());
+    testing::assert(result.diagnostics[0].message.contains("initialization cycle"));
+    testing::assert_eq(result.info.init_order.len(), 2);
+    let group = result.info.init_order[0];
+    testing::assert_eq(group.left.len(), 2);
+    testing::assert_eq(result.world.objects[group.left[0].value].name, "First");
+    testing::assert_eq(result.world.objects[group.left[1].value].name, "Second");
+    testing::assert_eq(result.world.objects[result.info.init_order[1].left[0].value].name, "Via")
+}
