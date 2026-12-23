@@ -162,3 +162,42 @@ func TestInvalidEmbeddedDeclarations(t *testing.T) {
 	f.write("main.go", "package main\nvar s = `\n//go:embed data/x\n`\nfunc main(){println(s)}\n")
 	f.compare(".")
 }
+
+func TestEmbeddedFilesystem(t *testing.T) {
+	f := newEmbedFixture(t)
+	f.write("assets/current.txt", "one")
+	f.write("assets/copy file", "space")
+	f.write("assets/nested/raw.bin", "\xff\x00\x80")
+	f.write("assets/.hidden", "hidden")
+	f.write("assets/a[b].txt", "brackets")
+	f.write("main.go", "package main\nimport (\"embed\"; \"io/fs\")\ntype Files = embed.FS\n"+
+		"//go:embed assets\nvar Public Files\n"+
+		"//go:embed all:assets\nvar Whole embed.FS\n"+
+		"var Snapshot,_ = Public.ReadFile(\"assets/current.txt\")\n"+
+		"func init(){ println(string(Snapshot)) }\n"+
+		"func main(){\n"+
+		"b,e:=Public.ReadFile(\"assets/nested/raw.bin\"); println(b[0],b[1],b[2],e==nil); b[0]=0\n"+
+		"b,e=Whole.ReadFile(\"assets/nested/raw.bin\");println(b[0],e==nil)\n"+
+		"_,e=Public.ReadFile(\"assets/.hidden\");println(e!=nil)\n"+
+		"d,e:=Public.ReadDir(\"assets\");println(len(d),e==nil);for _,v:=range d{ println(v.Name(),v.IsDir()) }\n"+
+		"f,e:=Whole.Open(\"assets/.hidden\");println(e==nil);if e==nil{i,err:=f.Stat();println(i.Name(),i.Size(),err==nil);f.Close()}\n"+
+		"names,e:=fs.Glob(Whole,\"assets/*\");println(e==nil);for _,name:=range names{println(name)}\n"+
+		"}\n")
+	f.compare(".")
+	f.write("assets/current.txt", "two")
+	f.compare(".")
+	if err := os.Rename(filepath.Join(f.dir, "assets/copy file"), filepath.Join(f.dir, "assets/new name")); err != nil {
+		t.Fatal(err)
+	}
+	f.compare(".")
+}
+
+func TestEmbeddedSourceFilesAreData(t *testing.T) {
+	f := newEmbedFixture(t)
+	f.write("payload.go", "package main\nfunc init(){panic(\"executed embedded source\")}\n")
+	f.write("asset.s", "not assembly")
+	f.write("main.go", "package main\nimport \"embed\"\n//go:embed payload.go asset.s\nvar Files embed.FS\nfunc main(){b,e:=Files.ReadFile(\"payload.go\");println(string(b),e==nil)}\n")
+	f.compare("main.go")
+	f.write("main.go", "package main\nimport \"embed\"\n//go:embed go.mod\nvar Files embed.FS\nfunc main(){}\n")
+	f.reject("reserved or invalid path", "main.go")
+}

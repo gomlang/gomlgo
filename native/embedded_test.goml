@@ -1,0 +1,100 @@
+package native;
+
+use std::testing;
+
+fn embedded_request() -> BuildRequest {
+    BuildRequest {
+        go_binary: "go",
+        cache_root: "_artifact/native-embedded-test",
+        cache: cache_input(Vec::new()),
+        bridge_sources: bridge_sources(),
+        image_sources: image_sources(),
+    }
+}
+
+fn embedded_set(object_id: isize, name: string, data: string) -> EmbeddedFileSet {
+    EmbeddedFileSet { object_id, files: Vec::from_array([(name, data)]) }
+}
+
+fn test_embedded_plan(set: EmbeddedFileSet) -> BuildPlan {
+    testing::expect_ok(
+        build_embedded_plan(embedded_request(), example_manifest(), Vec::from_array([set])),
+        "embedded build plan failed",
+    )
+}
+
+#[test]
+fn native_image_keys_include_embedded_paths_values_and_bindings() -> () {
+    let old = embedded_set(12, "assets/a.txt", "one");
+    let first = test_embedded_plan(old);
+    testing::assert_eq(first.cache_key, test_embedded_plan(old).cache_key);
+    for changed in Vec::from_array(
+        [
+            embedded_set(12, "assets/a.txt", "two"),
+            embedded_set(12, "assets/b.txt", "one"),
+            embedded_set(13, "assets/a.txt", "one"),
+        ],
+    ) {
+        testing::assert(test_embedded_plan(changed).cache_key != first.cache_key);
+        testing::assert(
+            embedded_files_hash(Vec::from_array([changed]))
+                != embedded_files_hash(Vec::from_array([old])),
+        )
+    }
+}
+
+#[test]
+fn native_build_keeps_embedded_sources_out_of_the_compiler_arguments() -> () {
+    let plan = test_embedded_plan(embedded_set(5, "main.go", "package other"));
+    testing::assert(generated_file(plan.files, "main.go").is_none());
+    testing::assert(generated_file(plan.files, "runner/main.go").is_none());
+    let payload = testing::expect_some(
+        generated_file(plan.files, "payload/0.bin"),
+        "missing payload",
+    );
+    testing::assert_eq(payload.content, "package other");
+    let overlay = testing::expect_some(
+        generated_file(plan.files, "gomlgo-overlay.json"),
+        "missing overlay",
+    );
+    testing::assert(overlay.content.contains("\"runner/main.go\":\"payload/0.bin\""));
+    for argument in plan.arguments {
+        testing::assert(argument != ".");
+        if argument.ends_with(".go") {
+            testing::assert(argument.starts_with("runner/gomlgo_generated_"))
+        }
+    }
+}
+
+#[test]
+fn native_build_rejects_reserved_or_conflicting_embedded_paths() -> () {
+    for name in Vec::from_array(
+        [
+            "",
+            "../path",
+            "/absolute",
+            "a/../other",
+            "a\\b",
+            "go.mod",
+            "go.work",
+            "go.sum",
+            "vendor/modules.txt",
+            "gomlgo_generated_assets.go",
+            "sub/go.mod",
+        ],
+    ) {
+        testing::assert(
+            embedded_image_files(Vec::from_array([embedded_set(3, name, "data")])).is_err(),
+        )
+    }
+    let one = embedded_set(1, "asset", "one");
+    testing::assert(
+        embedded_image_files(Vec::from_array([one, embedded_set(2, "asset", "two")])).is_err(),
+    );
+    let files = testing::expect_ok(
+        embedded_image_files(Vec::from_array([one, embedded_set(2, "asset", "one")])),
+        "same contents rejected",
+    );
+    testing::assert(generated_file(files, "payload/0.bin").is_some());
+    testing::assert(generated_file(files, "payload/1.bin").is_none())
+}
