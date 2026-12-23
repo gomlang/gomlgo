@@ -236,7 +236,9 @@ fn list_go_package_patterns(
     patterns: Vec[string],
     directory_execution: bool,
 ) -> Result[GoListResult, string] {
-    let command = process::Command::new(toolchain.binary).arg("list").arg("-deps").arg("-json");
+    let command = process::Command::new(toolchain.binary).arg("list").arg("-deps").arg(
+        "-json=Dir,ImportPath,Name,Standard,DepOnly,Module,GoFiles,Imports,CgoFiles,SFiles,SysoFiles,EmbedPatterns,Error",
+    );
     let command = if directory_execution {
         directory_list_command(command, directory)?
     } else {

@@ -4,6 +4,7 @@ use gomlgo::checker;
 use gomlgo::types as go_types;
 use std::fs;
 use std::collections;
+use std::cmp;
 use std::path;
 use std::text;
 
@@ -16,62 +17,60 @@ fn listed_package(packages: Vec[GoListPackage], package_path: string) -> Option[
     Option::None
 }
 
-fn visit_package(
-    packages: Vec[GoListPackage],
-    states: HashMap[string, isize],
-    output: Vec[string],
-    package_path: string,
-) -> Result[(), string] {
-    match states[package_path] {
-        Some(1) => return Result::Err("package dependency cycle at " + package_path),
-        Some(2) => return Result::Ok(()),
-        _ => {},
-    }
-    let Some(package_value) = listed_package(packages, package_path) else {
-        return Result::Err("go list omitted package " + package_path)
-    };
-    states[package_path] = 1;
-    for dependency in package_value.imports {
-        if dependency != "C" {
-            visit_package(packages, states, output, dependency)?
+fn package_order(value: GoListResult) -> Result[Vec[GoListPackage], string] {
+    let count = value.packages.len();
+    let indices: HashMap[string, isize] = HashMap::new();
+    let remaining: Vec[isize] = Vec::with_capacity(count);
+    let dependents: Vec[Vec[isize]] = Vec::with_capacity(count);
+    for index in 0..count {
+        let name = value.packages[index].import_path;
+        if indices[name].is_some() {
+            return Result::Err("go list repeated package " + name)
         }
+        indices[name] = index;
+        remaining.push(-1);
+        dependents.push(Vec::new())
     }
-    states[package_path] = 2;
-    output.push(package_path);
-    Result::Ok(())
-}
-
-fn package_order(value: GoListResult) -> Result[Vec[string], string] {
-    let reachable: Vec[string] = Vec::new();
-    visit_package(value.packages, HashMap::new(), reachable, value.root_path)?;
-    collections::sort(reachable);
-    let result: Vec[string] = Vec::new();
-    let initialized: HashMap[string, bool] = HashMap::new();
-    while result.len() < reachable.len() {
-        let mut selected = false;
-        for package_path in reachable {
-            if initialized[package_path].is_some() {
+    let root = indices[value.root_path].ok_or("go list omitted package " + value.root_path)?;
+    let reachable = Vec::from_array([root]);
+    remaining[root] = 0;
+    let ready: collections::BinaryHeap[cmp::Reverse[string]] = collections::BinaryHeap::new();
+    let mut next = 0;
+    while next < reachable.len() {
+        let index = reachable[next];
+        let package_value = value.packages[index];
+        for dependency in package_value.imports {
+            if dependency == "C" {
                 continue
             }
-            let package_value = listed_package(value.packages, package_path).ok_or(
-                "missing package " + package_path,
-            )?;
-            let mut ready = true;
-            for dependency in package_value.imports {
-                if dependency != "C" && initialized[dependency].is_none() {
-                    ready = false;
-                }
+            let Some(imported) = indices[dependency] else {
+                return Result::Err("go list omitted package " + dependency)
+            };
+            if remaining[imported] < 0 {
+                remaining[imported] = 0;
+                reachable.push(imported)
             }
-            if ready {
-                initialized[package_path] = true;
-                result.push(package_path);
-                selected = true;
-                break
+            dependents[imported].push(index);
+            remaining[index] += 1;
+        }
+        if remaining[index] == 0 {
+            ready.push(cmp::Reverse::new(package_value.import_path))
+        }
+        next += 1;
+    }
+    let result: Vec[GoListPackage] = Vec::with_capacity(reachable.len());
+    while let Some(selected) = ready.pop() {
+        let index = indices[selected.into_inner()].ok_or("invalid ready package")?;
+        result.push(value.packages[index]);
+        for dependent in dependents[index] {
+            remaining[dependent] -= 1;
+            if remaining[dependent] == 0 {
+                ready.push(cmp::Reverse::new(value.packages[dependent].import_path))
             }
         }
-        if !selected {
-            return Result::Err("package dependency cycle")
-        }
+    }
+    if result.len() < reachable.len() {
+        return Result::Err("package dependency cycle while loading " + value.root_path)
     }
     Result::Ok(result)
 }
@@ -128,24 +127,14 @@ fn checker_language_version(package_value: GoListPackage) -> string {
     }
 }
 
-fn world_package(world: go_types::World, package_path: string) -> Option[go_types::PackageId] {
-    for package_value in world.packages {
-        if package_value.path == package_path || package_value.path == "vendor/" + package_path
-            || package_value.path == "cmd/vendor/" + package_path {
-            return Option::Some(package_value.id)
-        }
-    }
-    Option::None
-}
-
-fn package_dependencies(world: go_types::World, package_value: GoListPackage) -> Result[
+fn package_dependencies(loaded: HashMap[string, go_types::PackageId], package_value: GoListPackage) -> Result[
     Vec[go_types::PackageId],
     string,
 ] {
     let result: Vec[go_types::PackageId] = Vec::new();
     for dependency in package_value.imports {
         if dependency != "C" {
-            match world_package(world, dependency) {
+            match loaded[dependency] {
                 Some(value) => result.push(value),
                 None => return Result::Err(
                     "package " + package_value.import_path + " dependency " + dependency
@@ -188,16 +177,16 @@ fn load_checked_packages(config: ExecutionConfig, listed: GoListResult) -> Resul
     let order = package_order(listed)?;
     let sizes = go_types::gc_sizes(config.goarch).ok_or("unsupported GOARCH " + config.goarch)?;
     let mut world = go_types::new_world();
-    let packages: Vec[ExecutionPackage] = Vec::new();
-    let initialization_order: Vec[go_types::PackageId] = Vec::new();
+    let packages: Vec[ExecutionPackage] = Vec::with_capacity(order.len());
+    let initialization_order: Vec[go_types::PackageId] = Vec::with_capacity(order.len());
     let diagnostics: Vec[ExecutionDiagnostic] = Vec::new();
-    for package_path in order {
-        let package_value = listed_package(listed.packages, package_path).ok_or(
-            "go list omitted package " + package_path,
-        )?;
+    let loaded: HashMap[string, go_types::PackageId] = HashMap::new();
+    for package_value in order {
+        let package_path = package_value.import_path;
         let mode = execution_mode(config, package_value, listed.root_path);
+        let dependencies = package_dependencies(loaded, package_value)?;
         if package_path == "unsafe" {
-            let dependencies = package_dependencies(world, package_value)?;
+            loaded[package_path] = world.unsafe_package;
             packages.push(
                 ExecutionPackage {
                     package_id: world.unsafe_package,
@@ -231,7 +220,7 @@ fn load_checked_packages(config: ExecutionConfig, listed: GoListResult) -> Resul
             for diagnostic in checked.diagnostics {
                 diagnostics.push(execution_diagnostic(package_path, diagnostic))
             }
-            let dependencies = package_dependencies(world, package_value)?;
+            loaded[package_path] = checked.package_id;
             let node_count = checked.syntax.arena.nodes.len();
             let file_count = checked.syntax.files.len();
             let indexed = build_type_info_index(
@@ -264,7 +253,7 @@ fn load_checked_packages(config: ExecutionConfig, listed: GoListResult) -> Resul
             initialization_order.push(checked.package_id)
         }
     }
-    let root_id = world_package(world, listed.root_path).ok_or(
+    let root_id = loaded[listed.root_path].ok_or(
         "entry package was not loaded: " + listed.root_path,
     )?;
     let root_package = world.packages[root_id.value];
