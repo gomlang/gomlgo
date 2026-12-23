@@ -148,3 +148,27 @@ fn map_iterator_skips_replacements_after_delete_and_clear() -> () {
     );
     testing::assert_eq(frame.map_iterators.len(), 1)
 }
+
+#[test]
+fn invalid_map_handles_return_errors() -> () {
+    let (state, _, _) = new_test_int_map();
+    let id = state.maps.len();
+    let key = integer_value(1.to_u64(), 64, true);
+    let int_type = testing::expect_some(
+        go_types::basic_type(state.program.world, "int"),
+        "missing int",
+    );
+    testing::assert_eq(
+        testing::expect_err(map_lookup(state, id, key, int_type), "invalid read"),
+        "invalid map",
+    );
+    testing::assert_eq(
+        testing::expect_err(map_set(state, id, key, key), "invalid write"),
+        "invalid map",
+    );
+    testing::assert_eq(
+        testing::expect_err(map_delete(state, id, key), "invalid delete"),
+        "invalid map",
+    );
+    testing::assert_eq(testing::expect_err(clear_map(state, id), "invalid clear"), "invalid map")
+}
