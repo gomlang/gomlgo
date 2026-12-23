@@ -4,3 +4,8 @@ package interpreter;
 fn preserves_array_snapshots_across_updates_conversions_and_ranges() -> () {
     assert_matches_go("array_updates")
 }
+
+#[test]
+fn aggregate_slice_operations_preserve_overlap_and_nested_values() -> () {
+    assert_matches_go("aggregate_copy")
+}
