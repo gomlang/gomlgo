@@ -1,0 +1,15 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::native;
+use std::testing;
+
+#[test]
+fn preserves_float_and_complex_component_bits_in_native_calls() -> () {
+    let program = load_bytecode("float_bits");
+    let manifest = testing::expect_ok(bytecode::native_manifest(program), "native manifest failed");
+    if let Some(error) = native::install_catalog_error(manifest) {
+        testing::fail(error)
+    }
+    assert_program_matches_go("float_bits", program)
+}
