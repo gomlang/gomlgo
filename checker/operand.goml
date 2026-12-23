@@ -1192,6 +1192,17 @@ fn type_operand(
     Operand { type_id, value: Option::None, addressable: false, assignable: false }
 }
 
+fn uncalled_builtin_operand(state: CheckState, node: syntax::NodeId, reference: BuiltinReference) -> Operand {
+    record_builtin_reference(state, reference);
+    diagnostic(
+        state,
+        node,
+        expression_source_text(state, node) + " (built-in) must be called",
+        false,
+    );
+    invalid_operand(state)
+}
+
 fn identifier_operand(
     state: CheckState,
     scope: go_types::ScopeId,
@@ -1208,7 +1219,7 @@ fn identifier_operand(
                 return invalid_operand(state)
             }
             let object = state.world.objects[object_id.value];
-            mark_dot_import_used(state, object_id);
+            mark_dot_import_used(state, node, object_id);
             record_use(state, node, object_id);
             if object.owner.is_none() && (name == "any" || name == "comparable")
                 && !go_version_at_least(state, node, 18) {
@@ -1279,12 +1290,11 @@ fn identifier_operand(
                 diagnostic(state, node, "use of package " + name + " not in selector", false);
                 invalid_operand(state)
             } else if object.kind == go_types::ObjectKind::Builtin {
-                record_builtin_reference(
+                uncalled_builtin_operand(
                     state,
+                    node,
                     BuiltinReference { name, object: object_id, node, fact_node: node },
-                );
-                diagnostic(state, node, name + " (built-in) must be called", false);
-                invalid_operand(state)
+                )
             } else {
                 diagnostic(state, node, name + " is not a value", false);
                 invalid_operand(state)
@@ -1307,12 +1317,12 @@ fn identifier_operand(
 }
 
 fn builtin_expression(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> Option[
-    (go_types::ObjectId, string),
+    string,
 ] {
     match builtin_reference(state, scope, node) {
         Some(reference) => {
             record_builtin_reference(state, reference);
-            Option::Some((reference.object, reference.name))
+            Option::Some(expression_source_text(state, node))
         },
         _ => Option::None,
     }
@@ -3589,7 +3599,7 @@ fn selector_operand(
 ) -> Operand {
     let name = identifier(state, selector).unwrap_or("");
     match builtin_expression(state, scope, expression) {
-        Some((_, builtin)) => {
+        Some(builtin) => {
             diagnostic(
                 state,
                 selector,
@@ -3617,7 +3627,18 @@ fn selector_operand(
                             selector,
                             name,
                         ) {
-                            Some(member) => if member.kind == go_types::ObjectKind::TypeName {
+                            Some(member) => if member.kind == go_types::ObjectKind::Builtin {
+                                uncalled_builtin_operand(
+                                    state,
+                                    node,
+                                    BuiltinReference {
+                                        name,
+                                        object: member.id,
+                                        node: selector,
+                                        fact_node: node,
+                                    },
+                                )
+                            } else if member.kind == go_types::ObjectKind::TypeName {
                                 type_operand(state, node, member.type_id, context)
                             } else if state.generic_function_context_depth.get() == 0
                                 && member.kind == go_types::ObjectKind::Func
@@ -4540,7 +4561,7 @@ fn dereference_operand(
     context: ExpressionContext,
 ) -> Operand {
     match builtin_expression(state, scope, expression) {
-        Some((_, builtin)) => {
+        Some(builtin) => {
             diagnostic(
                 state,
                 expression,
@@ -5279,6 +5300,11 @@ fn check_expression_context(
             context,
         ),
         Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) => {
+            if context == ExpressionContext::Value {
+                if let Some(reference) = builtin_reference(state, scope, node) {
+                    return uncalled_builtin_operand(state, node, reference)
+                }
+            }
             let previous = state.generic_function_context_depth.get();
             state.generic_function_context_depth.set(0);
             let inner = check_expression_context(
@@ -5315,9 +5341,9 @@ fn check_expression_context(
             scope,
             expression,
         ) {
-            Some((_, builtin)) => {
-                let _ = check_expression(state, scope, index);
+            Some(builtin) => {
                 diagnostic(state, expression, "cannot index " + builtin + " (built-in)", false);
+                check_recovered_indices(state, scope, expression, Vec::from_array([index]));
                 invalid_operand(state)
             },
             None => check_index_or_instance(

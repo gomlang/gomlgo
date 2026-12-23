@@ -3679,7 +3679,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                         let object = state.world.objects[object_id.value];
                         if object.kind == go_types::ObjectKind::TypeName
                             && object.type_id.value != state.world.invalid.value {
-                            mark_dot_import_used(state, object_id);
+                            mark_dot_import_used(state, node, object_id);
                             record_use(state, node, object_id);
                             record_type_expression(state, node, object.type_id);
                             if state.generic_type_origin_depth.get() == 0
@@ -3698,7 +3698,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                     if valid_world_object(state, object_id) {
                         let object = state.world.objects[object_id.value];
                         if object.kind == go_types::ObjectKind::TypeName {
-                            mark_dot_import_used(state, object_id);
+                            mark_dot_import_used(state, node, object_id);
                             record_use(state, node, object_id);
                             record_type_expression(state, node, object.type_id);
                             if object.owner.is_none() && (name == "any" || name == "comparable")

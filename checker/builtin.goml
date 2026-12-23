@@ -25,6 +25,7 @@ fn builtin_reference(state: CheckState, scope: go_types::ScopeId, node: syntax::
             Some(object) => {
                 let index = checked_object_index(state, object);
                 if index >= 0 && state.world.objects[index].kind == go_types::ObjectKind::Builtin {
+                    mark_dot_import_used(state, node, object);
                     Option::Some(BuiltinReference { name, object, node, fact_node: node })
                 } else {
                     Option::None

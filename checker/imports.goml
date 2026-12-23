@@ -311,7 +311,10 @@ fn mark_import_used(state: CheckState, object: go_types::ObjectId) -> () {
     }
 }
 
-fn mark_dot_import_used(state: CheckState, object: go_types::ObjectId) -> () {
+fn mark_dot_import_used(state: CheckState, node: syntax::NodeId, object: go_types::ObjectId) -> () {
+    if state.dot_import_indices.len() == 0 {
+        return
+    }
     let owner = if object.value >= 0 && object.value < state.world.objects.len() {
         state.world.objects[object.value].owner
     } else {
@@ -319,8 +322,17 @@ fn mark_dot_import_used(state: CheckState, object: go_types::ObjectId) -> () {
     };
     match owner {
         Some(package_id) => match state.dot_import_indices[package_id.value] {
-            Some(indices) => for index in indices {
-                state.imports[index].used = true;
+            Some(indices) => if let Some(file) = node_file(state, node) {
+                for index in indices {
+                    if state.imports[index].used {
+                        continue
+                    }
+                    if let Some(imported) = node_file(state, state.imports[index].node) {
+                        if imported.value == file.value {
+                            state.imports[index].used = true;
+                        }
+                    }
+                }
             },
             None => {},
         },
