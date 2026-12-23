@@ -506,6 +506,11 @@ func NewFloatValue(typeKey string, bits uint64) any {
 	return value
 }
 
+func ComplexQuotient(a, b, c, d float64) (float64, float64) {
+	value := complex(a, b) / complex(c, d)
+	return real(value), imag(value)
+}
+
 func NewComplexValue(typeKey string, realBits uint64, imaginaryBits uint64) any {
 	value, err := newValue(typeKey)
 	if err != nil {

@@ -20,6 +20,9 @@ extern fn float64_bits(value: f64) -> u64;
 #[go_ffi("math", "Float64frombits")]
 extern fn float64_from_bits(value: u64) -> f64;
 
+#[go_ffi("gomlgo/nativebridge", "ComplexQuotient")]
+extern fn complex_quotient(a: f64, b: f64, c: f64, d: f64) -> (f64, f64);
+
 #[go_ffi("strconv", "FormatFloat")]
 extern fn format_float(value: f64, format: u8, precision: isize, bits: isize) -> string;
 
@@ -806,14 +809,8 @@ fn complex_binary(
             ),
         ),
         bytecode::BinaryOp::Divide => {
-            let denominator = right.0 * right.0 + right.1 * right.1;
-            Result::Ok(
-                complex_result(
-                    (left.0 * right.0 + left.1 * right.1) / denominator,
-                    (left.1 * right.0 - left.0 * right.1) / denominator,
-                    width,
-                ),
-            )
+            let (real, imaginary) = complex_quotient(left.0, left.1, right.0, right.1);
+            Result::Ok(complex_result(real, imaginary, width))
         },
         bytecode::BinaryOp::Equal => Result::Ok(
             if left.0 == right.0 && left.1 == right.1 {
@@ -1131,6 +1128,15 @@ pub fn convert_value(
     }
 }
 
+fn float_text(bits: u64, width: isize) -> string {
+    let value = if width == 32 {
+        widen_float32(float32_from_bits(bits.to_u32()))
+    } else {
+        float64_from_bits(bits)
+    };
+    format_float(value, b'g', -1, width)
+}
+
 pub fn output_bytes(value: Value) -> Result[bytes::Bytes, string] {
     match value {
         Value::Local(LocalValue::Unit) => Result::Ok(bytes::Bytes::from_string("()")),
@@ -1147,43 +1153,17 @@ pub fn output_bytes(value: Value) -> Result[bytes::Bytes, string] {
             ),
         ),
         Value::Local(LocalValue::Float { bits, width }) => Result::Ok(
-            bytes::Bytes::from_string(
-                if width == 32 {
-                    float32_from_bits(bits.to_u32()).to_string()
-                } else {
-                    format_float(float64_from_bits(bits), b'g', -1, 64)
-                },
-            ),
+            bytes::Bytes::from_string(float_text(bits, width)),
         ),
         Value::Local(LocalValue::Complex { real, imaginary, width }) => {
-            let component_width = if width == 64 {
-                32
+            let real = float_text(real, width / 2);
+            let imaginary = float_text(imaginary, width / 2);
+            let sign = if imaginary.starts_with("-") || imaginary.starts_with("+") {
+                ""
             } else {
-                64
+                "+"
             };
-            let real = if component_width == 32 {
-                float32_from_bits(real.to_u32()).to_string()
-            } else {
-                format_float(float64_from_bits(real), b'g', -1, 64)
-            };
-            let imaginary = if component_width == 32 {
-                float32_from_bits(imaginary.to_u32()).to_string()
-            } else {
-                format_float(float64_from_bits(imaginary), b'g', -1, 64)
-            };
-            let negative = imaginary.starts_with("-");
-            Result::Ok(
-                bytes::Bytes::from_string(
-                    "(" + real
-                        + if negative {
-                            ""
-                        } else {
-                            "+"
-                        }
-                        + imaginary
-                        + "i)",
-                ),
-            )
+            Result::Ok(bytes::Bytes::from_string("(" + real + sign + imaginary + "i)"))
         },
         Value::Local(LocalValue::String(value)) => Result::Ok(value),
         Value::Local(LocalValue::Pointer(None)) => Result::Ok(bytes::Bytes::from_string("<nil>")),
