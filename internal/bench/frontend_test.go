@@ -15,7 +15,7 @@ import (
 func benchmarkFrontendFile(b *testing.B, mode, file string, size int) {
 	b.Helper()
 	binary := benchmarkBinary()
-	out, stderr := output(b, binary, mode, file)
+	out, stderr, _ := output(b, binary, mode, file)
 	if len(stderr) != 0 {
 		b.Fatalf("unexpected diagnostics: %s", stderr)
 	}

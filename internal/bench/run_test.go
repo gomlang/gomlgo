@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func output(b *testing.B, program string, args ...string) ([]byte, []byte) {
+func output(b *testing.B, program string, args ...string) ([]byte, []byte, *os.ProcessState) {
 	b.Helper()
 	cmd := exec.CommandContext(b.Context(), program, args...)
 	var stdout, stderr bytes.Buffer
@@ -18,7 +18,7 @@ func output(b *testing.B, program string, args ...string) ([]byte, []byte) {
 	if err := cmd.Run(); err != nil {
 		b.Fatalf("%v: %v\n%s%s", cmd.Args, err, stdout.Bytes(), stderr.Bytes())
 	}
-	return stdout.Bytes(), stderr.Bytes()
+	return stdout.Bytes(), stderr.Bytes(), cmd.ProcessState
 }
 
 func benchmarkBinary() string {
@@ -30,11 +30,10 @@ func benchmarkBinary() string {
 
 func benchmarkFile(b *testing.B, file string) {
 	b.Helper()
-	root := filepath.Join("..", "..")
 	binary := benchmarkBinary()
-	wantOut, wantErr := output(b, "bash", filepath.Join(root, "toolchain", "go.sh"), "run", file)
+	wantOut, wantErr, _ := output(b, "bash", filepath.Join("..", "..", "toolchain", "go.sh"), "run", file)
 	for b.Loop() {
-		gotOut, gotErr := output(b, binary, "run", "--max-steps", "-1", file)
+		gotOut, gotErr, _ := output(b, binary, "run", "--max-steps", "-1", file)
 		if !bytes.Equal(wantOut, gotOut) || !bytes.Equal(wantErr, gotErr) {
 			b.Fatalf("got stdout %q stderr %q, want stdout %q stderr %q", gotOut, gotErr, wantOut, wantErr)
 		}
