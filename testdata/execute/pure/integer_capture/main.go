@@ -2,7 +2,24 @@ package main
 
 type signed int8
 
+func interleaved() {
+	n := uint16(65530)
+	ptr := &n
+	advance := func(delta uint16) { n += delta + 7 }
+	sum := uint16(0)
+	for i := uint16(1); i <= 80; i++ {
+		advance(i)
+		sum += n
+		if i%5 == 0 {
+			*ptr -= 2
+		}
+		sum += n
+	}
+	println("interleaved", sum, n)
+}
+
 func main() {
+	interleaved()
 	x := signed(120)
 	var readers []func() signed
 	p := &x
