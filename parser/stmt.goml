@@ -4,18 +4,10 @@ use gomlgo::ast;
 use gomlgo::token;
 
 fn assignment_kind(kind: token::Kind) -> bool {
-    token::equal(kind, token::Kind::Assign) || token::equal(kind, token::Kind::Define)
-        || token::equal(kind, token::Kind::AddAssign)
-        || token::equal(kind, token::Kind::SubAssign)
-        || token::equal(kind, token::Kind::MulAssign)
-        || token::equal(kind, token::Kind::QuoAssign)
-        || token::equal(kind, token::Kind::RemAssign)
-        || token::equal(kind, token::Kind::AndAssign)
-        || token::equal(kind, token::Kind::OrAssign)
-        || token::equal(kind, token::Kind::XorAssign)
-        || token::equal(kind, token::Kind::ShlAssign)
-        || token::equal(kind, token::Kind::ShrAssign)
-        || token::equal(kind, token::Kind::AndNotAssign)
+    match kind {
+        Assign | Define | AddAssign | SubAssign | MulAssign | QuoAssign | RemAssign | AndAssign | OrAssign | XorAssign | ShlAssign | ShrAssign | AndNotAssign => true,
+        _ => false,
+    }
 }
 
 fn parse_simple_statement(parser: Parser) -> ast::Node {
@@ -23,76 +15,87 @@ fn parse_simple_statement(parser: Parser) -> ast::Node {
 }
 
 fn parse_simple_statement_with_range(parser: Parser, allow_range: bool) -> ast::Node {
-    let left = parse_expression_list(parser);
-    if left.len() > 1 && !assignment_kind(peek(parser)) {
-        report(parser, left[0].span.start, "expected 1 expression")
+    let first = parse_expression(parser);
+    let mut kind = peek(parser);
+    if token::equal(kind, token::Kind::Comma) {
+        let left = parse_expression_list_after_first(parser, first);
+        kind = peek(parser);
+        if assignment_kind(kind) {
+            return parse_assignment(parser, left, allow_range)
+        }
+        report(parser, first.span.start, "expected 1 expression")
+    } else if assignment_kind(kind) {
+        return parse_assignment(parser, Vec::from_array([first]), allow_range)
     }
-    if let Some(arrow) = eat(parser, token::Kind::Arrow) {
+    if token::equal(kind, token::Kind::Arrow) {
+        let arrow = advance(parser);
         let value = parse_expression(parser);
         ast::typed_node(
             ast::Kind::SendStmt,
-            left[0].span.start,
+            first.span.start,
             value.span.end,
-            ast::Fields::SendStmt { channel: left[0], arrow: arrow.start, value: value },
+            ast::Fields::SendStmt { channel: first, arrow: arrow.start, value: value },
         )
-    } else if at(parser, token::Kind::Inc) || at(parser, token::Kind::Dec) {
+    } else if token::equal(kind, token::Kind::Inc) || token::equal(kind, token::Kind::Dec) {
         let operator = advance(parser);
         ast::typed_node(
             ast::Kind::IncDecStmt,
-            left[0].span.start,
+            first.span.start,
             operator.end,
             ast::Fields::IncDecStmt {
-                x: left[0],
+                x: first,
                 token_pos: operator.start,
                 token: token::name((operator).kind),
             },
         )
-    } else if assignment_kind(peek(parser)) {
-        let operator = advance(parser);
-        if allow_range && at(parser, token::Kind::Range)
-            && (token::equal(operator.kind, token::Kind::Assign)
-                || token::equal(operator.kind, token::Kind::Define)) {
-            let range = advance(parser);
-            let source = parse_expression(parser);
-            if left.len() > 2 {
-                report(parser, left[left.len() - 1].span.start, "expected at most 2 expressions")
-            }
-            ast::typed_node(
-                ast::Kind::RangeStmt,
-                left[0].span.start,
-                source.span.end,
-                ast::Fields::RangeStmt {
-                    for_pos: -1,
-                    key: Option::Some(left[0]),
-                    value: if left.len() > 1 {
-                        Option::Some(left[1])
-                    } else {
-                        Option::None
-                    },
-                    token_pos: operator.start,
-                    token: token::name((operator).kind),
-                    range_pos: range.start,
-                    x: Option::Some(source),
-                    body: Option::None,
-                },
-            )
-        } else {
-            let right = parse_expression_list(parser);
-            let end = right[right.len() - 1].span.end;
-            ast::typed_node(
-                ast::Kind::AssignStmt,
-                left[0].span.start,
-                end,
-                ast::Fields::AssignStmt {
-                    lhs: left,
-                    token_pos: operator.start,
-                    token: token::name((operator).kind),
-                    rhs: right,
-                },
-            )
-        }
     } else {
-        expr_stmt_node(left[0])
+        expr_stmt_node(first)
+    }
+}
+
+fn parse_assignment(parser: Parser, left: Vec[ast::Node], allow_range: bool) -> ast::Node {
+    let operator = advance(parser);
+    if allow_range && at(parser, token::Kind::Range)
+        && (token::equal(operator.kind, token::Kind::Assign)
+            || token::equal(operator.kind, token::Kind::Define)) {
+        let range = advance(parser);
+        let source = parse_expression(parser);
+        if left.len() > 2 {
+            report(parser, left[left.len() - 1].span.start, "expected at most 2 expressions")
+        }
+        ast::typed_node(
+            ast::Kind::RangeStmt,
+            left[0].span.start,
+            source.span.end,
+            ast::Fields::RangeStmt {
+                for_pos: -1,
+                key: Option::Some(left[0]),
+                value: if left.len() > 1 {
+                    Option::Some(left[1])
+                } else {
+                    Option::None
+                },
+                token_pos: operator.start,
+                token: token::name((operator).kind),
+                range_pos: range.start,
+                x: Option::Some(source),
+                body: Option::None,
+            },
+        )
+    } else {
+        let right = parse_expression_list(parser);
+        let end = right[right.len() - 1].span.end;
+        ast::typed_node(
+            ast::Kind::AssignStmt,
+            left[0].span.start,
+            end,
+            ast::Fields::AssignStmt {
+                lhs: left,
+                token_pos: operator.start,
+                token: token::name((operator).kind),
+                rhs: right,
+            },
+        )
     }
 }
 
@@ -692,41 +695,32 @@ fn parse_labeled_or_simple(parser: Parser) -> ast::Node {
 }
 
 fn parse_statement(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Const) || at(parser, token::Kind::Type)
-        || at(parser, token::Kind::Var) {
-        let declaration = parse_general_declaration(parser);
-        ast::typed_node(
-            ast::Kind::DeclStmt,
-            declaration.span.start,
-            declaration.span.end,
-            ast::Fields::DeclStmt { decl: declaration },
-        )
-    } else if at(parser, token::Kind::Lbrace) {
-        parse_block_statement(parser)
-    } else if at(parser, token::Kind::Go) {
-        parse_go_or_defer(parser, false)
-    } else if at(parser, token::Kind::Defer) {
-        parse_go_or_defer(parser, true)
-    } else if at(parser, token::Kind::Return) {
-        parse_return_statement(parser)
-    } else if at(parser, token::Kind::Break) || at(parser, token::Kind::Continue)
-        || at(parser, token::Kind::Goto)
-        || at(parser, token::Kind::Fallthrough) {
-        parse_branch_statement(parser)
-    } else if at(parser, token::Kind::If) {
-        parse_if_statement(parser)
-    } else if at(parser, token::Kind::Switch) {
-        parse_switch_statement(parser)
-    } else if at(parser, token::Kind::Select) {
-        parse_select_statement(parser)
-    } else if at(parser, token::Kind::For) {
-        parse_for_statement(parser)
-    } else if expression_first(peek(parser)) {
-        parse_labeled_or_simple(parser)
-    } else {
-        let start = current(parser).start;
-        report(parser, start, "expected statement");
-        let consumed = advance(parser);
-        bad_stmt(start, consumed.end)
+    let kind = peek(parser);
+    match kind {
+        Const | Type | Var => {
+            let declaration = parse_general_declaration(parser);
+            ast::typed_node(
+                ast::Kind::DeclStmt,
+                declaration.span.start,
+                declaration.span.end,
+                ast::Fields::DeclStmt { decl: declaration },
+            )
+        },
+        Lbrace => parse_block_statement(parser),
+        Go => parse_go_or_defer(parser, false),
+        Defer => parse_go_or_defer(parser, true),
+        Return => parse_return_statement(parser),
+        Break | Continue | Goto | Fallthrough => parse_branch_statement(parser),
+        If => parse_if_statement(parser),
+        Switch => parse_switch_statement(parser),
+        Select => parse_select_statement(parser),
+        For => parse_for_statement(parser),
+        _ => if expression_first(kind) {
+            parse_labeled_or_simple(parser)
+        } else {
+            let consumed = advance(parser);
+            report(parser, consumed.start, "expected statement");
+            bad_stmt(consumed.start, consumed.end)
+        },
     }
 }

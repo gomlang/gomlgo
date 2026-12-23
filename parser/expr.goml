@@ -4,36 +4,32 @@ use gomlgo::ast;
 use gomlgo::token;
 
 fn literal_first(kind: token::Kind) -> bool {
-    token::equal(kind, token::Kind::Int) || token::equal(kind, token::Kind::Float)
-        || token::equal(kind, token::Kind::Imag)
-        || token::equal(kind, token::Kind::Char)
-        || token::equal(kind, token::Kind::String)
+    match kind {
+        Int | Float | Imag | Char | String => true,
+        _ => false,
+    }
 }
 
 fn expression_first(kind: token::Kind) -> bool {
-    token::equal(kind, token::Kind::Ident) || literal_first(kind)
-        || token::equal(kind, token::Kind::Lparen)
-        || token::equal(kind, token::Kind::Lbrack)
-        || token::equal(kind, token::Kind::Func)
-        || token::equal(kind, token::Kind::Struct)
-        || token::equal(kind, token::Kind::Map)
-        || token::equal(kind, token::Kind::Chan)
-        || token::equal(kind, token::Kind::Interface)
-        || unary_first(kind)
+    match kind {
+        Ident | Lparen | Lbrack | Func | Struct | Map | Chan | Interface => true,
+        _ => literal_first(kind) || unary_first(kind),
+    }
 }
 
 fn unary_first(kind: token::Kind) -> bool {
-    token::equal(kind, token::Kind::Add) || token::equal(kind, token::Kind::Sub)
-        || token::equal(kind, token::Kind::Not)
-        || token::equal(kind, token::Kind::Xor)
-        || token::equal(kind, token::Kind::Mul)
-        || token::equal(kind, token::Kind::And)
-        || token::equal(kind, token::Kind::Arrow)
-        || token::equal(kind, token::Kind::Tilde)
+    match kind {
+        Add | Sub | Not | Xor | Mul | And | Arrow | Tilde => true,
+        _ => false,
+    }
 }
 
 fn parse_expression_list(parser: Parser) -> Vec[ast::Node] {
-    let values: Vec[ast::Node] = Vec::from_array([parse_expression(parser)]);
+    parse_expression_list_after_first(parser, parse_expression(parser))
+}
+
+fn parse_expression_list_after_first(parser: Parser, first: ast::Node) -> Vec[ast::Node] {
+    let values = Vec::from_array([first]);
     while eat(parser, token::Kind::Comma).is_some() {
         values.push(parse_expression(parser))
     }
@@ -41,11 +37,12 @@ fn parse_expression_list(parser: Parser) -> Vec[ast::Node] {
 }
 
 fn parse_operand(parser: Parser) -> ast::Node {
-    if at(parser, token::Kind::Ident) {
-        parse_ident(parser)
-    } else if literal_first(peek(parser)) {
+    let kind = peek(parser);
+    if token::equal(kind, token::Kind::Ident) {
+        ident_node(advance(parser))
+    } else if literal_first(kind) {
         basic_lit_node(advance(parser))
-    } else if at(parser, token::Kind::Lparen) {
+    } else if token::equal(kind, token::Kind::Lparen) {
         let left = advance(parser);
         let saved_level = parser.expr_level.get();
         parser.expr_level.set(saved_level + 1);
@@ -58,7 +55,7 @@ fn parse_operand(parser: Parser) -> ast::Node {
             right.end,
             ast::Fields::ParenExpr { lparen: left.start, x: expression, rparen: right.start },
         )
-    } else if at(parser, token::Kind::Func) {
+    } else if token::equal(kind, token::Kind::Func) {
         let function_type = parse_func_type(parser);
         if at(parser, token::Kind::Lbrace) {
             let body = if parser.skip_function_bodies {
@@ -75,7 +72,7 @@ fn parse_operand(parser: Parser) -> ast::Node {
         } else {
             function_type
         }
-    } else if type_first(peek(parser)) {
+    } else if type_first(kind) {
         parse_type(parser)
     } else {
         let start = current(parser).start;
@@ -203,10 +200,10 @@ fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::
     )
 }
 
-fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
-    let left = expect(parser, token::Kind::Lparen);
-    let saved_level = parser.expr_level.get();
-    parser.expr_level.set(saved_level + 1);
+fn parse_arguments(parser: Parser) -> (Option[Vec[ast::Node]], isize) {
+    if at(parser, token::Kind::Rparen) || eof(parser) {
+        return (Option::None, -1)
+    }
     let arguments: Vec[ast::Node] = Vec::new();
     let mut ellipsis = -1;
     while !at(parser, token::Kind::Rparen) && !eof(parser) {
@@ -223,7 +220,15 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
             break
         }
         let _ = ensure_progress(parser, before, "argument list");
-    }
+    };
+    (Option::Some(arguments), ellipsis)
+}
+
+fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
+    let left = expect(parser, token::Kind::Lparen);
+    let saved_level = parser.expr_level.get();
+    parser.expr_level.set(saved_level + 1);
+    let (arguments, ellipsis) = parse_arguments(parser);
     let right = expect(parser, token::Kind::Rparen);
     parser.expr_level.set(saved_level);
     ast::typed_node(
@@ -233,11 +238,7 @@ fn parse_call(parser: Parser, function: ast::Node) -> ast::Node {
         ast::Fields::CallExpr {
             fun: function,
             lparen: left.start,
-            args: if arguments.is_empty() {
-                Option::None
-            } else {
-                Option::Some(arguments)
-            },
+            args: arguments,
             ellipsis: ellipsis,
             rparen: right.start,
         },
@@ -338,19 +339,18 @@ fn composite_literal_type(parser: Parser, expression: ast::Node) -> bool {
 
 fn parse_primary_expression(parser: Parser, initial: ast::Node) -> ast::Node {
     let mut expression = initial;
-    let mut continuing = true;
-    while continuing && !parser.depth_limit_hit.get() {
-        if at(parser, token::Kind::Period) {
-            expression = parse_selector(parser, expression);
-        } else if at(parser, token::Kind::Lbrack) {
-            expression = parse_index_slice_or_instance(parser, expression);
-        } else if at(parser, token::Kind::Lparen) {
-            expression = parse_call(parser, expression);
-        } else if at(parser, token::Kind::Lbrace) && composite_literal_type(parser, expression) {
-            expression = parse_composite_literal(parser, Option::Some(expression));
-        } else {
-            continuing = false;
-        }
+    while !parser.depth_limit_hit.get() {
+        expression = match peek(parser) {
+            Period => parse_selector(parser, expression),
+            Lbrack => parse_index_slice_or_instance(parser, expression),
+            Lparen => parse_call(parser, expression),
+            Lbrace => if composite_literal_type(parser, expression) {
+                parse_composite_literal(parser, Option::Some(expression))
+            } else {
+                break
+            },
+            _ => break,
+        };
     }
     expression
 }
@@ -412,29 +412,13 @@ fn parse_unary_expression(parser: Parser) -> ast::Node {
 }
 
 fn precedence(kind: token::Kind) -> isize {
-    if token::equal(kind, token::Kind::Lor) {
-        1
-    } else if token::equal(kind, token::Kind::Land) {
-        2
-    } else if token::equal(kind, token::Kind::Eql) || token::equal(kind, token::Kind::Neq)
-        || token::equal(kind, token::Kind::Lss)
-        || token::equal(kind, token::Kind::Leq)
-        || token::equal(kind, token::Kind::Gtr)
-        || token::equal(kind, token::Kind::Geq) {
-        3
-    } else if token::equal(kind, token::Kind::Add) || token::equal(kind, token::Kind::Sub)
-        || token::equal(kind, token::Kind::Or)
-        || token::equal(kind, token::Kind::Xor) {
-        4
-    } else if token::equal(kind, token::Kind::Mul) || token::equal(kind, token::Kind::Quo)
-        || token::equal(kind, token::Kind::Rem)
-        || token::equal(kind, token::Kind::Shl)
-        || token::equal(kind, token::Kind::Shr)
-        || token::equal(kind, token::Kind::And)
-        || token::equal(kind, token::Kind::AndNot) {
-        5
-    } else {
-        0
+    match kind {
+        Lor => 1,
+        Land => 2,
+        Eql | Neq | Lss | Leq | Gtr | Geq => 3,
+        Add | Sub | Or | Xor => 4,
+        Mul | Quo | Rem | Shl | Shr | And | AndNot => 5,
+        _ => 0,
     }
 }
 

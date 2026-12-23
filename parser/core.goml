@@ -165,11 +165,13 @@ fn nth(parser: Parser, distance: isize) -> token::Token {
 }
 
 fn peek(parser: Parser) -> token::Kind {
-    let index = nth_index(parser, 0);
-    if index < parser.tokens.len() {
+    let index = parser.cursor.get();
+    let fuel = parser.fuel.get();
+    if fuel > 0 && index < parser.tokens.len() {
+        parser.fuel.set(fuel - 1);
         parser.tokens[index].kind
     } else {
-        token::Kind::Eof
+        nth(parser, 0).kind
     }
 }
 
