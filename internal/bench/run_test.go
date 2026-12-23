@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 )
 
@@ -19,25 +21,52 @@ func output(b *testing.B, program string, args ...string) ([]byte, []byte) {
 	return stdout.Bytes(), stderr.Bytes()
 }
 
-func BenchmarkRun(b *testing.B) {
+func benchmarkFile(b *testing.B, file string) {
+	b.Helper()
 	root := filepath.Join("..", "..")
 	binary := os.Getenv("GOMLGO_BENCH_BINARY")
 	if binary == "" {
 		binary = filepath.Join(root, "_artifact", "gomlgo-build", "bin", "cmd", "gomlgo", "gomlgo")
 	}
+	wantOut, wantErr := output(b, "bash", filepath.Join(root, "toolchain", "go.sh"), "run", file)
+	for b.Loop() {
+		gotOut, gotErr := output(b, binary, "run", "--max-steps", "-1", file)
+		if !bytes.Equal(wantOut, gotOut) || !bytes.Equal(wantErr, gotErr) {
+			b.Fatalf("got stdout %q stderr %q, want stdout %q stderr %q", gotOut, gotErr, wantOut, wantErr)
+		}
+	}
+}
+
+func BenchmarkRun(b *testing.B) {
 	files, err := filepath.Glob(filepath.Join("testdata", "*", "main.go"))
 	if err != nil || len(files) == 0 {
 		b.Fatalf("no benchmark inputs: %v", err)
 	}
 	for _, file := range files {
 		b.Run(filepath.Base(filepath.Dir(file)), func(b *testing.B) {
-			wantOut, wantErr := output(b, "bash", filepath.Join(root, "toolchain", "go.sh"), "run", file)
-			for b.Loop() {
-				gotOut, gotErr := output(b, binary, "run", "--max-steps", "-1", file)
-				if !bytes.Equal(wantOut, gotOut) || !bytes.Equal(wantErr, gotErr) {
-					b.Fatalf("got stdout %q stderr %q, want stdout %q stderr %q", gotOut, gotErr, wantOut, wantErr)
-				}
+			benchmarkFile(b, file)
+		})
+	}
+}
+
+func BenchmarkLongFunction(b *testing.B) {
+	dir, err := os.MkdirTemp(filepath.Join("..", "..", "_artifact"), "long-function-")
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() {
+		if err := os.RemoveAll(dir); err != nil {
+			b.Error(err)
+		}
+	})
+	for _, n := range []int{500, 2000} {
+		b.Run(strconv.Itoa(n), func(b *testing.B) {
+			file := filepath.Join(dir, "main.go")
+			source := "package main\nfunc main() {\nx:=0\nfor range 1 {\n" + strings.Repeat("x++\n", n) + "}\nprintln(x)\n}\n"
+			if err := os.WriteFile(file, []byte(source), 0600); err != nil {
+				b.Fatal(err)
 			}
+			benchmarkFile(b, file)
 		})
 	}
 }

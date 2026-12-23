@@ -1,0 +1,102 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn tracks_uses_at_call_and_block_boundaries() -> () {
+    let r0 = bytecode::register_id(0);
+    let r1 = bytecode::register_id(1);
+    let r2 = bytecode::register_id(2);
+    let function = test_function(
+        0,
+        0,
+        Vec::from_array(
+            [
+                test_instruction(
+                    bytecode::InstructionKind::Call {
+                        results: Vec::new(),
+                        target: bytecode::CallTarget::Dynamic(r0),
+                        arguments: Vec::from_array([r1]),
+                        variadic: false,
+                    },
+                ),
+                test_instruction(bytecode::InstructionKind::Move { target: r2, source: r1 }),
+            ],
+        ),
+    );
+    for _ in 0..3 {
+        function.register_types.push(go_types::type_id(0))
+    }
+    function.blocks[0].terminator.kind = bytecode::TerminatorKind::Return {
+        values: Vec::from_array([r1, r2]),
+    };
+    let uses = function_uses(function);
+    testing::assert(uses_within(uses.registers, 0, 0, 0, 1, false));
+    testing::assert(!uses_within(uses.registers, 0, 0, 1, 2, true));
+    testing::assert(!uses_within(uses.registers, 1, 0, 0, 1, true));
+    testing::assert(!uses_within(uses.registers, 1, 0, 0, 2, false));
+    testing::assert(uses_within(uses.registers, 1, 0, 0, 2, true));
+    testing::assert(uses_within(uses.registers, 2, 0, 0, 1, true));
+    testing::assert(!uses_within(uses.registers, 2, 0, 0, 2, false));
+    record_instruction_uses(
+        uses,
+        InstructionPoint { block: 1, offset: 0 },
+        bytecode::InstructionKind::Move { target: r2, source: r0 },
+    );
+    testing::assert(!uses_within(uses.registers, 0, 0, 0, 2, true));
+    testing::assert(!uses_within(uses.registers, 0, 1, 0, 2, true));
+    testing::assert(!uses_within(uses.registers, 3, 0, 0, 2, false))
+}
+
+#[test]
+fn excludes_addressed_and_captured_locals_after_direct_loads() -> () {
+    let world = go_types::new_world();
+    let int_type = testing::expect_some(go_types::basic_type(world, "int"), "missing int type");
+    let function = test_function(3, 3, Vec::new());
+    for index in 0..3 {
+        function.locals[index].type_id = int_type;
+        function.register_types.push(int_type);
+        function.blocks[0].instructions.push(
+            test_instruction(
+                bytecode::InstructionKind::LocalPlace {
+                    target: bytecode::place_id(index),
+                    local: bytecode::local_id(index),
+                },
+            ),
+        );
+        function.blocks[0].instructions.push(
+            test_instruction(
+                bytecode::InstructionKind::Load {
+                    target: bytecode::register_id(index),
+                    source: bytecode::place_id(index),
+                },
+            ),
+        )
+    }
+    function.blocks[0].instructions.push(
+        test_instruction(
+            bytecode::InstructionKind::AddressOf {
+                target: bytecode::register_id(0),
+                source: bytecode::place_id(0),
+            },
+        ),
+    );
+    function.blocks[0].instructions.push(
+        test_instruction(
+            bytecode::InstructionKind::MakeClosure {
+                target: bytecode::register_id(1),
+                function: bytecode::function_id(0),
+                captures: Vec::from_array([bytecode::local_id(1)]),
+            },
+        ),
+    );
+    let uses = function_uses(function);
+    testing::assert(!uses_within(uses.places, 0, 0, 0, 2, false));
+    testing::assert(uses_within(uses.places, 1, 0, 2, 4, false));
+    let layouts = local_layouts(world, function, uses);
+    testing::assert_eq(layouts[0].width, 0);
+    testing::assert_eq(layouts[1].width, 0);
+    testing::assert_eq(layouts[2].width, 64)
+}
