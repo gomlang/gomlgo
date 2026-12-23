@@ -679,6 +679,52 @@ fn test_interface_method(world: World, package_id: PackageId, name: string, resu
 }
 
 #[test]
+fn formats_deeply_nested_interface_methods_and_repeated_types() -> () {
+    let world = new_world();
+    let pkg = add_package(world, "example/p", "p", world.universe, false);
+    let mut nested = required_type(world, "int");
+    let mut expected = "int";
+    for _ in 0..32 {
+        let method = test_interface_method(world, pkg, "Next", nested);
+        nested = add_type(
+            world,
+            TypeKind::Interface {
+                methods: Vec::from_array([method]),
+                embeddeds: Vec::new(),
+                comparable: false,
+                implicit: false,
+            },
+        );
+        expected = "interface{Next() " + expected + "}";
+    }
+    let pair = add_type(world, TypeKind::Map { key: nested, value: nested });
+    testing::assert_eq(format_type(world, pair), "map[" + expected + "]" + expected);
+    let cycle = add_type(world, TypeKind::Invalid);
+    testing::assert(set_type(world, cycle, TypeKind::Pointer { element: cycle }));
+    testing::assert_eq(format_type(world, cycle), "*<cycle>")
+}
+
+#[test]
+fn formats_the_predeclared_any_interface_with_and_without_aliases() -> () {
+    let world = new_world();
+    let any = required_object(world, world.universe, "any");
+    let original = unalias(world, world.objects[any.value].type_id);
+    testing::assert_eq(format_type(world, original), "any");
+    set_alias_enabled(world, false);
+    testing::assert_eq(format_type(world, original), "any");
+    let empty = add_type(
+        world,
+        TypeKind::Interface {
+            methods: Vec::new(),
+            embeddeds: Vec::new(),
+            comparable: false,
+            implicit: false,
+        },
+    );
+    testing::assert_eq(format_type(world, empty), "interface{}")
+}
+
+#[test]
 fn method_sets_distinguish_value_pointer_and_promoted_methods() -> () {
     let world = new_world();
     let package_id = add_package(world, "example/p", "p", world.universe, false);

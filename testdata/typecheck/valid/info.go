@@ -18,3 +18,7 @@ func compute(flag bool) int {
 	}
 	return value
 }
+
+var Bidirectional chan (<-chan int)
+var SendOnly chan<- <-chan byte
+var ReceiveOnly <-chan <-chan int
