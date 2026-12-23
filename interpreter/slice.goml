@@ -1,6 +1,7 @@
 package interpreter;
 
 use gomlgo::types as go_types;
+use std::bytes;
 
 fn slice_values(memory: Memory, slice: SliceValue, count: isize) -> Result[Vec[Value], string] {
     if count < 0 || count > slice.length {
@@ -27,6 +28,14 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
                 result.push(copy_value(elements[index]))
             }
         },
+        Value::Local(LocalValue::ByteBacking(elements)) => {
+            let data = elements.slice_checked(start, start + count).ok_or(
+                "slice bounds out of range",
+            )?;
+            for byte in data {
+                result.push(integer_value(byte.to_u64(), 8, false))
+            }
+        },
         Value::Local(LocalValue::BoolBacking(elements)) => {
             if start < 0 || count > elements.len() - start {
                 return Result::Err("slice bounds out of range")
@@ -48,6 +57,16 @@ fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[V
             }
             for index in 0..values.len() {
                 elements[start + index] = copy_value(values[index]);
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::ByteBacking(elements)) => {
+            if start < 0 || values.len() > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in 0..values.len() {
+                let (bits, _, _) = integer_bits(values[index])?;
+                elements.set(start + index, bits.to_u8())
             }
             Result::Ok(backing)
         },
@@ -98,20 +117,49 @@ fn write_slice_values(memory: Memory, slice: SliceValue, start: isize, values: V
     }
 }
 
-fn slice_from_values(memory: Memory, element_type: go_types::TypeId, values: Vec[Value]) -> Value {
-    let length = values.len();
-    let backing = allocate_cell(memory, Value::Local(LocalValue::SliceBacking(values)));
+fn slice_with_backing(
+    memory: Memory,
+    element_type: go_types::TypeId,
+    backing: LocalValue,
+    length: isize,
+    capacity: isize,
+) -> Value {
+    let cell = allocate_cell(memory, Value::Local(backing));
     Value::Local(
         LocalValue::Slice(
             SliceValue {
                 element_type,
-                backing: Option::Some(root_place(backing)),
+                backing: Option::Some(root_place(cell)),
                 offset: 0,
                 length,
-                capacity: length,
+                capacity,
             },
         ),
     )
+}
+
+fn byte_backing(memory: Memory, slice: SliceValue) -> Option[bytes::Bytes] {
+    let Some(place) = slice.backing else {
+        return Option::None
+    };
+    if place.projections.is_some() || !cell_valid(memory, place.root.value) {
+        return Option::None
+    }
+    match cell_value(memory, place.root.value) {
+        Value::Local(LocalValue::ByteBacking(elements)) => Option::Some(elements),
+        _ => Option::None,
+    }
+}
+
+fn byte_source(memory: Memory, value: Value) -> Option[Slice[byte]] {
+    match value {
+        Value::Local(LocalValue::String(text)) => Option::Some(text.as_slice()),
+        Value::Local(LocalValue::Slice(slice)) => match byte_backing(memory, slice) {
+            Some(elements) => elements.slice_checked(slice.offset, slice.offset + slice.length),
+            None => Option::None,
+        },
+        _ => Option::None,
+    }
 }
 
 fn array_view(place: Place) -> Option[ArrayView] {

@@ -234,6 +234,15 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
             let nested = borrow_place(memory, place)?;
             borrow_projection(memory, nested, projections, offset + 1)
         },
+        (Value::Local(LocalValue::ByteBacking(elements)), Projection::Index(index)) => {
+            let byte_value = elements.get_checked(index).ok_or("aggregate index out of range")?;
+            borrow_projection(
+                memory,
+                integer_value(byte_value.to_u64(), 8, false),
+                projections,
+                offset + 1,
+            )
+        },
         (Value::Local(LocalValue::BoolBacking(elements)), Projection::Index(index)) => {
             if index < 0 || index >= elements.len() {
                 Result::Err("aggregate index out of range")
@@ -318,6 +327,16 @@ fn store_projection(
                 )?;
             }
             Result::Ok(local_aggregate(type_id, updated))
+        },
+        (Value::Local(LocalValue::ByteBacking(elements)), Projection::Index(index)) => {
+            if offset + 1 != projections.len() {
+                return Result::Err("place projection does not match stored value")
+            }
+            let (bits, _, _) = integer_bits(value)?;
+            if !elements.set_checked(index, bits.to_u8()) {
+                return Result::Err("aggregate index out of range")
+            }
+            Result::Ok(current)
         },
         (Value::Local(LocalValue::BoolBacking(elements)), Projection::Index(index)) => {
             if index < 0 || index >= elements.len() {
