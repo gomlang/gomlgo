@@ -625,6 +625,8 @@ fn listed_test_package(name: string, imports: Vec[string]) -> GoListPackage {
         module_go_version: "",
         go_files: Vec::new(),
         imports,
+        embed_patterns: Vec::new(),
+        embed_files: Vec::new(),
         overlay: Option::None,
     }
 }
