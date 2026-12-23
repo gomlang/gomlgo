@@ -364,6 +364,7 @@ pub enum InstructionKind {
         target: RegisterId,
         method: go_types::ObjectId,
         receiver: Option[RegisterId],
+        fields: Vec[isize],
     },
     RenewLocal {
         local: LocalId,

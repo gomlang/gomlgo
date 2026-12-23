@@ -78,3 +78,30 @@ fn concrete_method_selection(builder: FunctionBuilder, selection: checker::Selec
         },
     )
 }
+
+fn promoted_interface_method(builder: FunctionBuilder, selection: checker::SelectionFact) -> Result[
+    Option[(go_types::TypeId, Vec[isize])],
+    string,
+] {
+    if selection.index.len() < 2 {
+        return Result::Ok(Option::None)
+    }
+    let fields = receiver_fields(selection.index);
+    let actual = field_path_type(builder, selection_receiver_type(builder, selection), fields)?;
+    if go_types::is_interface(builder.world, actual) {
+        Result::Ok(Option::Some((actual, fields)))
+    } else {
+        Result::Ok(Option::None)
+    }
+}
+
+pub fn receiver_fields(index: Vec[isize]) -> Vec[isize] {
+    if index.len() < 2 {
+        return Vec::new()
+    }
+    let fields: Vec[isize] = Vec::with_capacity(index.len() - 1);
+    for offset in 0..index.len() - 1 {
+        fields.push(index[offset])
+    }
+    fields
+}

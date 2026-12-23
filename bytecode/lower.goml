@@ -1932,6 +1932,20 @@ fn lower_call_target(builder: FunctionBuilder, node: syntax::NodeId) -> Result[C
                 Ok(selection) => {
                     let selection = concrete_method_selection(builder, selection)?;
                     let object = selection.object;
+                    if let Some((actual, fields)) = promoted_interface_method(builder, selection)? {
+                        return Result::Ok(
+                            CallTarget::InterfaceMethod {
+                                method: object,
+                                receiver: lower_receiver_value(
+                                    builder,
+                                    node,
+                                    expression,
+                                    fields,
+                                    actual,
+                                )?,
+                            },
+                        )
+                    }
                     let native_call = if object.value >= 0
                         && object.value < builder.object_native_calls.len() {
                         builder.object_native_calls[object.value]
@@ -2070,10 +2084,7 @@ fn lower_method_receiver(
     if selection_index.is_empty() {
         return Result::Err("method selection has an empty path")
     }
-    let fields: Vec[isize] = Vec::with_capacity(selection_index.len() - 1);
-    for index in 0..selection_index.len() - 1 {
-        fields.push(selection_index[index])
-    }
+    let fields = receiver_fields(selection_index);
     let source_type = node_type(builder, expression)?;
     let actual = field_path_type(builder, source_type, fields)?;
     if go_types::identical(builder.world, actual, expected) {
@@ -2822,14 +2833,32 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                     let target = new_register(builder, node_type(builder, node)?);
                     let type_expression = node_fact(builder, expression)?.type_expr;
                     let selection = concrete_method_selection(builder, selection)?;
-                    if go_types::is_interface(
-                        builder.world,
-                        selection_receiver_type(builder, selection),
-                    ) {
-                        let receiver = if type_expression {
-                            Option::None
+                    let promoted = promoted_interface_method(builder, selection)?;
+                    if promoted.is_some()
+                        || go_types::is_interface(
+                            builder.world,
+                            selection_receiver_type(builder, selection),
+                        ) {
+                        let (receiver, fields) = if type_expression {
+                            (
+                                Option::None,
+                                match promoted {
+                                    Some((_, fields)) => fields,
+                                    None => Vec::new(),
+                                },
+                            )
                         } else {
-                            Option::Some(lower_single_expression(builder, expression)?)
+                            let receiver = match promoted {
+                                Some((actual, fields)) => lower_receiver_value(
+                                    builder,
+                                    node,
+                                    expression,
+                                    fields,
+                                    actual,
+                                )?,
+                                None => lower_single_expression(builder, expression)?,
+                            };
+                            (Option::Some(receiver), Vec::new())
                         };
                         emit(
                             builder,
@@ -2838,6 +2867,7 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
                                 target,
                                 method: selection.object,
                                 receiver,
+                                fields,
                             },
                         )?;
                     } else {

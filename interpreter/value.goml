@@ -517,7 +517,10 @@ pub enum FunctionTarget {
         receiver_type: go_types::TypeId,
         index: Vec[isize],
     },
-    InterfaceMethod(go_types::ObjectId),
+    InterfaceMethod {
+        method: go_types::ObjectId,
+        fields: Vec[isize],
+    },
 }
 
 pub struct FunctionValue {

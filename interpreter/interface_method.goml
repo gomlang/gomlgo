@@ -3,9 +3,12 @@ package interpreter;
 use gomlgo::bytecode;
 use gomlgo::types as go_types;
 
-struct InterfaceMethod {
-    function: bytecode::FunctionId,
-    index: Vec[isize],
+enum InterfaceMethod {
+    Direct {
+        function: bytecode::FunctionId,
+        index: Vec[isize],
+    },
+    Promoted(Vec[isize]),
 }
 
 fn interface_method_function(program: bytecode::BytecodeProgram, object: go_types::ObjectId) -> Option[
@@ -43,49 +46,106 @@ fn interface_method_function(program: bytecode::BytecodeProgram, object: go_type
     Option::None
 }
 
-fn interface_method_arguments(
+fn resolve_interface_method(
     state: VmState,
     method: go_types::ObjectId,
-    receiver: Value,
-    arguments: Vec[Value],
-    first_argument: isize,
-) -> Result[(bytecode::FunctionId, Vec[Value]), string] {
-    let (dynamic_type, value) = dynamic_method_receiver(receiver)?;
-    let key = (method.value, dynamic_type.value);
-    let target = match state.interface_methods[key] {
-        Some(target) => target,
-        None => {
-            let world = state.program.world;
-            let method = go_types::get_object(world, method).ok_or("invalid interface method")?;
-            let selection = go_types::lookup_field_or_method(world, dynamic_type, true, method.name).ok_or(
-                "dynamic interface method was not found",
-            )?;
-            let Some(function) = interface_method_function(state.program, selection.object) else {
-                return Result::Err(
-                    "dynamic interface method " + method.name + " on "
-                        + go_types::format_type(world, dynamic_type)
-                        + " has no interpreted body",
-                )
-            };
-            let target = InterfaceMethod { function, index: selection.index };
-            state.interface_methods[key] = target;
-            target
-        },
-    };
-    let values = Vec::with_capacity(arguments.len() - first_argument + 1);
-    values.push(
-        method_expression_receiver(
-            state,
-            state.program.functions[target.function.value],
-            value,
-            dynamic_type,
-            target.index,
-        )?,
-    );
-    for index in first_argument..arguments.len() {
-        values.push(arguments[index])
+    dynamic_type: go_types::TypeId,
+) -> Result[InterfaceMethod, string] {
+    let world = state.program.world;
+    let method = go_types::get_object(world, method).ok_or("invalid interface method")?;
+    let selection = go_types::lookup_field_or_method(world, dynamic_type, true, method.name).ok_or(
+        "dynamic interface method was not found",
+    )?;
+    if selection.index.len() > 1 {
+        let fields = bytecode::receiver_fields(selection.index);
+        let actual = method_field_path_type(world, dynamic_type, fields)?;
+        if go_types::is_interface(world, actual) {
+            return Result::Ok(InterfaceMethod::Promoted(fields))
+        }
     }
-    Result::Ok((target.function, values))
+    let Some(function) = interface_method_function(state.program, selection.object) else {
+        return Result::Err(
+            "dynamic interface method " + method.name + " on "
+                + go_types::format_type(world, dynamic_type)
+                + " has no interpreted body",
+        )
+    };
+    Result::Ok(InterfaceMethod::Direct { function, index: selection.index })
+}
+
+fn interface_invocation(
+    state: VmState,
+    call: PreparedCall,
+    method: go_types::ObjectId,
+    receiver: Value,
+    first_argument: isize,
+) -> Result[ResolvedCall, string] {
+    let mut current = receiver;
+    let mut depth = 0;
+    loop {
+        if let Some(target) = native_interface_method_target(state, method, current) {
+            let arguments = if first_argument == 0 {
+                call.arguments
+            } else {
+                let values: Vec[Value] = Vec::with_capacity(call.arguments.len() - first_argument);
+                for index in first_argument..call.arguments.len() {
+                    values.push(call.arguments[index])
+                }
+                values
+            };
+            return Result::Ok(
+                ResolvedCall::Direct(
+                    PreparedCall {
+                        target: PreparedTarget::Dynamic(target),
+                        arguments,
+                        variadic: call.variadic,
+                        location: call.location,
+                    },
+                ),
+            )
+        }
+        let (dynamic_type, value) = dynamic_method_receiver(current)?;
+        let key = (method.value, dynamic_type.value);
+        let target = match state.interface_methods[key] {
+            Some(target) => target,
+            None => {
+                let target = resolve_interface_method(state, method, dynamic_type)?;
+                state.interface_methods[key] = target;
+                target
+            },
+        };
+        match target {
+            InterfaceMethod::Direct { function, index } => {
+                let receiver = method_expression_receiver(
+                    state,
+                    state.program.functions[function.value],
+                    value,
+                    dynamic_type,
+                    index,
+                )?;
+                return Result::Ok(
+                    ResolvedCall::Bytecode(
+                        BytecodeInvocation {
+                            function,
+                            arguments: invocation_arguments(
+                                receiver,
+                                call.arguments,
+                                first_argument,
+                            ),
+                            captures: state.empty_captures,
+                        },
+                    ),
+                )
+            },
+            InterfaceMethod::Promoted(fields) => {
+                depth += 1;
+                if depth >= state.config.max_call_depth {
+                    return Result::Err("maximum call depth exceeded")
+                }
+                current = aggregate_element(state, value, fields, 0)?;
+            },
+        }
+    }
 }
 
 fn nil_value_method_message(world: go_types::World, receiver: go_types::TypeId, method: string) -> string {

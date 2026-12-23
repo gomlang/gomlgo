@@ -5,12 +5,6 @@ use gomlgo::types as go_types;
 use std::collections;
 use std::math::bits as math_bits;
 
-struct ScheduledInvocation {
-    function: bytecode::FunctionId,
-    arguments: Vec[Value],
-    captures: Vec[CellId],
-}
-
 struct ScheduledFrame {
     frame: Frame,
     instruction: Ref[isize],
@@ -151,7 +145,7 @@ fn new_scheduler(state: VmState) -> Scheduler {
 
 fn scheduled_frame(
     state: VmState,
-    invocation: ScheduledInvocation,
+    invocation: BytecodeInvocation,
     results: Vec[bytecode::RegisterId],
     recover_state: Option[PanicState],
     deferred: bool,
@@ -193,7 +187,7 @@ fn start_next_entry(scheduler: Scheduler, goroutine: ScheduledGoroutine) -> Resu
         goroutine.frames.push(
             scheduled_frame(
                 scheduler.state,
-                ScheduledInvocation {
+                BytecodeInvocation {
                     function: scheduler.entries[index],
                     arguments: Vec::new(),
                     captures: Vec::new(),
@@ -229,128 +223,6 @@ fn scheduled_top_index(goroutine: ScheduledGoroutine) -> Result[isize, string] {
         Result::Err("goroutine has no frame")
     } else {
         Result::Ok(goroutine.frames.len() - 1)
-    }
-}
-
-fn append_invocation_arguments(receiver: Value, arguments: Vec[Value]) -> Vec[Value] {
-    let result = Vec::from_array([receiver]);
-    for argument in arguments {
-        result.push(argument)
-    }
-    result
-}
-
-fn scheduled_interface_invocation(
-    state: VmState,
-    method: go_types::ObjectId,
-    receiver: Value,
-    arguments: Vec[Value],
-    first_argument: isize,
-) -> Result[ScheduledInvocation, string] {
-    let (function, values) = interface_method_arguments(
-        state,
-        method,
-        receiver,
-        arguments,
-        first_argument,
-    )?;
-    Result::Ok(ScheduledInvocation { function, arguments: values, captures: Vec::new() })
-}
-
-fn scheduled_call(state: VmState, call: PreparedCall) -> Result[Option[ScheduledInvocation], string] {
-    match call.target {
-        PreparedTarget::Static(function) => Result::Ok(
-            Option::Some(
-                ScheduledInvocation { function, arguments: call.arguments, captures: Vec::new() },
-            ),
-        ),
-        PreparedTarget::Method { function, receiver } => Result::Ok(
-            Option::Some(
-                ScheduledInvocation {
-                    function,
-                    arguments: append_invocation_arguments(receiver, call.arguments),
-                    captures: Vec::new(),
-                },
-            ),
-        ),
-        PreparedTarget::InterfaceMethod { method, receiver } => Result::Ok(
-            Option::Some(
-                scheduled_interface_invocation(state, method, receiver, call.arguments, 0)?,
-            ),
-        ),
-        PreparedTarget::Dynamic(target) => match target {
-            Value::Host { type_id: _, value: _ } => Result::Ok(Option::None),
-            Value::Local(LocalValue::Function(Some(value))) => match value.target {
-                FunctionTarget::Bytecode(function) => {
-                    let arguments = match value.receiver {
-                        Some(receiver) => append_invocation_arguments(
-                            receiver.get(),
-                            call.arguments,
-                        ),
-                        None => call.arguments,
-                    };
-                    Result::Ok(
-                        Option::Some(
-                            ScheduledInvocation { function, arguments, captures: value.captures },
-                        ),
-                    )
-                },
-                FunctionTarget::MethodExpression { function, receiver_type, index } => {
-                    if call.arguments.is_empty() {
-                        return Result::Err("method expression call has no receiver")
-                    }
-                    let arguments = Vec::from_array(
-                        [
-                            method_expression_receiver(
-                                state,
-                                state.program.functions[function.value],
-                                call.arguments[0],
-                                receiver_type,
-                                index,
-                            )?,
-                        ],
-                    );
-                    for index in 1..call.arguments.len() {
-                        arguments.push(call.arguments[index])
-                    }
-                    Result::Ok(
-                        Option::Some(
-                            ScheduledInvocation { function, arguments, captures: value.captures },
-                        ),
-                    )
-                },
-                FunctionTarget::InterfaceMethod(method) => {
-                    let receiver = match value.receiver {
-                        Some(receiver) => receiver.get(),
-                        None => if call.arguments.is_empty() {
-                            return Result::Err("interface method expression call has no receiver")
-                        } else {
-                            call.arguments[0]
-                        },
-                    };
-                    Result::Ok(
-                        Option::Some(
-                            scheduled_interface_invocation(
-                                state,
-                                method,
-                                receiver,
-                                call.arguments,
-                                if value.receiver.is_some() {
-                                    0
-                                } else {
-                                    1
-                                },
-                            )?,
-                        ),
-                    )
-                },
-            },
-            Value::Local(LocalValue::Function(None)) => Result::Err("call of nil function"),
-            _ => Result::Err("dynamic call target is not a function"),
-        },
-        PreparedTarget::Native(_) | PreparedTarget::Panic(_) | PreparedTarget::Builtin(_) => Result::Ok(
-            Option::None,
-        ),
     }
 }
 
@@ -839,9 +711,9 @@ fn start_native_callback(
         entry.blocks[entry.entry.value].terminator.location,
     );
     let call = PreparedCall { target, arguments, variadic: false, location };
-    let invocation = scheduled_call(scheduler.state, call)?.ok_or(
-        "native callback target is not interpreted",
-    )?;
+    let ResolvedCall::Bytecode(invocation) = resolve_call(scheduler.state, call)? else {
+        return Result::Err("native callback target is not interpreted")
+    };
     check_goroutine_limit(scheduler)?;
     let goroutine = ScheduledGoroutine {
         frames: Vec::new(),
@@ -1356,8 +1228,8 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
             return complete_scheduled_frame(scheduler, goroutine_index, outcome)
         }
         let call = scheduled.frame.deferred.pop().ok_or("deferred call stack is empty")?;
-        match scheduled_call(scheduler.state, call) {
-            Ok(Some(invocation)) => {
+        match resolve_call(scheduler.state, call) {
+            Ok(ResolvedCall::Bytecode(invocation)) => {
                 if goroutine.frames.len() >= scheduler.state.config.max_call_depth {
                     scheduler.state.location.set(call.location);
                     return Result::Err("maximum call depth exceeded")
@@ -1373,7 +1245,7 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
                 );
                 return Result::Ok(Option::None)
             },
-            Ok(None) => {
+            Ok(ResolvedCall::Direct(call)) => {
                 match call.target {
                     PreparedTarget::Native(_) | PreparedTarget::Dynamic(Value::Host { .. }) => {
                         start_scheduled_native_call(
@@ -1469,7 +1341,7 @@ fn add_scheduled_goroutine(scheduler: Scheduler, goroutine: ScheduledGoroutine) 
     scheduler.goroutines.push(goroutine)
 }
 
-fn spawn_scheduled(scheduler: Scheduler, invocation: ScheduledInvocation) -> Result[(), string] {
+fn spawn_scheduled(scheduler: Scheduler, invocation: BytecodeInvocation) -> Result[(), string] {
     check_goroutine_limit(scheduler)?;
     let goroutine = ScheduledGoroutine {
         frames: Vec::new(),
@@ -1744,30 +1616,8 @@ fn execute_scheduled_instruction(
                     message,
                 ),
             };
-            match prepared.target {
-                PreparedTarget::Native(_) | PreparedTarget::Dynamic(Value::Host { .. }) => {
-                    if !use_step(
-                        scheduler.state,
-                        frame_location(scheduled.frame, instruction.location),
-                    ) {
-                        return Result::Err("instruction limit exceeded")
-                    }
-                    start_scheduled_native_call(
-                        scheduler,
-                        goroutine_index,
-                        prepared,
-                        Option::Some(scheduled),
-                        results,
-                        false,
-                    )?;
-                    advance_scheduled(scheduled);
-                    scheduled.waiting.set(true);
-                    return Result::Ok(Option::None)
-                },
-                _ => {},
-            }
-            match scheduled_call(scheduler.state, prepared) {
-                Ok(Some(invocation)) => {
+            match resolve_call(scheduler.state, prepared) {
+                Ok(ResolvedCall::Bytecode(invocation)) => {
                     if !use_step(
                         scheduler.state,
                         frame_location(scheduled.frame, instruction.location),
@@ -1783,12 +1633,33 @@ fn execute_scheduled_instruction(
                     );
                     Result::Ok(Option::None)
                 },
-                Ok(None) => finish_scheduled_instruction(
-                    scheduler,
-                    goroutine_index,
-                    scheduled,
-                    execute_instruction(scheduler.state, scheduled.frame, instruction),
-                ),
+                Ok(ResolvedCall::Direct(prepared)) => match prepared.target {
+                    PreparedTarget::Native(_) | PreparedTarget::Dynamic(Value::Host { .. }) => {
+                        if !use_step(
+                            scheduler.state,
+                            frame_location(scheduled.frame, instruction.location),
+                        ) {
+                            return Result::Err("instruction limit exceeded")
+                        }
+                        start_scheduled_native_call(
+                            scheduler,
+                            goroutine_index,
+                            prepared,
+                            Option::Some(scheduled),
+                            results,
+                            false,
+                        )?;
+                        advance_scheduled(scheduled);
+                        scheduled.waiting.set(true);
+                        return Result::Ok(Option::None)
+                    },
+                    _ => finish_scheduled_instruction(
+                        scheduler,
+                        goroutine_index,
+                        scheduled,
+                        execute_instruction(scheduler.state, scheduled.frame, instruction),
+                    ),
+                },
                 Err(message) => failed_scheduled_call(
                     scheduler,
                     goroutine_index,
@@ -1819,9 +1690,9 @@ fn execute_scheduled_instruction(
                     instruction_failure(scheduler.state, message),
                 ),
             };
-            match scheduled_call(scheduler.state, prepared)? {
-                Some(invocation) => spawn_scheduled(scheduler, invocation)?,
-                None => spawn_scheduled_call(scheduler, scheduled.frame, prepared)?,
+            match resolve_call(scheduler.state, prepared)? {
+                ResolvedCall::Bytecode(invocation) => spawn_scheduled(scheduler, invocation)?,
+                ResolvedCall::Direct(call) => spawn_scheduled_call(scheduler, scheduled.frame, call)?,
             }
             advance_scheduled(scheduled);
             Result::Ok(Option::None)

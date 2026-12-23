@@ -1706,8 +1706,17 @@ fn check_instruction(
                 )
             }
         },
-        InstructionKind::MakeInterfaceMethodValue { target, method, receiver } => {
+        InstructionKind::MakeInterfaceMethodValue { target, method, receiver, fields } => {
             check_register(function, diagnostics, block, instruction, target);
+            if receiver.is_some() && !fields.is_empty() {
+                report(
+                    diagnostics,
+                    Option::Some(function.id),
+                    Option::Some(block),
+                    instruction,
+                    "bound interface method receiver has a pending field selection",
+                )
+            }
             if let Some(value) = receiver {
                 check_register(function, diagnostics, block, instruction, value)
             }

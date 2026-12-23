@@ -1,0 +1,114 @@
+package interpreter;
+
+use gomlgo::bytecode;
+
+struct BytecodeInvocation {
+    function: bytecode::FunctionId,
+    arguments: Vec[Value],
+    captures: Vec[CellId],
+}
+
+enum ResolvedCall {
+    Bytecode(BytecodeInvocation),
+    Direct(PreparedCall),
+}
+
+fn invocation_arguments(receiver: Value, arguments: Vec[Value], first_argument: isize) -> Vec[Value] {
+    let result: Vec[Value] = Vec::with_capacity(arguments.len() - first_argument + 1);
+    result.push(receiver);
+    for index in first_argument..arguments.len() {
+        result.push(arguments[index])
+    }
+    result
+}
+
+fn resolve_call(state: VmState, call: PreparedCall) -> Result[ResolvedCall, string] {
+    match call.target {
+        PreparedTarget::Static(function) => Result::Ok(
+            ResolvedCall::Bytecode(
+                BytecodeInvocation {
+                    function,
+                    arguments: call.arguments,
+                    captures: state.empty_captures,
+                },
+            ),
+        ),
+        PreparedTarget::Method { function, receiver } => Result::Ok(
+            ResolvedCall::Bytecode(
+                BytecodeInvocation {
+                    function,
+                    arguments: invocation_arguments(receiver, call.arguments, 0),
+                    captures: state.empty_captures,
+                },
+            ),
+        ),
+        PreparedTarget::InterfaceMethod { method, receiver } => interface_invocation(
+            state,
+            call,
+            method,
+            receiver,
+            0,
+        ),
+        PreparedTarget::Dynamic(target) => match target {
+            Value::Host { .. } => Result::Ok(ResolvedCall::Direct(call)),
+            Value::Local(LocalValue::Function(Some(value))) => match value.target {
+                FunctionTarget::Bytecode(function) => {
+                    let arguments = match value.receiver {
+                        Some(receiver) => invocation_arguments(receiver.get(), call.arguments, 0),
+                        None => call.arguments,
+                    };
+                    Result::Ok(
+                        ResolvedCall::Bytecode(
+                            BytecodeInvocation { function, arguments, captures: value.captures },
+                        ),
+                    )
+                },
+                FunctionTarget::MethodExpression { function, receiver_type, index } => {
+                    if call.arguments.is_empty() {
+                        return Result::Err("method expression call has no receiver")
+                    }
+                    let receiver = method_expression_receiver(
+                        state,
+                        state.program.functions[function.value],
+                        call.arguments[0],
+                        receiver_type,
+                        index,
+                    )?;
+                    Result::Ok(
+                        ResolvedCall::Bytecode(
+                            BytecodeInvocation {
+                                function,
+                                arguments: invocation_arguments(receiver, call.arguments, 1),
+                                captures: value.captures,
+                            },
+                        ),
+                    )
+                },
+                FunctionTarget::InterfaceMethod { method, fields } => {
+                    let (receiver, first_argument) = match value.receiver {
+                        Some(receiver) => (receiver.get(), 0),
+                        None => {
+                            if call.arguments.is_empty() {
+                                return Result::Err(
+                                    "interface method expression call has no receiver",
+                                )
+                            }
+                            let receiver = if fields.is_empty() {
+                                call.arguments[0]
+                            } else {
+                                aggregate_element(state, call.arguments[0], fields, 0)?
+                            };
+                            (receiver, 1)
+                        },
+                    };
+                    interface_invocation(state, call, method, receiver, first_argument)
+                },
+            },
+            Value::Local(LocalValue::Function(None)) => Result::Err("call of nil function"),
+            _ => Result::Err("dynamic call target is not a function"),
+        },
+        PreparedTarget::Native(_) | PreparedTarget::Panic(_) | PreparedTarget::Builtin(_) => Result::Ok(
+            ResolvedCall::Direct(call),
+        ),
+    }
+}

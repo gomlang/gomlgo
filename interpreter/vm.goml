@@ -5858,28 +5858,19 @@ fn invoke_native(state: VmState, id: bytecode::NativeCallId, arguments: Vec[Valu
 fn native_interface_method_target(state: VmState, method: go_types::ObjectId, receiver: Value) -> Option[
     Value,
 ] {
-    let method_object = state.program.world.objects[method.value];
-    match receiver {
-        Value::Interface { static_type: _, dynamic_type: Some(_), value: Some(value) } => match value.get() {
-            Value::Host { type_id: _, value } => {
-                let function = native_method_value(value, method_object.name);
-                if native_host_value_valid(function) {
-                    Option::Some(Value::Host { type_id: method_object.type_id, value: function })
-                } else {
-                    Option::None
-                }
-            },
-            _ => Option::None,
-        },
-        Value::Host { type_id: _, value } => {
-            let function = native_method_value(value, method_object.name);
-            if native_host_value_valid(function) {
-                Option::Some(Value::Host { type_id: method_object.type_id, value: function })
-            } else {
-                Option::None
-            }
-        },
-        _ => Option::None,
+    let receiver = match receiver {
+        Value::Interface { dynamic_type: Some(_), value: Some(value), .. } => value.get(),
+        _ => receiver,
+    };
+    let Value::Host { value, .. } = receiver else {
+        return Option::None
+    };
+    let method = go_types::get_object(state.program.world, method)?;
+    let function = native_method_value(value, method.name);
+    if native_host_value_valid(function) {
+        Option::Some(Value::Host { type_id: method.type_id, value: function })
+    } else {
+        Option::None
     }
 }
 
@@ -5941,44 +5932,11 @@ fn prepare_call_target(
         bytecode::CallTarget::Method { function, receiver } => {
             PreparedTarget::Method { function, receiver: register(frame, receiver)? }
         },
-        bytecode::CallTarget::InterfaceMethod { method, receiver } => {
-            let receiver = interface_method_receiver(frame, receiver)?;
-            match native_interface_method_target(state, method, receiver) {
-                Some(target) => PreparedTarget::Dynamic(target),
-                None => PreparedTarget::InterfaceMethod { method, receiver },
-            }
+        bytecode::CallTarget::InterfaceMethod { method, receiver } => PreparedTarget::InterfaceMethod {
+            method,
+            receiver: interface_method_receiver(frame, receiver)?,
         },
-        bytecode::CallTarget::Dynamic(target) => {
-            let target = register(frame, target)?;
-            match target {
-                Value::Local(LocalValue::Function(Some(function))) => match function.target {
-                    FunctionTarget::InterfaceMethod(method) => {
-                        let (receiver, first_argument) = match function.receiver {
-                            Some(receiver) => (receiver.get(), 0),
-                            None => if values.is_empty() {
-                                return Result::Err(
-                                    "interface method expression call has no receiver",
-                                )
-                            } else {
-                                (values[0], 1)
-                            },
-                        };
-                        match native_interface_method_target(state, method, receiver) {
-                            Some(target) => {
-                                if first_argument != 0 {
-                                    let _ = values.remove(0);
-                                }
-                                return Result::Ok(PreparedTarget::Dynamic(target))
-                            },
-                            None => {},
-                        }
-                    },
-                    _ => {},
-                },
-                _ => {},
-            }
-            PreparedTarget::Dynamic(target)
-        },
+        bytecode::CallTarget::Dynamic(target) => PreparedTarget::Dynamic(register(frame, target)?),
         bytecode::CallTarget::Native(value) => PreparedTarget::Native(value),
         bytecode::CallTarget::NativeMethod { call, receiver } => {
             values.insert(0, register(frame, receiver)?);
@@ -6003,135 +5961,23 @@ fn invoke_prepared(
     call: PreparedCall,
     recover_state: Option[PanicState],
 ) -> Result[InvocationOutcome, string] {
-    match call.target {
-        PreparedTarget::Static(function) => execute_function(
+    let call = match resolve_call(state, call)? {
+        ResolvedCall::Bytecode(invocation) => return execute_function(
             state,
-            function,
-            call.arguments,
-            state.empty_captures,
+            invocation.function,
+            invocation.arguments,
+            invocation.captures,
             Option::Some(call.location),
             recover_state,
         ),
-        PreparedTarget::Method { function, receiver } => {
-            let arguments = Vec::from_array([receiver]);
-            for argument in call.arguments {
-                arguments.push(argument)
-            }
-            execute_function(
-                state,
-                function,
-                arguments,
-                state.empty_captures,
-                Option::Some(call.location),
-                recover_state,
-            )
-        },
-        PreparedTarget::InterfaceMethod { method, receiver } => {
-            let (function, arguments) = interface_method_arguments(
-                state,
-                method,
-                receiver,
-                call.arguments,
-                0,
-            )?;
-            execute_function(
-                state,
-                function,
-                arguments,
-                state.empty_captures,
-                Option::Some(call.location),
-                recover_state,
-            )
-        },
-        PreparedTarget::Dynamic(target) => match target {
-            Value::Host { type_id, value } => {
-                let native = dynamic_native_prepared(state, value, type_id, call.variadic)?;
-                let invocation = prepare_native_value_invocation(state, native, call.arguments)?;
-                run_native_invocation(invocation.value as dyn HostValueMarker);
-                finish_native_value_invocation(state, native, invocation)
-            },
-            Value::Local(LocalValue::Function(Some(value))) => match value.target {
-                FunctionTarget::Bytecode(function) => {
-                    let arguments = match value.receiver {
-                        Some(receiver) => {
-                            let result = Vec::from_array([receiver.get()]);
-                            for argument in call.arguments {
-                                result.push(argument)
-                            }
-                            result
-                        },
-                        None => call.arguments,
-                    };
-                    execute_function(
-                        state,
-                        function,
-                        arguments,
-                        value.captures,
-                        Option::Some(call.location),
-                        recover_state,
-                    )
-                },
-                FunctionTarget::MethodExpression { function, receiver_type, index } => {
-                    if call.arguments.is_empty() {
-                        return Result::Err("method expression call has no receiver")
-                    }
-                    let function_value = state.program.functions[function.value];
-                    let arguments = Vec::from_array(
-                        [
-                            method_expression_receiver(
-                                state,
-                                function_value,
-                                call.arguments[0],
-                                receiver_type,
-                                index,
-                            )?,
-                        ],
-                    );
-                    for index in 1..call.arguments.len() {
-                        arguments.push(call.arguments[index])
-                    }
-                    execute_function(
-                        state,
-                        function,
-                        arguments,
-                        value.captures,
-                        Option::Some(call.location),
-                        recover_state,
-                    )
-                },
-                FunctionTarget::InterfaceMethod(method) => {
-                    let receiver = match value.receiver {
-                        Some(receiver) => receiver.get(),
-                        None => if call.arguments.is_empty() {
-                            return Result::Err("interface method expression call has no receiver")
-                        } else {
-                            call.arguments[0]
-                        },
-                    };
-                    let first_argument = if value.receiver.is_some() {
-                        0
-                    } else {
-                        1
-                    };
-                    let (function, arguments) = interface_method_arguments(
-                        state,
-                        method,
-                        receiver,
-                        call.arguments,
-                        first_argument,
-                    )?;
-                    execute_function(
-                        state,
-                        function,
-                        arguments,
-                        state.empty_captures,
-                        Option::Some(call.location),
-                        recover_state,
-                    )
-                },
-            },
-            Value::Local(LocalValue::Function(None)) => Result::Err("call of nil function"),
-            _ => Result::Err("dynamic call target is not a function"),
+        ResolvedCall::Direct(call) => call,
+    };
+    match call.target {
+        PreparedTarget::Dynamic(Value::Host { type_id, value }) => {
+            let native = dynamic_native_prepared(state, value, type_id, call.variadic)?;
+            let invocation = prepare_native_value_invocation(state, native, call.arguments)?;
+            run_native_invocation(invocation.value as dyn HostValueMarker);
+            finish_native_value_invocation(state, native, invocation)
         },
         PreparedTarget::Panic(type_id) => Result::Ok(
             InvocationOutcome::Panicked(new_panic_payload(state, call.arguments[0], type_id)),
@@ -6145,6 +5991,7 @@ fn invoke_prepared(
             Result::Ok(InvocationOutcome::Returned(Vec::new()))
         },
         PreparedTarget::Native(id) => invoke_native(state, id, call.arguments),
+        _ => Result::Err("unresolved invocation target"),
     }
 }
 
@@ -6737,7 +6584,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 ),
             ),
         ),
-        bytecode::InstructionKind::MakeInterfaceMethodValue { target, method, receiver } => {
+        bytecode::InstructionKind::MakeInterfaceMethodValue { target, method, receiver, fields } => {
             let receiver = match receiver {
                 Some(value) => {
                     let receiver = interface_method_receiver(frame, value)?;
@@ -6757,7 +6604,7 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                         LocalValue::Function(
                             Option::Some(
                                 FunctionValue {
-                                    target: FunctionTarget::InterfaceMethod(method),
+                                    target: FunctionTarget::InterfaceMethod { method, fields },
                                     captures: Vec::new(),
                                     receiver,
                                 },
@@ -8902,12 +8749,12 @@ fn method_expression_receiver(
     if index.is_empty() || function.parameters.is_empty() {
         return Result::Err("method expression has an invalid call shape")
     }
-    let fields: Vec[isize] = Vec::with_capacity(index.len() - 1);
-    for offset in 0..index.len() - 1 {
-        fields.push(index[offset])
-    }
-    let actual = method_field_path_type(state.program.world, receiver_type, fields)?;
     let expected = function.locals[function.parameters[0].value].type_id;
+    if index.len() == 1 && expected.value == receiver_type.value {
+        return Result::Ok(copy_value(receiver))
+    }
+    let fields = bytecode::receiver_fields(index);
+    let actual = method_field_path_type(state.program.world, receiver_type, fields)?;
     if go_types::identical(state.program.world, actual, expected) {
         return aggregate_element(state, receiver, fields, 0)
     }
