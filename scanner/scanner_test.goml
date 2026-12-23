@@ -246,6 +246,9 @@ fn brace_cursor_matches_lexical_boundaries_and_diagnostics() -> () {
         bytes::Bytes::from_string("F(α2, name٤2) { if x { f('}', \"{\", `}`) }; // }\n /* { */ }\n"),
         bytes::Bytes::from_string("{ 0b2; .0e+; \"bad\\q\"; /*line file.go:0*/ x /* {\n} */ y }\n"),
         bytes::Bytes::from_string("{ if x { y = 1 } /* }"),
+        bytes::Bytes::from_string("{ a.b2._c٤5 + _2π3; f(xs...); z := .5e+4; arr[0b2] }"),
+        bytes::Bytes::from_string("{ _9 = 1; _9.α = ٤x; _9...0xg; a / b; c <<= d }"),
+        bytes::Bytes::from_string("{ " + "a.long_field2 += _n; ".repeat(512) + "0x; { x() } }"),
         bytes::Bytes::from_vec(Vec::from_array([b'{', b'x', 0, 255, b'}', b'\n'])),
     ] {
         let expected = scan_bytes(source);

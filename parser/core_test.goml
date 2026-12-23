@@ -54,3 +54,27 @@ fn peek_preserves_fuel_across_stream_refills() -> () {
     testing::assert_eq(advance(parser).literal, "y");
     testing::assert(at(parser, token::Kind::Semicolon))
 }
+
+#[test]
+fn streamed_cursor_preserves_lookahead_while_reusing_tokens() -> () {
+    let mut source = "";
+    for index in 0..(TOKEN_WINDOW * 3) {
+        source = source + f"name{index} ";
+    }
+    let source = bytes::Bytes::from_string(source);
+    for skip in[false, true] {
+        let parser = parser_new_with_mode(source, false, skip);
+        testing::assert_eq(advance(parser).literal, "name0");
+        testing::assert_eq(cursor_position(parser), 1);
+        testing::assert_eq(parser.tokens.len(), 1);
+        let last = TOKEN_WINDOW * 2 - 1;
+        testing::assert_eq(nth(parser, last - 1).literal, f"name{last}");
+        for index in 1..(TOKEN_WINDOW * 3) {
+            testing::assert_eq(cursor_position(parser), index);
+            testing::assert_eq(advance(parser).literal, f"name{index}")
+        }
+        testing::assert(advance(parser).synthetic);
+        testing::assert(eof(parser));
+        testing::assert(parser.diagnostics.is_empty())
+    }
+}
