@@ -677,34 +677,21 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
                 },
             )
         },
-        (
+        (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Slice(slice))) | (
+            Value::Local(LocalValue::Slice(slice)),
             Value::Local(LocalValue::Pointer(None)),
-            Value::Local(LocalValue::Slice(SliceValue {
-                element_type: _,
-                backing: None,
-                offset: _,
-                length: _,
-                capacity: _,
-            })),
-        ) | (
-            Value::Local(LocalValue::Slice(SliceValue {
-                element_type: _,
-                backing: None,
-                offset: _,
-                length: _,
-                capacity: _,
-            })),
+        ) => Result::Ok(slice.backing.is_none()),
+        (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Map(id))) | (
+            Value::Local(LocalValue::Map(id)),
             Value::Local(LocalValue::Pointer(None)),
-        ) | (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Map(- 1))) | (
-            Value::Local(LocalValue::Map(- 1)),
+        ) | (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Channel(id))) | (
+            Value::Local(LocalValue::Channel(id)),
             Value::Local(LocalValue::Pointer(None)),
-        ) | (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Channel(- 1))) | (
-            Value::Local(LocalValue::Channel(- 1)),
+        ) => Result::Ok(id < 0),
+        (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Function(function))) | (
+            Value::Local(LocalValue::Function(function)),
             Value::Local(LocalValue::Pointer(None)),
-        ) | (Value::Local(LocalValue::Pointer(None)), Value::Local(LocalValue::Function(None))) | (
-            Value::Local(LocalValue::Function(None)),
-            Value::Local(LocalValue::Pointer(None)),
-        ) => Result::Ok(true),
+        ) => Result::Ok(function.is_none()),
         (Value::Local(LocalValue::Map(left)), Value::Local(LocalValue::Map(right))) => {
             Result::Ok(left == right)
         },
