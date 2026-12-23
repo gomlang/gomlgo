@@ -1044,3 +1044,59 @@ fn recovers_call_boundaries_after_selectors_and_variadic_arguments() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn preserves_comment_attachments_across_token_windows() -> () {
+    for count in 0..TOKEN_WINDOW {
+        let source = "//go:build go1.26\n\npackage p\n" + "const x = 0\n".repeat(count)
+            + "var y int; // trailing\r\n/* next */\r\nvar z int\n";
+        let parser = parser_new(bytes::Bytes::from_string(source));
+        let file = parse_file_node(parser);
+        let declarations = ast::get_nodes(file, "decls");
+        testing::assert_eq(declarations.len(), count + 2);
+        let spec = ast::get_nodes(declarations[count], "specs")[0];
+        testing::assert(ast::get_node(spec, "comment").is_some());
+        testing::assert(ast::get_node(declarations[count + 1], "doc").is_some());
+        testing::assert_eq(ast::get_nodes(file, "comments").len(), 3);
+        testing::assert_eq(ast::get_string(file, "go_version").unwrap_or(""), "go1.26");
+        testing::assert(parser.tokens.len() <= TOKEN_WINDOW * 2)
+    }
+}
+
+#[test]
+fn drains_comments_and_lexical_errors_after_a_malformed_header() -> () {
+    let prefix = "broken\n" + "var x int // trailing\n".repeat(TOKEN_WINDOW * 3);
+    let parser = parser_new(bytes::Bytes::from_string(prefix + "/* unfinished"));
+    let file = parse_file_node(parser);
+    testing::assert_eq(ast::get_nodes(file, "comments").len(), TOKEN_WINDOW * 3 + 1);
+    testing::assert(ast::get_nodes(file, "decls").is_empty());
+    testing::assert(parser.tokens.len() <= TOKEN_WINDOW * 2);
+    let parsed = result(parser, Option::Some(file));
+    let last = parsed.diagnostics[parsed.diagnostics.len() - 1];
+    testing::assert_eq(last.message, "comment not terminated");
+    testing::assert_eq(last.offset, prefix.byte_len())
+}
+
+#[test]
+fn retains_incomplete_literal_flags_when_lexical_errors_fill_the_limit() -> () {
+    let source = bytes::Bytes::from_string(
+        "package p\nvar _ = []int{x = 1}\nvar _ = []int{y = 2}\nvar _ = []int{z = 3}\n//",
+    );
+    for _ in 0..DIAGNOSTIC_LIMIT {
+        source.push(0)
+    }
+    let result = parse_file_bytes(source);
+    testing::assert_eq(result.diagnostics.len(), DIAGNOSTIC_LIMIT + 1);
+    testing::assert_eq(result.diagnostics[0].message, "too many parser diagnostics");
+    let file = testing::expect_some(result.root, "missing file");
+    let declarations = ast::get_nodes(file, "decls");
+    testing::assert_eq(declarations.len(), 3);
+    for index in 0..declarations.len() {
+        let spec = ast::get_nodes(declarations[index], "specs")[0];
+        let literal = ast::get_nodes(spec, "values")[0];
+        match ast::get_field(literal, "incomplete").value {
+            ast::Value::Bool(incomplete) => testing::assert_eq(incomplete, index == 0),
+            _ => testing::fail("missing incomplete flag"),
+        }
+    }
+}
