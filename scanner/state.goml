@@ -11,8 +11,16 @@ const BOM: i32 = 0xfeff;
 
 const RUNE_ERROR: i32 = 0xfffd;
 
+const INITIAL_TOKEN_LIMIT: isize = 2048;
+
 #[go_ffi("unicode", "IsDigit")]
 extern fn go_is_digit(value: char) -> bool;
+
+#[go_ffi("unicode/utf8", "Valid")]
+extern fn valid_utf8(value: Slice[byte]) -> bool;
+
+#[go_ffi("gomlgo/rawstring", "FromBytes")]
+extern fn string_from_bytes(value: Slice[byte]) -> string;
 
 pub struct ScanResult {
     pub tokens: Vec[gomlgo::token::Token],
@@ -103,24 +111,26 @@ fn codepoint_text(value: i32) -> string {
     }
 }
 
-fn source_text(source: Vec[byte], start: isize, end: isize) -> string {
-    let values: Vec[byte] = Vec::with_capacity(end - start);
-    for index in start..end {
-        values.push(source[index])
-    }
-    let (valid, result) = string_from_utf8(values);
-    if valid {
-        result
+fn utf8_text(values: Slice[byte]) -> Option[string] {
+    if valid_utf8(values) {
+        Option::Some(string_from_bytes(values))
     } else {
-        let builder = text::StringBuilder::new();
-        let mut index = start;
-        while index < end {
-            let (value, width, _) = decode_rune(source, index);
-            builder.write_string(codepoint_text(value));
-            index += width;
-        }
-        builder.finish()
+        Option::None
     }
+}
+
+fn source_text(source: Vec[byte], start: isize, end: isize) -> string {
+    if let Some(text) = utf8_text(source.slice(start, end)) {
+        return text
+    }
+    let builder = text::StringBuilder::new();
+    let mut index = start;
+    while index < end {
+        let (value, width, _) = decode_rune(source, index);
+        builder.write_string(codepoint_text(value));
+        index += width;
+    }
+    builder.finish()
 }
 
 fn report(scanner: Scanner, offset: isize, message: string) -> () {
@@ -128,9 +138,15 @@ fn report(scanner: Scanner, offset: isize, message: string) -> () {
 }
 
 fn next(scanner: Scanner) -> () {
-    if scanner.read_offset.get() < scanner.source.len() {
-        let offset = scanner.read_offset.get();
+    let offset = scanner.read_offset.get();
+    if offset < scanner.source.len() {
         scanner.offset.set(offset);
+        let first = scanner.source[offset];
+        if first > 0 && first < 0x80 {
+            scanner.read_offset.set(offset + 1);
+            scanner.current.set(first.to_i32());
+            return
+        }
         let (value, width, valid) = decode_rune(scanner.source, offset);
         if value == 0 {
             report(scanner, offset, "illegal character NUL")
@@ -171,14 +187,13 @@ fn scanner_text(scanner: Scanner, start: isize, end: isize) -> string {
 }
 
 fn scanner_new(source: Vec[byte]) -> Scanner {
-    let (valid, source_string) = string_from_utf8(source);
+    scanner_at_start(source, utf8_text(source.as_slice()))
+}
+
+fn scanner_at_start(source: Vec[byte], source_string: Option[string]) -> Scanner {
     let scanner = Scanner {
         source,
-        source_string: if valid {
-            Option::Some(source_string)
-        } else {
-            Option::None
-        },
+        source_string,
         current: Ref::new(b' '.to_i32()),
         offset: Ref::new(0),
         read_offset: Ref::new(0),
@@ -203,11 +218,6 @@ fn ascii_lower(value: i32) -> i32 {
 
 fn is_decimal(value: i32) -> bool {
     value >= b'0'.to_i32() && value <= b'9'.to_i32()
-}
-
-fn is_hex(value: i32) -> bool {
-    is_decimal(value)
-        || (ascii_lower(value) >= b'a'.to_i32() && ascii_lower(value) <= b'f'.to_i32())
 }
 
 fn is_letter(value: i32) -> bool {
@@ -237,8 +247,24 @@ fn is_digit(value: i32) -> bool {
 
 fn scan_identifier(scanner: Scanner) -> string {
     let start = scanner.offset.get();
-    while is_letter(scanner.current.get()) || is_digit(scanner.current.get()) {
-        next(scanner)
+    loop {
+        let mut index = scanner.read_offset.get();
+        while index < scanner.source.len() {
+            let value = scanner.source[index];
+            if (value >= b'a' && value <= b'z') || (value >= b'A' && value <= b'Z')
+                || (value >= b'0' && value <= b'9')
+                || value == b'_' {
+                index += 1;
+            } else {
+                break
+            }
+        }
+        scanner.read_offset.set(index);
+        next(scanner);
+        let current = scanner.current.get();
+        if current < 0x80 || (!is_letter(current) && !is_digit(current)) {
+            break
+        }
     }
     scanner_text(scanner, start, scanner.offset.get())
 }
@@ -315,7 +341,12 @@ pub fn cursor_diagnostics(cursor: Scanner) -> Vec[diagnostic::Diagnostic] {
 }
 
 pub fn scan_bytes(source: bytes::Bytes) -> ScanResult {
-    let capacity = source.len() / 6 + 1;
+    let estimate = source.len() / 4 + 1;
+    let capacity = if estimate < INITIAL_TOKEN_LIMIT {
+        estimate
+    } else {
+        INITIAL_TOKEN_LIMIT
+    };
     let scanner = scanner_new(source.to_vec());
     let tokens: Vec[gomlgo::token::Token] = Vec::with_capacity(capacity);
     let mut finished = false;
@@ -323,7 +354,7 @@ pub fn scan_bytes(source: bytes::Bytes) -> ScanResult {
         let next_token = scan_one(scanner);
         finished = gomlgo::token::equal(next_token.kind, gomlgo::token::Kind::Eof);
         if tokens.len() == tokens.capacity() {
-            tokens.reserve(tokens.len())
+            tokens.reserve((source.len() - scanner.offset.get()) / 3 + 1)
         }
         tokens.push(next_token)
     }
@@ -331,7 +362,7 @@ pub fn scan_bytes(source: bytes::Bytes) -> ScanResult {
 }
 
 pub fn leading_comments(source: bytes::Bytes) -> Vec[string] {
-    let scanner = scanner_new(source.to_vec());
+    let scanner = scanner_at_start(source.to_vec(), Option::None);
     let result: Vec[string] = Vec::new();
     let mut finished = false;
     while !finished {
@@ -347,7 +378,7 @@ pub fn leading_comments(source: bytes::Bytes) -> Vec[string] {
 }
 
 pub fn package_name_bytes(source: bytes::Bytes) -> string {
-    let scanner = scanner_new(source.to_vec());
+    let scanner = scanner_at_start(source.to_vec(), Option::None);
     let mut package_seen = false;
     while true {
         let value = scan_one(scanner);
@@ -363,7 +394,7 @@ pub fn package_name_bytes(source: bytes::Bytes) -> string {
 }
 
 pub fn import_literals(source: bytes::Bytes) -> Vec[string] {
-    let scanner = scanner_new(source.to_vec());
+    let scanner = scanner_at_start(source.to_vec(), Option::None);
     let result: Vec[string] = Vec::new();
     let mut package_seen = false;
     let mut active = false;

@@ -3,10 +3,25 @@ package scanner;
 fn scan_comment(scanner: Scanner) -> (string, isize) {
     let start = scanner.offset.get() - 1;
     let mut newline_offset = -1;
+    let mut has_carriage_return = false;
     if scanner.current.get() == b'/'.to_i32() {
-        next(scanner);
-        while scanner.current.get() != b'\n'.to_i32() && scanner.current.get() >= 0 {
-            next(scanner)
+        loop {
+            let mut index = scanner.read_offset.get();
+            while index < scanner.source.len() {
+                let value = scanner.source[index];
+                if value == b'\n' || value == 0 || value >= 0x80 {
+                    break
+                }
+                if value == b'\r' {
+                    has_carriage_return = true;
+                }
+                index += 1;
+            }
+            scanner.read_offset.set(index);
+            next(scanner);
+            if scanner.current.get() == b'\n'.to_i32() || scanner.current.get() < 0 {
+                break
+            }
         }
     } else {
         next(scanner);
@@ -15,6 +30,8 @@ fn scan_comment(scanner: Scanner) -> (string, isize) {
             let current = scanner.current.get();
             if current == b'\n'.to_i32() && newline_offset < 0 {
                 newline_offset = scanner.offset.get();
+            } else if current == b'\r'.to_i32() {
+                has_carriage_return = true;
             }
             next(scanner);
             if current == b'*'.to_i32() && scanner.current.get() == b'/'.to_i32() {
@@ -27,12 +44,6 @@ fn scan_comment(scanner: Scanner) -> (string, isize) {
         }
     }
     let end = scanner.offset.get();
-    let mut has_carriage_return = false;
-    for index in start..end {
-        if scanner.source[index] == b'\r' {
-            has_carriage_return = true;
-        }
-    }
     if has_carriage_return {
         (
             strip_carriage_returns(scanner.source, start, end, scanner.source[start + 1] == b'*'),
