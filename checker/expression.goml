@@ -95,11 +95,9 @@ fn check_composite_element(
             rbrace: _,
             incomplete: _,
         }) => if allow_elided {
-            let element_target = match go_types::get_type(state.world, core_type_id(state, target)) {
-                Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Pointer { element } }) => element,
-                _ => target,
-            };
-            check_composite_literal_elements(state, scope, node, element_target, elements);
+            if !check_composite_literal_elements(state, scope, node, target, elements, true) {
+                return Option::None
+            }
             if go_types::is_type_parameter(state.world, target)
                 && core_type_id(state, target).value == state.world.invalid.value {
                 let _ = state.omitted_type_fact_nodes.insert(node.value);
@@ -124,33 +122,17 @@ fn check_composite_element(
     }
 }
 
-fn check_invalid_composite_element(
+fn check_invalid_composite_elements(
     state: CheckState,
     scope: go_types::ScopeId,
-    node: syntax::NodeId,
+    elements: Vec[syntax::NodeId],
 ) -> () {
-    match key_value_nodes(state, node) {
-        Some((key, value)) => {
-            match identifier(state, key) {
-                Some(_) => {},
-                None => check_invalid_composite_element(state, scope, key),
-            }
-            check_invalid_composite_element(state, scope, value)
-        },
-        None => match syntax::get_kind(state.syntax.arena, node) {
-            Some(syntax::SyntaxKind::CompositeLit {
-                type_node: None,
-                lbrace: _,
-                elements,
-                rbrace: _,
-                incomplete: _,
-            }) => for element in elements {
-                check_invalid_composite_element(state, scope, element)
-            },
-            _ => {
-                let _ = check_expression(state, scope, node);
-            },
-        },
+    for element in elements {
+        let value = match key_value_nodes(state, element) {
+            Some((_, value)) => value,
+            None => element,
+        };
+        let _ = check_expression(state, scope, value);
     }
 }
 
@@ -160,13 +142,19 @@ fn check_composite_literal_elements(
     node: syntax::NodeId,
     type_id: go_types::TypeId,
     elements: Vec[syntax::NodeId],
-) -> () {
-    let literal_type = type_id;
-    if literal_type.value == state.world.invalid.value {
-        for element in elements {
-            check_invalid_composite_element(state, scope, element)
+    elided: bool,
+) -> bool {
+    let literal_type = if elided {
+        match underlying_kind(state, type_id) {
+            Some(go_types::TypeKind::Pointer { element }) => element,
+            _ => type_id,
         }
-        return
+    } else {
+        type_id
+    };
+    if literal_type.value == state.world.invalid.value {
+        check_invalid_composite_elements(state, scope, elements);
+        return true
     }
     match go_types::type_data(state.world, core_type_id(state, literal_type)) {
         go_types::TypeData { id: _, kind: go_types::TypeKind::Struct { fields } } => check_struct_literal(
@@ -198,48 +186,38 @@ fn check_composite_literal_elements(
             value,
             elements,
         ),
-        _ => if state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty() {
-            for element in elements {
-                match key_value_nodes(state, element) {
-                    Some((_, value)) => check_invalid_composite_element(state, scope, value),
-                    None => check_invalid_composite_element(state, scope, element),
+        _ => {
+            check_invalid_composite_elements(state, scope, elements);
+            if state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty() {
+                let object = state.active_type_objects[state.active_type_objects.len() - 1];
+                if !invalid_type_object_seen(state, object)
+                    && !type_value_cycle_contains(state, object) {
+                    state.deferred_direct_type_cycles.push(object)
                 }
+            } else {
+                diagnostic(
+                    state,
+                    node,
+                    "invalid composite literal "
+                        + if elided {
+                            "element type "
+                        } else {
+                            "type "
+                        }
+                        + diagnostic_type_string(state, type_id)
+                        + if go_types::is_type_parameter(state.world, type_id)
+                            && core_type_id(state, type_id).value == state.world.invalid.value {
+                            " (no common underlying type)"
+                        } else {
+                            ""
+                        },
+                    false,
+                );
+                return false
             }
-            let object = state.active_type_objects[state.active_type_objects.len() - 1];
-            if !invalid_type_object_seen(state, object) && !type_value_cycle_contains(state, object) {
-                state.deferred_direct_type_cycles.push(object)
-            }
-        } else {
-            let element_type = match syntax::get_kind(state.syntax.arena, node) {
-                Some(syntax::SyntaxKind::CompositeLit {
-                    type_node: None,
-                    lbrace: _,
-                    elements: _,
-                    rbrace: _,
-                    incomplete: _,
-                }) => true,
-                _ => false,
-            };
-            diagnostic(
-                state,
-                node,
-                "invalid composite literal "
-                    + if element_type {
-                        "element type "
-                    } else {
-                        "type "
-                    }
-                    + diagnostic_type_string(state, literal_type)
-                    + if go_types::is_type_parameter(state.world, literal_type)
-                        && core_type_id(state, literal_type).value == state.world.invalid.value {
-                        " (no common underlying type)"
-                    } else {
-                        ""
-                    },
-                false,
-            )
         },
     }
+    true
 }
 
 fn composite_literal_rbrace(state: CheckState, node: syntax::NodeId) -> isize {
@@ -779,6 +757,7 @@ fn check_composite_literal(
         Some(value) => value,
         None => {
             diagnostic(state, node, "missing type in composite literal", false);
+            check_invalid_composite_elements(state, scope, elements);
             let _ = state.retained_invalid_type_fact_nodes.insert(node.value);
             return Operand {
                 type_id: state.world.invalid,
@@ -801,22 +780,6 @@ fn check_composite_literal(
         },
         None => {
             let resolved = resolve_type(state, scope, type_node);
-            let valid_literal_type = match go_types::type_data(
-                state.world,
-                core_type_id(state, resolved),
-            ) {
-                go_types::TypeData {
-                    id: _,
-                    kind: go_types::TypeKind::Struct { fields: _ } | go_types::TypeKind::Array {
-                        length: _,
-                        element: _,
-                    } | go_types::TypeKind::Slice { element: _ } | go_types::TypeKind::Map {
-                        key: _,
-                        value: _,
-                    },
-                } => true,
-                _ => false,
-            };
             let invalid_core = resolved.value != state.world.invalid.value
                 && core_type_id(state, resolved).value == state.world.invalid.value;
             let invalid_type_parameter_literal = invalid_core
@@ -824,8 +787,8 @@ fn check_composite_literal(
             let suppress_invalid_literal = invalid_core && !invalid_type_parameter_literal;
             let track_type_cycle = state.array_length_depth.get() > 0
                 && !state.active_type_objects.is_empty();
-            if !state.config.exported_api_only || state.initialization_depth.get() == 0 {
-                check_composite_literal_elements(
+            let checked = state.config.exported_api_only && state.initialization_depth.get() > 0
+                || check_composite_literal_elements(
                     state,
                     scope,
                     node,
@@ -835,16 +798,12 @@ fn check_composite_literal(
                         resolved
                     },
                     elements,
-                )
-            }
-            if resolved.value != state.world.invalid.value && !valid_literal_type
-                && !track_type_cycle
-                && !invalid_core {
+                    false,
+                );
+            if !checked || invalid_type_parameter_literal {
                 let _ = state.omitted_type_fact_nodes.insert(node.value);
-            } else if invalid_type_parameter_literal {
-                let _ = state.omitted_type_fact_nodes.insert(node.value);
-            }
-            if invalid_core && (track_type_cycle || invalid_type_parameter_literal) {
+                state.world.invalid
+            } else if invalid_core && track_type_cycle {
                 state.world.invalid
             } else {
                 resolved

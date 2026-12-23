@@ -1275,12 +1275,19 @@ fn check_assignment(
                     false,
                 )
             } else {
-                update_contextual_operand_fact(
-                    state,
-                    source_node,
-                    source,
-                    default_operand_type(state, source),
-                )
+                let default_type = default_operand_type(state, source);
+                if source.value.is_some() && go_types::is_untyped(state.world, source.type_id)
+                    && !argument_assignable(state, source, default_type) {
+                    report_assignment_failure(
+                        state,
+                        source_node,
+                        source,
+                        default_type,
+                        "assignment to _ identifier",
+                    )
+                } else {
+                    update_contextual_operand_fact(state, source_node, source, default_type)
+                }
             }
         }
         assign_checked(state, left[index], source_node, source, target)

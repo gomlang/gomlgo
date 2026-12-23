@@ -699,33 +699,14 @@ fn expression_has_comma_ok(state: CheckState, node: syntax::NodeId) -> bool {
     }
 }
 
-fn failed_inherited_initializer_operand(state: CheckState, node: syntax::NodeId, operand: Operand) -> bool {
-    if operand.type_id.value != state.world.invalid.value || state.active_value_objects.is_empty() {
-        return false
-    }
-    match pending_value_index(
-        state,
-        state.active_value_objects[state.active_value_objects.len() - 1],
-    ) {
-        Some(index) => if state.pending_values[index].inherited_initializer {
-            for value_node in state.pending_values[index].value_nodes {
-                if value_node.value == node.value {
-                    return true
-                }
-            }
-            false
-        } else {
-            false
-        },
-        None => false,
-    }
-}
-
 fn record_operand(state: CheckState, node: syntax::NodeId, operand: Operand) -> () {
     match type_fact_index(state, node) {
         Some(index) => {
             if state.preserved_type_fact_nodes.contains(node.value)
-                || failed_inherited_initializer_operand(state, node, operand) {
+                || (operand.type_id.value == state.world.invalid.value
+                    && state.current_iota.get() >= 0
+                    && state.diagnostic_override.get().is_some()
+                    && !state.retained_invalid_type_fact_nodes.contains(node.value)) {
                 return
             }
             let fact = state.info.types[index];
@@ -796,6 +777,16 @@ fn preserve_inherited_type_fact(state: CheckState, node: syntax::NodeId) -> () {
     }
 }
 
+fn retag_parenthesized_constant(state: CheckState, node: syntax::NodeId, target: go_types::TypeId) -> () {
+    if let Some(syntax::SyntaxKind::ParenExpr { lparen: _, expression, rparen: _ }) = syntax::get_kind(
+        state.syntax.arena,
+        node,
+    ) {
+        retag_untyped_expression(state, expression, target);
+        retag_parenthesized_constant(state, expression, target)
+    }
+}
+
 fn update_operand_fact(
     state: CheckState,
     node: syntax::NodeId,
@@ -806,7 +797,13 @@ fn update_operand_fact(
         Some(index) => {
             let fact = state.info.types[index];
             let extra = match value {
-                Some(value) => type_fact_value_extra(value),
+                Some(value) => {
+                    if constant::constant_kind(value) != constant::ConstantKind::Unknown
+                        && !go_types::is_untyped(state.world, type_id) {
+                        retag_parenthesized_constant(state, node, type_id)
+                    }
+                    type_fact_value_extra(value)
+                },
                 None => fact.extra,
             };
             state.info.types[index] = TypeFact {
@@ -822,32 +819,6 @@ fn update_operand_fact(
                 assignable: fact.assignable,
                 comma_ok: fact.comma_ok,
             };
-        },
-        None => {},
-    }
-}
-
-fn contextualize_untyped_component(
-    state: CheckState,
-    node: syntax::NodeId,
-    target: go_types::TypeId,
-) -> () {
-    match recorded_type_fact(state, node) {
-        Some(fact) => match fact.extra.and_then(|extra| extra.constant) {
-            Some(_) => match type_fact_value(fact) {
-                Some(value) => if (go_types::is_type_parameter(state.world, target)
-                    && constant_assignable_to_type_parameter(state, value, target))
-                    || (!go_types::is_type_parameter(state.world, target)
-                        && constant::convert_constant(
-                            value,
-                            basic_kind(state, target),
-                            state.config.sizes,
-                        ).is_some()) {
-                    contextualize_untyped_expression(state, node, target, false)
-                },
-                None => {},
-            },
-            None => contextualize_untyped_expression(state, node, target, false),
         },
         None => {},
     }
@@ -1013,14 +984,6 @@ fn update_contextual_operand_fact(
                     && target_kind != go_types::BasicKind::UnsafePointer {
                     match constant::convert_constant(value, target_kind, state.config.sizes) {
                         Some(converted) => {
-                            match syntax::get_kind(state.syntax.arena, node) {
-                                Some(syntax::SyntaxKind::ParenExpr {
-                                    lparen: _,
-                                    expression,
-                                    rparen: _,
-                                }) => contextualize_untyped_component(state, expression, target),
-                                _ => {},
-                            }
                             update_operand_fact(state, node, target, Option::Some(converted))
                         },
                         None => {},
