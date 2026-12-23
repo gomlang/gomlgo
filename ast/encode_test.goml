@@ -101,3 +101,52 @@ fn visits_call_fields_in_order_after_a_large_child_flushes() -> () {
     testing::assert_eq(encode(typed), json::encode(to_json(named)));
     testing::assert(check_encoding(typed) > 1)
 }
+
+#[test]
+fn preserves_siblings_and_empty_lists_across_the_iterative_encoding_boundary() -> () {
+    let first = ident(0, 1, "x");
+    let second = ident(2, 3, "y");
+    let mut child = node(
+        Kind::Field,
+        0,
+        3,
+        Vec::from_array(
+            [
+                field("names", nodes(Vec::from_array([first, second]))),
+                field("empty", nodes(Vec::new())),
+                field("tail", text_value("done")),
+            ],
+        ),
+    );
+    for _ in 0..(JSON_RECURSION_LIMIT + 32) {
+        child = typed_node(
+            Kind::CallExpr,
+            0,
+            4,
+            Fields::CallExpr {
+                fun: first,
+                lparen: 1,
+                args: Option::Some(Vec::from_array([first, child, second])),
+                ellipsis: -1,
+                rparen: 3,
+            },
+        );
+    }
+    let _ = check_encoding(child);
+}
+
+#[test]
+fn streams_a_long_expression_chain_with_bounded_stack_depth() -> () {
+    let mut child = ident(0, 1, "x");
+    let depth = 32768;
+    for _ in 0..depth {
+        child = node(Kind::ParenExpr, 0, 1, Vec::from_array([field("x", node_value(child))]));
+    }
+    let count = Ref::new(0);
+    encode_to(child, |chunk| count.set(count.get() + chunk.len()));
+    let wrapper = "{\"kind\":\"ParenExpr\",\"start\":0,\"end\":1,\"fields\":{\"x\":}}";
+    testing::assert_eq(
+        count.get(),
+        depth * wrapper.byte_len() + encode(ident(0, 1, "x")).byte_len(),
+    )
+}
