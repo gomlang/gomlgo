@@ -8,12 +8,15 @@ fn exact(value: Result[ConstValue, string]) -> string {
 }
 
 fn oracle_exact(expression: string) -> string {
-    let response = testing::expect_ok(
-        typecheck_diff::run_constant(
-            typecheck_diff::ConstantRequest { expression, go_version: "go1.26" },
-        ),
-        "constant oracle failed",
-    );
+    let response = match typecheck_diff::run_constant(
+        typecheck_diff::ConstantRequest { expression, go_version: "go1.26" },
+    ) {
+        Ok(response) => response,
+        Err(message) => {
+            testing::fail("constant oracle failed for " + expression + ": " + message);
+            loop {}
+        },
+    };
     if !response.ok {
         testing::fail("constant oracle rejected expression");
     }
