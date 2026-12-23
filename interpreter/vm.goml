@@ -3516,8 +3516,8 @@ fn map_entry_index[K: MapKey](state: VmState, map: MapValue, key: K, hash: u64) 
     Result::Ok((-1, -1))
 }
 
-fn map_access_hash(state: VmState, handle: MapHandle, key: Value) -> Result[u64, string] {
-    match hash_value(state, key) {
+fn map_access_hash[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[u64, string] {
+    match key.key_hash(state) {
         Ok(hash) => Result::Ok(hash),
         Err(message) => {
             let prefix = "runtime error: hash of unhashable type ";
@@ -3541,7 +3541,7 @@ fn map_lookup[K: MapKey](state: VmState, handle: MapHandle, key: K, value_type: 
     (Value, bool),
     string,
 ] {
-    let hash = key.access_hash(state, handle)?;
+    let hash = map_access_hash(state, handle, key)?;
     if let Some(storage) = handle {
         let map = storage.get();
         check_map_owner(state, map)?;
@@ -3553,15 +3553,15 @@ fn map_lookup[K: MapKey](state: VmState, handle: MapHandle, key: K, value_type: 
     Result::Ok((runtime_zero_value(state, value_type)?, false))
 }
 
-fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Result[(), string] {
+fn map_set[K: MapKey](state: VmState, handle: MapHandle, key: K, value: Value) -> Result[(), string] {
     let storage = handle.ok_or("assignment to entry in nil map")?;
-    let hash = hash_value(state, key)?;
+    let hash = key.key_hash(state)?;
     let mut map = storage.get();
     check_map_owner(state, map)?;
     let (index, _) = map_entry_index(state, map, key, hash)?;
     if index >= 0 {
         let mut entry = map.entries[index];
-        entry.key = copy_value(key);
+        entry.key = key.stored_key(Option::Some(entry.key));
         entry.value = copy_value(value);
         map.entries[index] = entry;
         return Result::Ok(())
@@ -3595,7 +3595,7 @@ fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Resul
     map.generation += 1;
     let entry = MapEntry {
         hash,
-        key: copy_value(key),
+        key: key.stored_key(Option::None),
         value: copy_value(value),
         generation: map.generation,
         next,
@@ -3611,7 +3611,7 @@ fn map_set(state: VmState, handle: MapHandle, key: Value, value: Value) -> Resul
 }
 
 fn map_delete[K: MapKey](state: VmState, handle: MapHandle, key: K) -> Result[(), string] {
-    let hash = key.access_hash(state, handle)?;
+    let hash = map_access_hash(state, handle, key)?;
     let Some(storage) = handle else {
         return Result::Ok(());
     };
@@ -6787,16 +6787,14 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             Result::Ok(())
         },
         bytecode::InstructionKind::MapSet { map, key, value } => match register(frame, map)? {
-            Value::Local(LocalValue::Map(handle)) => {
-                map_set(state, handle, register(frame, key)?, register(frame, value)?)
+            Value::Local(LocalValue::Map(handle)) => match register_map_key(frame, key) {
+                Some(integer) => map_set(state, handle, integer, register(frame, value)?),
+                None => map_set(state, handle, register(frame, key)?, register(frame, value)?),
             },
             _ => Result::Err("map assignment target is not a map"),
         },
         bytecode::InstructionKind::MapDelete { map, key } => match register(frame, map)? {
-            Value::Local(LocalValue::Map(handle)) => match register_map_key(frame, key) {
-                Some(integer) => map_delete(state, handle, integer),
-                None => map_delete(state, handle, register(frame, key)?),
-            },
+            Value::Local(LocalValue::Map(handle)) => delete_map_register(state, frame, handle, key),
             _ => Result::Err("map delete target is not a map"),
         },
         bytecode::InstructionKind::MapIterInit { target, map } => match register(frame, map)? {
@@ -6841,6 +6839,20 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             },
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Append) => {
                 execute_append(state, frame, arguments, results, variadic)
+            },
+            bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Delete) => {
+                if arguments.len() != 2 || !results.is_empty() {
+                    return Result::Err("delete has an invalid call shape")
+                }
+                match register(frame, arguments[0])? {
+                    Value::Local(LocalValue::Map(handle)) => delete_map_register(
+                        state,
+                        frame,
+                        handle,
+                        arguments[1],
+                    ),
+                    _ => Result::Err("delete target is not a map"),
+                }
             },
             bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Cap) => {
                 execute_size_builtin(state, frame, arguments, results, true)
