@@ -264,14 +264,29 @@ fn expect_and_advance(parser: Parser, kind: token::Kind) -> token::Token {
         advance(parser)
     } else {
         let missing = missing_token(parser, kind);
-        if !eof(parser) {
-            let _ = advance(parser);
+        if eof(parser) {
+            return missing
         }
-        missing
+        let _ = advance(parser);
+        match kind {
+            Rparen | Rbrack | Rbrace => token::make(
+                kind,
+                missing.literal,
+                missing.start,
+                missing.start + 1,
+                true,
+            ),
+            _ => missing,
+        }
     }
 }
 
 fn report(parser: Parser, offset: isize, message: string) -> () {
+    let offset = if offset > parser.source_len {
+        parser.source_len
+    } else {
+        offset
+    };
     if parser.diagnostics.len() < DIAGNOSTIC_LIMIT {
         parser.diagnostics.push(diagnostic::make(message, offset))
     } else if !parser.diagnostic_limit_hit.get() {

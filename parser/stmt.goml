@@ -129,25 +129,26 @@ fn parse_assignment(parser: Parser, left: Vec[ast::Node], context: SimpleContext
     }
 }
 
-fn parse_statement_list(parser: Parser, stop_at_case: bool) -> Vec[ast::Node] {
+fn parse_statement_list(parser: Parser) -> Vec[ast::Node] {
     let statements: Vec[ast::Node] = Vec::new();
-    while !at(parser, token::Kind::Rbrace) && !eof(parser)
-        && !(stop_at_case && (at(parser, token::Kind::Case) || at(parser, token::Kind::Default))) {
+    while !eof(parser) {
         let before = cursor_position(parser);
-        if at(parser, token::Kind::Semicolon) {
-            let semicolon = advance(parser);
-            if !semicolon.synthetic {
-                statements.push(
-                    ast::typed_node(
-                        ast::Kind::EmptyStmt,
-                        semicolon.start,
-                        semicolon.end,
-                        ast::Fields::EmptyStmt { semicolon: semicolon.start, implicit: false },
-                    ),
-                )
-            }
-        } else {
-            statements.push(parse_statement(parser))
+        match peek(parser) {
+            Rbrace | Case | Default => break,
+            Semicolon => {
+                let semicolon = advance(parser);
+                if !semicolon.synthetic {
+                    statements.push(
+                        ast::typed_node(
+                            ast::Kind::EmptyStmt,
+                            semicolon.start,
+                            semicolon.end,
+                            ast::Fields::EmptyStmt { semicolon: semicolon.start, implicit: false },
+                        ),
+                    )
+                }
+            },
+            _ => statements.push(parse_statement(parser)),
         }
         let _ = ensure_progress(parser, before, "statement list");
     }
@@ -156,7 +157,7 @@ fn parse_statement_list(parser: Parser, stop_at_case: bool) -> Vec[ast::Node] {
 
 fn parse_block_statement(parser: Parser) -> ast::Node {
     let left = expect_and_advance(parser, token::Kind::Lbrace);
-    let statements = parse_statement_list(parser, false);
+    let statements = parse_statement_list(parser);
     let right = expect_and_advance(parser, token::Kind::Rbrace);
     block_node(
         left.start,
@@ -427,7 +428,7 @@ fn parse_case_clause(parser: Parser) -> ast::Node {
         Vec::new()
     };
     let colon = expect_and_advance(parser, token::Kind::Colon);
-    let body = parse_statement_list(parser, true);
+    let body = parse_statement_list(parser);
     let end = if body.is_empty() {
         colon.end
     } else {
@@ -538,7 +539,7 @@ fn parse_comm_clause(parser: Parser) -> ast::Node {
         Option::Some(parse_simple_statement_in_context(parser, SimpleContext::Communication))
     };
     let colon = expect_and_advance(parser, token::Kind::Colon);
-    let body = parse_statement_list(parser, true);
+    let body = parse_statement_list(parser);
     let end = if body.is_empty() {
         colon.end
     } else {
@@ -662,7 +663,7 @@ fn parse_for_statement(parser: Parser) -> ast::Node {
             } else {
                 Option::Some(parse_simple_statement(parser))
             };
-            let _ = expect(parser, token::Kind::Semicolon);
+            consume_semicolon(parser);
             if !at(parser, token::Kind::Lbrace) {
                 post = Option::Some(parse_simple_statement(parser));
             }

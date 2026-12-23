@@ -93,7 +93,7 @@ fn parse_selector(parser: Parser, expression: ast::Node) -> ast::Node {
         } else {
             Option::Some(parse_type(parser))
         };
-        let right = expect(parser, token::Kind::Rparen);
+        let right = expect_and_advance(parser, token::Kind::Rparen);
         ast::typed_node(
             ast::Kind::TypeAssertExpr,
             expression.span.start,
@@ -202,7 +202,7 @@ fn parse_index_slice_or_instance(parser: Parser, expression: ast::Node) -> ast::
             report(parser, first_colon.start, "middle index required in 3-index slice");
             high = Option::Some(bad_expr(first_colon.end, colon.start));
         }
-        if !at(parser, token::Kind::Rbrack) && !eof(parser) {
+        if !at(parser, token::Kind::Colon) && !at(parser, token::Kind::Rbrack) && !eof(parser) {
             maximum = Option::Some(parse_expression(parser));
         } else {
             report(parser, colon.start, "final index required in 3-index slice");

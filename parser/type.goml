@@ -214,7 +214,10 @@ fn parse_array_field_or_instance(parser: Parser, name: ast::Node) -> (bool, ast:
 
 fn parse_pointer_type(parser: Parser) -> ast::Node {
     let star = expect(parser, token::Kind::Mul);
-    let element = parse_type(parser);
+    pointer_type_node(star, parse_type(parser))
+}
+
+fn pointer_type_node(star: token::Token, element: ast::Node) -> ast::Node {
     ast::typed_node(
         ast::Kind::StarExpr,
         star.start,
@@ -518,37 +521,60 @@ fn parse_func_type(parser: Parser) -> ast::Node {
     parse_signature(parser, function.start, Option::None)
 }
 
-fn parse_struct_field(parser: Parser) -> ast::Node {
-    let (names, type_value) = if at(parser, token::Kind::Mul) {
-        let element = nth(parser, 1);
-        if token::equal(element.kind, token::Kind::Lparen) {
-            report(parser, element.start, "cannot parenthesize embedded type")
-        } else if !token::equal(element.kind, token::Kind::Ident) {
-            report(parser, element.start, "expected identifier")
-        };
-        (Option::None, parse_pointer_type(parser))
-    } else if at(parser, token::Kind::Lparen) {
-        report(parser, current(parser).start, "cannot parenthesize embedded type");
-        (Option::None, parse_type(parser))
+fn parse_embedded_field_type(parser: Parser) -> ast::Node {
+    let outer_star = eat(parser, token::Kind::Mul);
+    let opening = eat(parser, token::Kind::Lparen);
+    if let Some(left) = opening {
+        report(parser, left.start, "cannot parenthesize embedded type")
+    }
+    let inner_star = if opening.is_some() && outer_star.is_none() {
+        eat(parser, token::Kind::Mul)
     } else {
-        let first = parse_ident(parser);
-        if at(parser, token::Kind::Lbrack) {
-            let (named, field_type) = parse_array_field_or_instance(parser, first);
-            let names = if named {
-                Option::Some(Vec::from_array([first]))
-            } else {
-                Option::None
-            };
-            (names, field_type)
-        } else if at(parser, token::Kind::Comma) || type_first(peek(parser)) {
-            let names = Vec::from_array([first]);
-            while eat(parser, token::Kind::Comma).is_some() {
-                names.push(parse_ident(parser))
-            };
-            (Option::Some(names), parse_type(parser))
-        } else {
-            (Option::None, parse_named_type(parser, first))
+        Option::None
+    };
+    let mut field_type = parse_named_type(parser, parse_ident(parser));
+    if let Some(star) = inner_star {
+        field_type = pointer_type_node(star, field_type);
+    }
+    if let Some(left) = opening {
+        if let Some(right) = eat(parser, token::Kind::Rparen) {
+            field_type = parenthesized_type_node(left, field_type, right);
         }
+    }
+    match outer_star {
+        Some(star) => pointer_type_node(star, field_type),
+        None => field_type,
+    }
+}
+
+fn parse_struct_field(parser: Parser) -> ast::Node {
+    let (names, type_value) = match peek(parser) {
+        Mul | Lparen => (Option::None, parse_embedded_field_type(parser)),
+        _ => {
+            let first = parse_ident(parser);
+            match peek(parser) {
+                Lbrack => {
+                    let (named, field_type) = parse_array_field_or_instance(parser, first);
+                    let names = if named {
+                        Option::Some(Vec::from_array([first]))
+                    } else {
+                        Option::None
+                    };
+                    (names, field_type)
+                },
+                Period | String | Semicolon | Rbrace => (
+                    Option::None,
+                    parse_named_type(parser, first),
+                ),
+                _ => {
+                    let names = Vec::from_array([first]);
+                    while eat(parser, token::Kind::Comma).is_some() {
+                        names.push(parse_ident(parser))
+                    };
+                    (Option::Some(names), parse_type(parser))
+                },
+            }
+        },
     };
     let tag = if at(parser, token::Kind::String) {
         Option::Some(basic_lit_node(advance(parser)))
@@ -614,8 +640,10 @@ fn parse_interface_union(parser: Parser, first: ast::Node) -> ast::Node {
                 operand.span.end,
                 ast::Fields::UnaryExpr { op_pos: tilde.start, op: "~", x: operand },
             )
-        } else {
+        } else if type_first(peek(parser)) {
             parse_type(parser)
+        } else {
+            missing_type(parser, "~ term or type")
         };
         left = ast::typed_node(
             ast::Kind::BinaryExpr,
@@ -641,7 +669,7 @@ fn interface_method_type_parameters(parser: Parser) -> bool {
 
 fn parse_interface_type(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Interface);
-    let left = expect(parser, token::Kind::Lbrace);
+    let left = expect_and_advance(parser, token::Kind::Lbrace);
     let methods: Vec[ast::Node] = Vec::new();
     while !eof(parser) && (at(parser, token::Kind::Tilde) || type_first(peek(parser))) {
         let before = cursor_position(parser);
@@ -691,7 +719,7 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
 
 fn parse_map_type(parser: Parser) -> ast::Node {
     let keyword = expect(parser, token::Kind::Map);
-    let _ = expect(parser, token::Kind::Lbrack);
+    let _ = expect_and_advance(parser, token::Kind::Lbrack);
     let key = parse_type(parser);
     let _ = expect_and_advance(parser, token::Kind::Rbrack);
     let value = parse_type(parser);
@@ -710,9 +738,7 @@ fn parse_chan_type(parser: Parser) -> ast::Node {
     if let Some(receive) = eat(parser, token::Kind::Arrow) {
         arrow = receive.start;
         direction = 2;
-        if expect(parser, token::Kind::Chan).synthetic && !eof(parser) {
-            let _ = advance(parser);
-        }
+        let _ = expect_and_advance(parser, token::Kind::Chan);
     } else {
         let _ = expect(parser, token::Kind::Chan);
         if let Some(send) = eat(parser, token::Kind::Arrow) {
@@ -733,6 +759,10 @@ fn parse_parenthesized_type(parser: Parser) -> ast::Node {
     let left = expect(parser, token::Kind::Lparen);
     let type_value = parse_type(parser);
     let right = expect_and_advance(parser, token::Kind::Rparen);
+    parenthesized_type_node(left, type_value, right)
+}
+
+fn parenthesized_type_node(left: token::Token, type_value: ast::Node, right: token::Token) -> ast::Node {
     ast::typed_node(
         ast::Kind::ParenExpr,
         left.start,
@@ -752,12 +782,13 @@ fn parse_type(parser: Parser) -> ast::Node {
         Map => parse_map_type(parser),
         Chan | Arrow => parse_chan_type(parser),
         Lparen => parse_parenthesized_type(parser),
-        _ => {
-            let found = current(parser);
-            let start = found.start;
-            report(parser, start, "expected type, found " + found_token(found));
-            recover_expression(parser);
-            bad_expr(start, current(parser).start)
-        },
+        _ => missing_type(parser, "type"),
     }
+}
+
+fn missing_type(parser: Parser, expected: string) -> ast::Node {
+    let found = current(parser);
+    report(parser, found.start, "expected " + expected + ", found " + found_token(found));
+    recover_expression(parser);
+    bad_expr(found.start, current(parser).start)
 }
