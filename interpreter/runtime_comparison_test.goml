@@ -9,6 +9,9 @@ fn formats_uncomparable_dynamic_values_as_go_runtime_types() -> () {
 
 #[test]
 fn recognizes_native_and_interpreted_comparison_faults() -> () {
+    let empty = "hash of unhashable type: []int";
+    testing::assert(runtime_fault(empty));
+    testing::assert_eq(runtime_fault_message(empty), empty);
     for value in Vec::from_array(
         ["comparing uncomparable type []uint8", "hash of unhashable type []int"],
     ) {
