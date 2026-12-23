@@ -359,7 +359,7 @@ pub fn zero_value(world: go_types::World, type_id: go_types::TypeId) -> Result[V
             )
         },
         go_types::TypeKind::Map { key: _, value: _ } => {
-            Result::Ok(Value::Local(LocalValue::Map(-1)))
+            Result::Ok(Value::Local(LocalValue::Map(Option::None)))
         },
         go_types::TypeKind::Chan { direction: _, element: _ } => {
             Result::Ok(Value::Local(LocalValue::Channel(-1)))
