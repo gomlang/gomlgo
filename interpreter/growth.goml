@@ -1,0 +1,62 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+#[go_ffi("gomlgo/nativebridge", "SliceAllocationSize")]
+extern fn slice_allocation_size(size: isize, pointers: bool) -> isize;
+
+const GROWTH_ERROR: string = "growslice: len out of range";
+
+fn slice_has_pointers(world: go_types::World, element: go_types::TypeId) -> bool {
+    match go_types::type_data(world, go_types::underlying(world, element)).kind {
+        go_types::TypeKind::Basic { basic, .. } => basic == go_types::BasicKind::String
+            || basic == go_types::BasicKind::UnsafePointer,
+        go_types::TypeKind::Array { length, element } => length > 0
+            && slice_has_pointers(world, element),
+        go_types::TypeKind::Struct { fields } => {
+            for field in fields {
+                if slice_has_pointers(world, field.variable.type_id) {
+                    return true
+                }
+            }
+            false
+        },
+        _ => true,
+    }
+}
+
+fn slice_growth_capacity(state: VmState, source: SliceValue, length: isize) -> Result[isize, string] {
+    if length < 0 {
+        return Result::Err(GROWTH_ERROR)
+    }
+    let size = slice_element_size(state, source.element_type)?;
+    if size == 0 {
+        return Result::Ok(length)
+    }
+    if size < 0 || length > MAX_ALLOCATION_BYTES / size {
+        return Result::Err(GROWTH_ERROR)
+    }
+    let old = source.capacity;
+    let mut target = length;
+    if length <= 2 * old {
+        if old < 256 {
+            target = 2 * old;
+        } else {
+            target = old;
+            while target < length {
+                target += (target + 768) / 4;
+            }
+        }
+    }
+    if target > MAX_ALLOCATION_BYTES / size {
+        return Result::Err(GROWTH_ERROR)
+    }
+    let bytes = target * size;
+    let pointers = bytes > 512 && bytes <= 32760
+        && slice_has_pointers(state.program.world, source.element_type);
+    let allocated = slice_allocation_size(bytes, pointers);
+    if allocated < bytes || allocated > MAX_ALLOCATION_BYTES {
+        return Result::Err(GROWTH_ERROR)
+    }
+    Result::Ok(allocated / size)
+}

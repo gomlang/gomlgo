@@ -12,6 +12,8 @@ import (
 	"path"
 	"reflect"
 	"runtime"
+	"runtime/metrics"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -693,6 +695,31 @@ func makeStorage[T any](length int) (values []T) {
 		}
 	}()
 	return make([]T, length)
+}
+
+var allocationClasses = sync.OnceValue(func() []float64 {
+	samples := []metrics.Sample{{Name: "/gc/heap/allocs-by-size:bytes"}}
+	metrics.Read(samples)
+	return samples[0].Value.Float64Histogram().Buckets
+})
+
+func SliceAllocationSize(size int, pointers bool) int {
+	if size < 0 || size > math.MaxInt-8191 {
+		return -1
+	}
+	if size == 0 {
+		return 0
+	}
+	if size > 32768-8 {
+		return (size + 8191) &^ 8191
+	}
+	header := 0
+	if pointers && size > 512 {
+		header = 8
+	}
+	classes := allocationClasses()
+	index := sort.Search(len(classes), func(i int) bool { return classes[i] > float64(size+header) })
+	return int(classes[index]) - 1 - header
 }
 
 func MakeByteStorage(length int) []byte {

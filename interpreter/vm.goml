@@ -3191,24 +3191,12 @@ fn appended_slice(
     };
     let length = source.length + amount;
     if length < source.length {
-        return Result::Err("growslice: len out of range")
+        return Result::Err(GROWTH_ERROR)
     }
     let slice = if length <= source.capacity {
         resized_slice(source, 0, length)
     } else {
-        let mut capacity = if slice_element_size(state, source.element_type)? == 0 {
-            length
-        } else if source.capacity == 0 {
-            1
-        } else {
-            source.capacity
-        };
-        while capacity < length {
-            capacity *= 2;
-            if capacity <= 0 {
-                return Result::Err("growslice: len out of range")
-            }
-        }
+        let capacity = slice_growth_capacity(state, source, length)?;
         let result = make_slice(state, type_id, length, capacity)?;
         let Value::Local(LocalValue::Slice(slice)) = result else {
             return Result::Err("new append backing is not a slice")
@@ -3237,10 +3225,7 @@ fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, am
     } else if amount <= source.capacity - source.length {
         return Result::Ok(Value::Local(LocalValue::Slice(source)))
     }
-    let capacity = source.length + amount;
-    if capacity < source.length {
-        return Result::Err("len out of range")
-    }
+    let capacity = slice_growth_capacity(state, source, source.length + amount)?;
     let result = make_slice(state, type_id, source.length, capacity)?;
     let Value::Local(LocalValue::Slice(slice)) = result else {
         return Result::Err("new grow backing is not a slice")
@@ -6143,7 +6128,6 @@ fn runtime_fault(message: string) -> bool {
         || message == "integer divide by zero"
         || message == "negative shift count"
         || message == "cannot be negative"
-        || message == "len out of range"
         || message == "send on closed channel"
         || message == "close of nil channel"
         || message == "close of closed channel"
@@ -6178,6 +6162,14 @@ fn runtime_fault_message(message: string) -> string {
 }
 
 fn runtime_fault_payload(state: VmState, message: string) -> Result[PanicPayload, string] {
+    if message == "cannot be negative" {
+        let type_id = go_types::basic_type(state.program.world, "string").ok_or(
+            "missing string type",
+        )?;
+        return Result::Ok(
+            new_panic_payload(state, Value::Local(LocalValue::String(message)), type_id),
+        )
+    }
     let type_id = state.program.runtime_faults.error_string;
     let value = new_native_runtime_error(runtime_fault_message(message));
     Result::Ok(new_panic_payload(state, Value::Host { type_id, value }, type_id))
