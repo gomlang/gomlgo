@@ -3721,34 +3721,6 @@ fn labeled_statement_context(state: CheckState, node: syntax::NodeId) -> ActiveL
     }
 }
 
-fn source_line(state: CheckState, node: syntax::NodeId) -> isize {
-    match syntax::get_node(state.syntax.arena, node) {
-        Some(value) => if value.file.value < 0 || value.file.value >= state.syntax.files.len() {
-            0
-        } else {
-            let name = state.syntax.files[value.file.value].name;
-            for source in state.sources {
-                if source.name == name {
-                    let mut line = 1;
-                    let end = if value.span.start < source.source.len() {
-                        value.span.start
-                    } else {
-                        source.source.len()
-                    };
-                    for index in 0..end {
-                        if source.source.get(index) == b'\n' {
-                            line += 1;
-                        }
-                    }
-                    return line
-                }
-            }
-            0
-        },
-        None => 0,
-    }
-}
-
 fn label_block_contains(labels: FunctionLabels, parent: isize, child: isize) -> bool {
     let mut current = child;
     while current >= 0 {

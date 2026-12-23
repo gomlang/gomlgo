@@ -168,6 +168,7 @@ struct CheckState {
     syntax: syntax::PackageSyntax,
     sources: Vec[SourceFile],
     source_texts: Vec[(string, string)],
+    diagnostic_lines: HashMap[isize, DiagnosticLines],
     package_id: go_types::PackageId,
     file_scopes: Vec[go_types::ScopeId],
     info: TypeInfo,
@@ -4135,38 +4136,6 @@ fn report_value_arity(
     }
 }
 
-fn source_position_string(state: CheckState, node: syntax::NodeId) -> string {
-    match syntax::get_node(state.syntax.arena, node) {
-        Some(value) => if value.file.value >= 0 && value.file.value < state.syntax.files.len() {
-            let name = state.syntax.files[value.file.value].name;
-            for source in state.sources {
-                if source.name == name {
-                    let mut line = 1;
-                    let mut column = 1;
-                    let end = if value.span.start < source.source.len() {
-                        value.span.start
-                    } else {
-                        source.source.len()
-                    };
-                    for index in 0..end {
-                        if source.source.get(index) == b'\n' {
-                            line += 1;
-                            column = 1;
-                        } else {
-                            column += 1;
-                        }
-                    }
-                    return f"{name}:{line}:{column}"
-                }
-            }
-            name
-        } else {
-            ""
-        },
-        None => "",
-    }
-}
-
 fn predeclare_value_spec(
     state: CheckState,
     file_scope: go_types::ScopeId,
@@ -6206,6 +6175,7 @@ fn check_prepared_package(
         syntax: syntax_package,
         sources: input.files,
         source_texts,
+        diagnostic_lines: HashMap::new(),
         package_id,
         file_scopes,
         info,

@@ -1,0 +1,123 @@
+package checker;
+
+use gomlgo::scanner;
+use gomlgo::syntax;
+use std::collections;
+use std::path;
+
+struct DiagnosticLines {
+    starts: Vec[isize],
+    directives: Vec[scanner::LineDirective],
+}
+
+fn adjusted_directive_names(name: string, directives: Vec[scanner::LineDirective]) -> () {
+    if directives.is_empty() {
+        return
+    }
+    let directory = path::parent(name).unwrap_or("");
+    let mut current = name;
+    for index in 0..directives.len() {
+        let directive = directives[index];
+        if directive.name == "" {
+            if directive.column == 0 {
+                current = "";
+            }
+        } else if path::is_absolute(directive.name) {
+            current = path::clean(directive.name);
+        } else {
+            current = path::join(directory, directive.name);
+        }
+        directives[index].name = current;
+    }
+}
+
+fn index_diagnostic_lines(state: CheckState, name: string) -> DiagnosticLines {
+    let mut scan_directives = true;
+    for source in state.source_texts {
+        if source.0 == name {
+            scan_directives = source.1.contains("//line ") || source.1.contains("/*line ");
+            break
+        }
+    }
+    for input in state.sources {
+        if input.name == name {
+            let starts = Vec::from_array([0]);
+            for index in 0..input.source.len() {
+                if input.source.get(index) == b'\n' && index + 1 < input.source.len() {
+                    starts.push(index + 1)
+                }
+            }
+            let directives = if scan_directives {
+                scanner::line_directives(input.source)
+            } else {
+                Vec::new()
+            };
+            adjusted_directive_names(name, directives);
+            return DiagnosticLines { starts, directives }
+        }
+    }
+    DiagnosticLines { starts: Vec::new(), directives: Vec::new() }
+}
+
+fn physical_line(starts: Vec[isize], offset: isize) -> isize {
+    collections::search(starts.len(), |index| starts[index] > offset).unwrap_or(starts.len())
+}
+
+fn diagnostic_source_position(state: CheckState, node: syntax::NodeId) -> (string, isize, isize) {
+    let Some(value) = syntax::get_node(state.syntax.arena, node) else {
+        return ("", 0, 0);
+    };
+    let file = value.file.value;
+    if file < 0 || file >= state.syntax.files.len() {
+        return ("", 0, 0)
+    }
+    let name = state.syntax.files[file].name;
+    let lines = state.diagnostic_lines.get_or_insert_with(
+        file,
+        || index_diagnostic_lines(state, name),
+    );
+    let offset = value.span.start;
+    let line = physical_line(lines.starts, offset);
+    if line == 0 {
+        return (name, 0, 0)
+    }
+    let column = offset - lines.starts[line - 1] + 1;
+    let count = collections::search(
+        lines.directives.len(),
+        |index| lines.directives[index].offset > offset,
+    ).unwrap_or(lines.directives.len());
+    if count == 0 {
+        return (name, line, column)
+    }
+    let directive = lines.directives[count - 1];
+    let delta = line - physical_line(lines.starts, directive.offset);
+    let adjusted_column = if directive.column == 0 {
+        0
+    } else if delta == 0 {
+        directive.column + offset - directive.offset
+    } else {
+        column
+    };
+    (directive.name, directive.line + delta, adjusted_column)
+}
+
+fn source_line(state: CheckState, node: syntax::NodeId) -> isize {
+    diagnostic_source_position(state, node).1
+}
+
+fn source_position_string(state: CheckState, node: syntax::NodeId) -> string {
+    let (name, line, column) = diagnostic_source_position(state, node);
+    if line <= 0 {
+        return name
+    }
+    let line_position = if name == "" {
+        f"{line}"
+    } else {
+        f"{name}:{line}"
+    };
+    if column > 0 {
+        f"{line_position}:{column}"
+    } else {
+        line_position
+    }
+}
