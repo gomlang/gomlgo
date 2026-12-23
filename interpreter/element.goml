@@ -8,10 +8,17 @@ struct ElementPlace {
     index: isize,
 }
 
+fn slice_string_element(value: Value) -> Result[string, string] {
+    match value {
+        Value::Local(LocalValue::String(text)) => Result::Ok(text),
+        _ => Result::Err("invalid string slice element"),
+    }
+}
+
 fn element_storage(memory: Memory, place: Place) -> Option[LocalValue] {
     let value = direct_backing(memory, place)?;
     match value {
-        LocalValue::BoolBacking(_) | LocalValue::ByteBacking(_) | LocalValue::NumericBacking(_) | LocalValue::SliceBacking(_) => Option::Some(
+        LocalValue::StringBacking(_) | LocalValue::BoolBacking(_) | LocalValue::ByteBacking(_) | LocalValue::NumericBacking(_) | LocalValue::SliceBacking(_) => Option::Some(
             value,
         ),
         _ => Option::None,
@@ -20,6 +27,9 @@ fn element_storage(memory: Memory, place: Place) -> Option[LocalValue] {
 
 fn element_value(state: VmState, storage: LocalValue, index: isize) -> Result[Value, string] {
     match storage {
+        LocalValue::StringBacking(elements) => Result::Ok(
+            Value::Local(LocalValue::String(elements.get(index))),
+        ),
         LocalValue::BoolBacking(elements) => Result::Ok(
             if elements.get(index) {
                 state.true_value
@@ -38,6 +48,7 @@ fn element_value(state: VmState, storage: LocalValue, index: isize) -> Result[Va
 
 fn set_element_value(storage: LocalValue, index: isize, value: Value) -> Result[(), string] {
     match storage {
+        LocalValue::StringBacking(elements) => elements.set(index, slice_string_element(value)?),
         LocalValue::BoolBacking(elements) => elements.set(index, boolean_value(value)?),
         LocalValue::ByteBacking(elements) => {
             let (bits, _, _) = integer_bits(value)?;

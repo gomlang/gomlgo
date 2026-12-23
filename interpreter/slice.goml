@@ -51,6 +51,14 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
                 result.push(integer_value(byte.to_u64(), 8, false))
             }
         },
+        Value::Local(LocalValue::StringBacking(elements)) => {
+            if start < 0 || count > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in start..start + count {
+                result.push(Value::Local(LocalValue::String(elements.get(index))))
+            }
+        },
         Value::Local(LocalValue::BoolBacking(elements)) => {
             if start < 0 || count > elements.len() - start {
                 return Result::Err("slice bounds out of range")
@@ -97,6 +105,15 @@ fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[V
             for index in 0..values.len() {
                 let (bits, _, _) = integer_bits(values[index])?;
                 elements.set(start + index, bits.to_u8())
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::StringBacking(elements)) => {
+            if start < 0 || values.len() > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in 0..values.len() {
+                elements.set(start + index, slice_string_element(values[index])?);
             }
             Result::Ok(backing)
         },
@@ -187,6 +204,13 @@ fn copy_primitive_slice(memory: Memory, destination: SliceValue, source: SliceVa
             count,
         ),
         (LocalValue::ByteBacking(target), LocalValue::ByteBacking(data)) => copy_storage(
+            target,
+            destination.offset,
+            data,
+            source.offset,
+            count,
+        ),
+        (LocalValue::StringBacking(target), LocalValue::StringBacking(data)) => copy_storage(
             target,
             destination.offset,
             data,

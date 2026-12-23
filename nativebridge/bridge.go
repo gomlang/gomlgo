@@ -752,6 +752,10 @@ func MakeUint64Storage(length int) []uint64 {
 	return makeStorage[uint64](length)
 }
 
+func MakeStringStorage(length int) []string {
+	return makeStorage[string](length)
+}
+
 func MakeBoolStorage(length int) []bool {
 	return makeStorage[bool](length)
 }
@@ -779,7 +783,7 @@ func ByteSliceAddress(storage []byte, index int) uint64 {
 }
 
 type storageWord interface {
-	bool | byte | uint16 | int32 | uint64
+	bool | byte | uint16 | int32 | uint64 | string
 }
 
 func numericKind(kind reflect.Kind) bool {
@@ -798,7 +802,8 @@ func scalarSliceView(source reflect.Value, target reflect.Type, capacity int) re
 		return reflect.Value{}
 	}
 	from, to := source.Type().Elem(), target.Elem()
-	if from.Kind() == reflect.Bool && to.Kind() == reflect.Bool || numericKind(from.Kind()) && numericKind(to.Kind()) {
+	matching := from.Kind() == to.Kind() && (from.Kind() == reflect.Bool || from.Kind() == reflect.String)
+	if matching || numericKind(from.Kind()) && numericKind(to.Kind()) {
 		if from.Size() != to.Size() || from.Align() != to.Align() {
 			return reflect.Value{}
 		}
@@ -842,6 +847,10 @@ func sliceStorage[T storageWord](value any) []T {
 		return nil
 	}
 	return view.Interface().([]T)
+}
+
+func StringSliceStorage(value any) []string {
+	return sliceStorage[string](value)
 }
 
 func BoolSliceStorage(value any) []bool {

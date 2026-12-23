@@ -3,6 +3,9 @@ package interpreter;
 use gomlgo::types as go_types;
 
 #[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_string_slice(storage: MutSlice[string], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
 extern fn new_bool_slice(storage: MutSlice[bool], length: isize, key: string) -> HostValueRef;
 
 #[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
@@ -18,6 +21,9 @@ extern fn new_int32_slice(storage: MutSlice[i32], length: isize, key: string) ->
 extern fn new_uint64_slice(storage: MutSlice[u64], length: isize, key: string) -> HostValueRef;
 
 #[go_ffi("gomlgo/nativebridge", "StorageAddress")]
+extern fn string_slice_address(storage: MutSlice[string], index: isize) -> u64;
+
+#[go_ffi("gomlgo/nativebridge", "StorageAddress")]
 extern fn bool_slice_address(storage: MutSlice[bool], index: isize) -> u64;
 
 #[go_ffi("gomlgo/nativebridge", "StorageAddress")]
@@ -31,6 +37,9 @@ extern fn uint64_slice_address(storage: MutSlice[u64], index: isize) -> u64;
 
 #[go_ffi("gomlgo/nativebridge", "SharedSlice")]
 extern fn shared_slice(value: HostValueRef, address: u64, capacity: isize) -> bool;
+
+#[go_ffi("gomlgo/nativebridge", "StringSliceStorage")]
+extern fn native_string_storage(value: HostValueRef) -> MutSlice[string];
 
 #[go_ffi("gomlgo/nativebridge", "BoolSliceStorage")]
 extern fn native_bool_storage(value: HostValueRef) -> MutSlice[bool];
@@ -49,6 +58,7 @@ extern fn native_uint64_storage(value: HostValueRef) -> MutSlice[u64];
 
 fn element_address(backing: LocalValue, index: isize) -> u64 {
     match backing {
+        LocalValue::StringBacking(elements) => string_slice_address(elements, index),
         LocalValue::BoolBacking(elements) => bool_slice_address(elements, index),
         LocalValue::ByteBacking(elements) => byte_slice_address(elements, index),
         LocalValue::NumericBacking(storage) => match storage.buffer {
@@ -66,6 +76,11 @@ fn shared_argument(memory: Memory, slice: SliceValue, key: string) -> Option[Hos
     let end = start + slice.capacity;
     let length = slice.length;
     let host = match direct_backing(memory, slice.backing?)? {
+        LocalValue::StringBacking(elements) => new_string_slice(
+            elements.sub_checked(start, end)?,
+            length,
+            key,
+        ),
         LocalValue::BoolBacking(elements) => new_bool_slice(
             elements.sub_checked(start, end)?,
             length,
@@ -109,6 +124,13 @@ fn shared_result(
     capacity: isize,
 ) -> Option[LocalValue] {
     let kind = basic_kind(world, element_type)?;
+    if kind == go_types::BasicKind::String {
+        let storage = native_string_storage(value);
+        if storage.len() == capacity {
+            return Option::Some(LocalValue::StringBacking(storage))
+        }
+        return Option::None
+    }
     if kind == go_types::BasicKind::Bool {
         let storage = native_bool_storage(value);
         if storage.len() == capacity {

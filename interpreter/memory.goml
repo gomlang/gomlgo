@@ -412,6 +412,18 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
                 offset + 1,
             )
         },
+        (Value::Local(LocalValue::StringBacking(elements)), Projection::Index(index)) => {
+            if index < 0 || index >= elements.len() {
+                Result::Err("aggregate index out of range")
+            } else {
+                borrow_projection(
+                    memory,
+                    Value::Local(LocalValue::String(elements.get(index))),
+                    projections,
+                    offset + 1,
+                )
+            }
+        },
         (Value::Local(LocalValue::BoolBacking(elements)), Projection::Index(index)) => {
             if index < 0 || index >= elements.len() {
                 Result::Err("aggregate index out of range")
@@ -520,6 +532,15 @@ fn store_projection(
             if !elements.set_checked(index, bits.to_u8()) {
                 return Result::Err("aggregate index out of range")
             }
+            Result::Ok(current)
+        },
+        (Value::Local(LocalValue::StringBacking(elements)), Projection::Index(index)) => {
+            if index < 0 || index >= elements.len() {
+                return Result::Err("aggregate index out of range")
+            } else if offset + 1 != projections.len() {
+                return Result::Err("place projection does not match stored value")
+            }
+            elements.set(index, slice_string_element(value)?);
             Result::Ok(current)
         },
         (Value::Local(LocalValue::BoolBacking(elements)), Projection::Index(index)) => {

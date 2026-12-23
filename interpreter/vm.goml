@@ -3673,6 +3673,10 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
             elements.sub(value.offset, value.offset + value.length).fill(0.to_u8());
             Result::Ok(())
         },
+        Value::Local(LocalValue::StringBacking(elements)) => {
+            elements.sub(value.offset, value.offset + value.length).fill("");
+            Result::Ok(())
+        },
         Value::Local(LocalValue::BoolBacking(elements)) => {
             elements.sub(value.offset, value.offset + value.length).fill(false);
             Result::Ok(())
@@ -4299,6 +4303,9 @@ fn aggregate_value(
                     LocalValue::SliceBacking(elements) => {
                         elements[value.index] = copy_value(item);
                     },
+                    LocalValue::StringBacking(elements) => {
+                        elements.set(value.index, slice_string_element(item)?);
+                    },
                     LocalValue::BoolBacking(elements) => {
                         elements.set(value.index, boolean_value(item)?);
                     },
@@ -4422,6 +4429,13 @@ fn make_slice_backing(state: VmState, element: go_types::TypeId, length: isize, 
         }
     }
     let backing = match kind {
+        Some(go_types::BasicKind::String) => {
+            let elements = make_string_storage(capacity);
+            if elements.len() != capacity {
+                return Result::Err("makeslice: len out of range")
+            }
+            LocalValue::StringBacking(elements)
+        },
         Some(go_types::BasicKind::Bool) => {
             let elements = make_bool_storage(capacity);
             if elements.len() != capacity {
