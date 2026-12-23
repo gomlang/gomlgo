@@ -9,8 +9,10 @@ import (
 	"hash"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -152,13 +154,223 @@ func CatalogRegisterProxy(importPath string, name string) bool {
 	}
 }
 
+var catalogFunctions = map[string]map[string]any{
+	"bytes": {
+		"Compare":         bytes.Compare,
+		"Contains":        bytes.Contains,
+		"Count":           bytes.Count,
+		"Equal":           bytes.Equal,
+		"HasPrefix":       bytes.HasPrefix,
+		"HasSuffix":       bytes.HasSuffix,
+		"Index":           bytes.Index,
+		"IndexByte":       bytes.IndexByte,
+		"Join":            bytes.Join,
+		"NewBuffer":       bytes.NewBuffer,
+		"NewBufferString": bytes.NewBufferString,
+		"NewReader":       bytes.NewReader,
+		"Repeat":          bytes.Repeat,
+		"ReplaceAll":      bytes.ReplaceAll,
+		"Split":           bytes.Split,
+		"TrimSpace":       bytes.TrimSpace,
+	},
+	"context": {
+		"Background":      context.Background,
+		"Cause":           context.Cause,
+		"TODO":            context.TODO,
+		"WithCancel":      context.WithCancel,
+		"WithCancelCause": context.WithCancelCause,
+		"WithDeadline":    context.WithDeadline,
+		"WithTimeout":     context.WithTimeout,
+		"WithValue":       context.WithValue,
+	},
+	"crypto/sha256": {
+		"New": sha256.New,
+	},
+	"errors": {
+		"As":     errors.As,
+		"Is":     errors.Is,
+		"Join":   errors.Join,
+		"New":    errors.New,
+		"Unwrap": errors.Unwrap,
+	},
+	"fmt": {
+		"Errorf":   fmt.Errorf,
+		"Fprint":   fmt.Fprint,
+		"Fprintf":  fmt.Fprintf,
+		"Fprintln": fmt.Fprintln,
+		"Print":    fmt.Print,
+		"Printf":   fmt.Printf,
+		"Println":  fmt.Println,
+		"Sprint":   fmt.Sprint,
+		"Sprintf":  fmt.Sprintf,
+		"Sprintln": fmt.Sprintln,
+	},
+	"hash": nil,
+	"io": {
+		"Copy":        io.Copy,
+		"CopyN":       io.CopyN,
+		"ReadAll":     io.ReadAll,
+		"ReadFull":    io.ReadFull,
+		"WriteString": io.WriteString,
+	},
+	"io/fs": nil,
+	"math": {
+		"Abs":             math.Abs,
+		"Ceil":            math.Ceil,
+		"Copysign":        math.Copysign,
+		"Cos":             math.Cos,
+		"Exp":             math.Exp,
+		"Float32bits":     math.Float32bits,
+		"Float32frombits": math.Float32frombits,
+		"Float64bits":     math.Float64bits,
+		"Float64frombits": math.Float64frombits,
+		"Floor":           math.Floor,
+		"Hypot":           math.Hypot,
+		"Inf":             math.Inf,
+		"IsInf":           math.IsInf,
+		"IsNaN":           math.IsNaN,
+		"Log":             math.Log,
+		"Log10":           math.Log10,
+		"Log2":            math.Log2,
+		"Max":             math.Max,
+		"Min":             math.Min,
+		"Mod":             math.Mod,
+		"NaN":             math.NaN,
+		"Pow":             math.Pow,
+		"Round":           math.Round,
+		"RoundToEven":     math.RoundToEven,
+		"Sin":             math.Sin,
+		"Sqrt":            math.Sqrt,
+		"Tan":             math.Tan,
+		"Trunc":           math.Trunc,
+	},
+	"os": {
+		"Environ":      os.Environ,
+		"Executable":   ProgramExecutable,
+		"Getenv":       os.Getenv,
+		"Getpid":       os.Getpid,
+		"Getwd":        os.Getwd,
+		"IsExist":      os.IsExist,
+		"IsNotExist":   os.IsNotExist,
+		"IsPermission": os.IsPermission,
+		"IsTimeout":    os.IsTimeout,
+		"Link":         os.Link,
+		"LookupEnv":    os.LookupEnv,
+		"Mkdir":        os.Mkdir,
+		"MkdirAll":     os.MkdirAll,
+		"Open":         os.Open,
+		"ReadDir":      os.ReadDir,
+		"ReadFile":     os.ReadFile,
+		"Remove":       os.Remove,
+		"RemoveAll":    os.RemoveAll,
+		"Rename":       os.Rename,
+		"Stat":         os.Stat,
+		"Symlink":      os.Symlink,
+		"TempDir":      os.TempDir,
+		"WriteFile":    os.WriteFile,
+	},
+	"os/exec": {
+		"Command":        exec.Command,
+		"CommandContext": exec.CommandContext,
+		"LookPath":       exec.LookPath,
+	},
+	"path": {
+		"Base":  path.Base,
+		"Clean": path.Clean,
+		"Dir":   path.Dir,
+		"Ext":   path.Ext,
+		"IsAbs": path.IsAbs,
+		"Join":  path.Join,
+		"Match": path.Match,
+		"Split": path.Split,
+	},
+	"path/filepath": {
+		"Abs":          filepath.Abs,
+		"Base":         filepath.Base,
+		"Clean":        filepath.Clean,
+		"Dir":          filepath.Dir,
+		"EvalSymlinks": filepath.EvalSymlinks,
+		"Ext":          filepath.Ext,
+		"IsAbs":        filepath.IsAbs,
+		"Join":         filepath.Join,
+	},
+	"reflect": {
+		"ValueOf": reflect.ValueOf,
+	},
+	"runtime": {
+		"Gosched": runtime.Gosched,
+		"Stack":   runtime.Stack,
+	},
+	"slices": nil,
+	"strconv": {
+		"Atoi":        strconv.Atoi,
+		"FormatBool":  strconv.FormatBool,
+		"FormatFloat": strconv.FormatFloat,
+		"FormatInt":   strconv.FormatInt,
+		"FormatUint":  strconv.FormatUint,
+		"Itoa":        strconv.Itoa,
+		"ParseBool":   strconv.ParseBool,
+		"ParseFloat":  strconv.ParseFloat,
+		"ParseInt":    strconv.ParseInt,
+		"ParseUint":   strconv.ParseUint,
+		"Quote":       strconv.Quote,
+		"Unquote":     strconv.Unquote,
+	},
+	"strings": {
+		"Compare":      strings.Compare,
+		"Contains":     strings.Contains,
+		"ContainsAny":  strings.ContainsAny,
+		"ContainsRune": strings.ContainsRune,
+		"Count":        strings.Count,
+		"Cut":          strings.Cut,
+		"CutPrefix":    strings.CutPrefix,
+		"CutSuffix":    strings.CutSuffix,
+		"EqualFold":    strings.EqualFold,
+		"Fields":       strings.Fields,
+		"FieldsFunc":   strings.FieldsFunc,
+		"HasPrefix":    strings.HasPrefix,
+		"HasSuffix":    strings.HasSuffix,
+		"Index":        strings.Index,
+		"IndexAny":     strings.IndexAny,
+		"IndexByte":    strings.IndexByte,
+		"IndexFunc":    strings.IndexFunc,
+		"IndexRune":    strings.IndexRune,
+		"Join":         strings.Join,
+		"LastIndex":    strings.LastIndex,
+		"Map":          strings.Map,
+		"NewReader":    strings.NewReader,
+		"Repeat":       strings.Repeat,
+		"Replace":      strings.Replace,
+		"ReplaceAll":   strings.ReplaceAll,
+		"Split":        strings.Split,
+		"SplitN":       strings.SplitN,
+		"ToLower":      strings.ToLower,
+		"ToUpper":      strings.ToUpper,
+		"Trim":         strings.Trim,
+		"TrimLeft":     strings.TrimLeft,
+		"TrimPrefix":   strings.TrimPrefix,
+		"TrimRight":    strings.TrimRight,
+		"TrimSpace":    strings.TrimSpace,
+		"TrimSuffix":   strings.TrimSuffix,
+	},
+	"sync": {
+		"NewCond": sync.NewCond,
+	},
+	"syscall": {
+		"Kill": syscall.Kill,
+	},
+	"time": {
+		"After": time.After,
+		"Now":   time.Now,
+		"Since": time.Since,
+		"Sleep": time.Sleep,
+		"Until": time.Until,
+	},
+}
+
 func CatalogSupportsPackage(importPath string) bool {
-	switch importPath {
-	case "bytes", "context", "crypto/sha256", "errors", "fmt", "hash", "io", "io/fs", "os", "os/exec", "path/filepath", "reflect", "runtime", "slices", "strconv", "strings", "sync", "syscall", "time":
-		return true
-	default:
-		return false
-	}
+	_, ok := catalogFunctions[importPath]
+	return ok
 }
 
 func CatalogBind(
@@ -180,7 +392,7 @@ func CatalogBind(
 		}
 		function = exitAdapter
 	} else if receiverName == "" {
-		function = catalogFunction(importPath, symbol)
+		function = catalogFunctions[importPath][symbol]
 	} else {
 		function = catalogMethod(importPath, receiverName, receiverPointer, symbol)
 	}
@@ -213,123 +425,6 @@ func CatalogBind(
 	}
 	defaultRegistry.value.names[callID] = importPath + "." + receiver + symbol
 	return true
-}
-
-func catalogFunction(importPath string, symbol string) any {
-	switch importPath + "\x00" + symbol {
-	case "bytes\x00NewReader":
-		return bytes.NewReader
-	case "context\x00Background":
-		return context.Background
-	case "context\x00WithCancel":
-		return context.WithCancel
-	case "context\x00WithTimeout":
-		return context.WithTimeout
-	case "crypto/sha256\x00New":
-		return sha256.New
-	case "errors\x00Is":
-		return errors.Is
-	case "fmt\x00Fprint":
-		return fmt.Fprint
-	case "fmt\x00Print":
-		return fmt.Print
-	case "fmt\x00Println":
-		return fmt.Println
-	case "fmt\x00Sprintf":
-		return fmt.Sprintf
-	case "io\x00Copy":
-		return io.Copy
-	case "os\x00Environ":
-		return os.Environ
-	case "os\x00Executable":
-		return ProgramExecutable
-	case "os\x00Getwd":
-		return os.Getwd
-	case "os\x00IsExist":
-		return os.IsExist
-	case "os\x00IsNotExist":
-		return os.IsNotExist
-	case "os\x00IsPermission":
-		return os.IsPermission
-	case "os\x00IsTimeout":
-		return os.IsTimeout
-	case "os\x00Link":
-		return os.Link
-	case "os\x00LookupEnv":
-		return os.LookupEnv
-	case "os\x00Mkdir":
-		return os.Mkdir
-	case "os\x00MkdirAll":
-		return os.MkdirAll
-	case "os\x00Open":
-		return os.Open
-	case "os\x00ReadDir":
-		return os.ReadDir
-	case "os\x00ReadFile":
-		return os.ReadFile
-	case "os\x00Remove":
-		return os.Remove
-	case "os\x00RemoveAll":
-		return os.RemoveAll
-	case "os\x00Rename":
-		return os.Rename
-	case "os\x00Stat":
-		return os.Stat
-	case "os\x00Symlink":
-		return os.Symlink
-	case "os\x00WriteFile":
-		return os.WriteFile
-	case "os/exec\x00Command":
-		return exec.Command
-	case "os/exec\x00CommandContext":
-		return exec.CommandContext
-	case "os/exec\x00LookPath":
-		return exec.LookPath
-	case "path/filepath\x00Abs":
-		return filepath.Abs
-	case "path/filepath\x00Base":
-		return filepath.Base
-	case "path/filepath\x00Clean":
-		return filepath.Clean
-	case "path/filepath\x00Dir":
-		return filepath.Dir
-	case "path/filepath\x00EvalSymlinks":
-		return filepath.EvalSymlinks
-	case "path/filepath\x00Ext":
-		return filepath.Ext
-	case "path/filepath\x00IsAbs":
-		return filepath.IsAbs
-	case "path/filepath\x00Join":
-		return filepath.Join
-	case "reflect\x00ValueOf":
-		return reflect.ValueOf
-	case "runtime\x00Gosched":
-		return runtime.Gosched
-	case "runtime\x00Stack":
-		return runtime.Stack
-	case "strconv\x00FormatFloat":
-		return strconv.FormatFloat
-	case "strconv\x00ParseFloat":
-		return strconv.ParseFloat
-	case "strings\x00Cut":
-		return strings.Cut
-	case "strings\x00Join":
-		return strings.Join
-	case "strings\x00TrimPrefix":
-		return strings.TrimPrefix
-	case "strings\x00TrimSuffix":
-		return strings.TrimSuffix
-	case "strings\x00ToUpper":
-		return strings.ToUpper
-	case "sync\x00NewCond":
-		return sync.NewCond
-	case "syscall\x00Kill":
-		return syscall.Kill
-	case "time\x00Now":
-		return time.Now
-	default:
-		return nil
-	}
 }
 
 func catalogMethod(importPath string, receiverName string, receiverPointer bool, symbol string) any {
