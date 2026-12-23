@@ -4,54 +4,23 @@ use gomlgo::ast;
 use gomlgo::token;
 use std::bytes;
 
-struct CommentInfo {
-    node: ast::Node,
-    next_start: isize,
-    previous_start: isize,
-    previous_end: isize,
-    previous_semicolon: bool,
-    lead: bool,
-    line: bool,
-}
-
 struct CommentData {
-    infos: Vec[CommentInfo],
     nodes: Vec[ast::Node],
-    lines: Vec[isize],
+    leading: HashMap[isize, isize],
+    trailing: HashMap[isize, isize],
 }
 
-fn source_lines(source: bytes::Bytes) -> Vec[isize] {
-    let result: Vec[isize] = Vec::from_array([0]);
-    for index in 0..source.len() {
+fn line_breaks(source: bytes::Bytes, start: isize, end: isize) -> isize {
+    let mut count = 0;
+    for index in start..end {
         if source.get(index) == b'\n' {
-            result.push(index + 1)
+            count += 1;
+            if count == 2 {
+                break
+            }
         }
     }
-    result
-}
-
-fn line_for(lines: Vec[isize], offset: isize) -> isize {
-    let mut low = 0;
-    let mut high = lines.len();
-    while low + 1 < high {
-        let middle = low + (high - low) / 2;
-        if lines[middle] <= offset {
-            low = middle;
-        } else {
-            high = middle;
-        }
-    }
-    low + 1
-}
-
-fn comment_end_line(value: token::Token, start_line: isize) -> isize {
-    let mut result = start_line;
-    for index in 0..value.literal.byte_len() {
-        if value.literal.byte_get(index) == b'\n' {
-            result += 1;
-        }
-    }
-    result
+    count
 }
 
 fn comment_node(value: token::Token) -> ast::Node {
@@ -64,7 +33,7 @@ fn comment_node(value: token::Token) -> ast::Node {
 }
 
 fn comment_group(tokens: Vec[token::Token], start: isize, end: isize) -> ast::Node {
-    let values: Vec[ast::Node] = Vec::new();
+    let values: Vec[ast::Node] = Vec::with_capacity(end - start);
     for index in start..end {
         values.push(comment_node(tokens[index]))
     }
@@ -76,188 +45,93 @@ fn comment_group(tokens: Vec[token::Token], start: isize, end: isize) -> ast::No
     )
 }
 
-fn append_comment_info(
-    data: CommentData,
-    tokens: Vec[token::Token],
-    start: isize,
-    end: isize,
-    next: token::Token,
-    previous: Option[token::Token],
-    lead: bool,
-    line: bool,
-) -> () {
-    let node = comment_group(tokens, start, end);
-    data.nodes.push(node);
-    data.infos.push(
-        CommentInfo {
-            node,
-            next_start: next.start,
-            previous_start: match previous {
-                Some(value) => value.start,
-                None => -1,
-            },
-            previous_end: match previous {
-                Some(value) => value.end,
-                None => -1,
-            },
-            previous_semicolon: match previous {
-                Some(value) => token::equal(value.kind, token::Kind::Semicolon) && !value.synthetic,
-                None => false,
-            },
-            lead,
-            line,
-        },
-    )
+fn bind_comment(bindings: HashMap[isize, isize], offset: isize, group: isize) -> () {
+    if !bindings.contains(offset) {
+        bindings[offset] = group;
+    }
 }
 
 fn analyze_comments(source: bytes::Bytes, tokens: Vec[token::Token]) -> CommentData {
-    let data = CommentData { infos: Vec::new(), nodes: Vec::new(), lines: source_lines(source) };
+    let data = CommentData { nodes: Vec::new(), leading: HashMap::new(), trailing: HashMap::new() };
     let mut index = 0;
-    let mut previous: Option[token::Token] = Option::None;
+    let mut retained = 0;
     while index < tokens.len() {
         if !token::equal(tokens[index].kind, token::Kind::Comment) {
-            previous = Option::Some(tokens[index]);
+            if retained != index {
+                tokens[retained] = tokens[index];
+            }
+            retained += 1;
             index += 1;
-        } else {
-            let run_end = Ref::new(index);
-            while run_end.get() < tokens.len()
-                && token::equal(tokens[run_end.get()].kind, token::Kind::Comment) {
-                run_end.set(run_end.get() + 1)
-            }
-            let previous_line = match previous {
-                Some(value) => line_for(data.lines, value.start),
-                None => -1,
+            continue
+        }
+        let mut follows_token = retained > 0
+            && line_breaks(source, tokens[retained - 1].start, tokens[index].start) == 0;
+        while index < tokens.len() && token::equal(tokens[index].kind, token::Kind::Comment) {
+            let start = index;
+            index += 1;
+            let allowed = if follows_token {
+                0
+            } else {
+                1
             };
-            if line_for(data.lines, tokens[index].start) == previous_line {
-                let group_end = Ref::new(index + 1);
-                let end_line = Ref::new(comment_end_line(tokens[index], previous_line));
-                while group_end.get() < run_end.get()
-                    && line_for(data.lines, tokens[group_end.get()].start) <= end_line.get() {
-                    end_line.set(
-                        comment_end_line(
-                            tokens[group_end.get()],
-                            line_for(data.lines, tokens[group_end.get()].start),
-                        ),
-                    );
-                    group_end.set(group_end.get() + 1)
-                }
-                let next = tokens[group_end.get()];
-                let line_comment = (line_for(data.lines, next.start) != end_line.get()
-                    || token::equal(next.kind, token::Kind::Semicolon)
-                    || token::equal(next.kind, token::Kind::Eof))
-                    && !(token::equal(next.kind, token::Kind::Semicolon) && !next.synthetic);
-                append_comment_info(
-                    data,
-                    tokens,
-                    index,
-                    group_end.get(),
-                    next,
-                    previous,
-                    false,
-                    line_comment,
-                );
-                index = group_end.get();
+            while index < tokens.len() && token::equal(tokens[index].kind, token::Kind::Comment)
+                && line_breaks(source, tokens[index - 1].end, tokens[index].start) <= allowed {
+                index += 1;
             }
-            while index < run_end.get() {
-                let group_end = Ref::new(index + 1);
-                let end_line = Ref::new(
-                    comment_end_line(tokens[index], line_for(data.lines, tokens[index].start)),
-                );
-                while group_end.get() < run_end.get()
-                    && line_for(data.lines, tokens[group_end.get()].start) <= end_line.get() + 1 {
-                    end_line.set(
-                        comment_end_line(
-                            tokens[group_end.get()],
-                            line_for(data.lines, tokens[group_end.get()].start),
-                        ),
-                    );
-                    group_end.set(group_end.get() + 1)
+            let next = tokens[index];
+            let breaks = line_breaks(source, tokens[index - 1].end, next.start);
+            if follows_token {
+                let trailing = if token::equal(next.kind, token::Kind::Semicolon) {
+                    next.synthetic
+                } else {
+                    breaks > 0 || token::equal(next.kind, token::Kind::Eof)
+                };
+                if trailing {
+                    let previous = tokens[retained - 1];
+                    bind_comment(data.trailing, previous.end, data.nodes.len());
+                    if token::equal(previous.kind, token::Kind::Semicolon) && !previous.synthetic {
+                        bind_comment(data.trailing, previous.start, data.nodes.len())
+                    }
                 }
-                let next = tokens[group_end.get()];
-                let lead = group_end.get() == run_end.get()
-                    && end_line.get() + 1 == line_for(data.lines, next.start);
-                append_comment_info(
-                    data,
-                    tokens,
-                    index,
-                    group_end.get(),
-                    next,
-                    previous,
-                    lead,
-                    false,
-                );
-                index = group_end.get();
+            } else if !token::equal(next.kind, token::Kind::Comment) && breaks == 1 {
+                bind_comment(data.leading, next.start, data.nodes.len())
             }
+            data.nodes.push(comment_group(tokens, start, index));
+            follows_token = false;
         }
     }
+    tokens.truncate(retained);
     data
 }
 
-fn lead_comment(parser: Parser, start: isize) -> Option[ast::Node] {
-    for value in parser.comment_infos {
-        if value.lead && value.next_start == start {
-            return Option::Some(value.node)
-        }
-    }
-    Option::None
+fn declaration_node(parser: Parser, kind: ast::Kind, start: isize, end: isize, fields: ast::Fields) -> ast::Node {
+    with_comments(parser, ast::typed_node(kind, start, end, fields))
 }
 
-fn line_comment(parser: Parser, end: isize) -> Option[ast::Node] {
-    for value in parser.comment_infos {
-        if value.line
-            && (value.previous_end == end
-                || (value.previous_semicolon && value.previous_start == end)) {
-            return Option::Some(value.node)
-        }
-    }
-    Option::None
-}
-
-fn attach_value(parser: Parser, value: ast::Value, fields: bool) -> ast::Value {
-    match value {
-        ast::Value::Node(node) => ast::Value::Node(attach_comments(parser, node, fields)),
-        ast::Value::Nodes(nodes) => {
-            let result: Vec[ast::Node] = Vec::with_capacity(nodes.len());
-            for node in nodes {
-                result.push(attach_comments(parser, node, fields))
-            }
-            ast::Value::Nodes(result)
-        },
-        other => other,
-    }
-}
-
-fn attach_comments(parser: Parser, value: ast::Node, field_comments: bool) -> ast::Node {
-    let entries = match value.fields {
-        ast::Fields::Ident(_) | ast::Fields::Literal { token: _, value: _ } => return value,
-        _ => ast::field_entries(value),
+fn with_comments(parser: Parser, value: ast::Node) -> ast::Node {
+    let Some(data) = parser.comments else {
+        return value
     };
-    let fields: Vec[(string, ast::Value)] = Vec::with_capacity(entries.len());
-    for entry in entries {
-        let nested_fields = (ast::kind_equal(value.kind, ast::Kind::StructType)
-            && entry.0 == "fields")
-            || (ast::kind_equal(value.kind, ast::Kind::InterfaceType) && entry.0 == "methods")
-            || (ast::kind_equal(value.kind, ast::Kind::FieldList) && entry.0 == "list"
-                && field_comments);
-        let attached = if entry.0 == "doc"
-            && (ast::kind_equal(value.kind, ast::Kind::File)
-                || ast::kind_equal(value.kind, ast::Kind::GenDecl)
-                || ast::kind_equal(value.kind, ast::Kind::FuncDecl)
-                || ast::kind_equal(value.kind, ast::Kind::ImportSpec)
-                || ast::kind_equal(value.kind, ast::Kind::ValueSpec)
-                || ast::kind_equal(value.kind, ast::Kind::TypeSpec)
-                || (ast::kind_equal(value.kind, ast::Kind::Field) && field_comments)) {
-            ast::optional_node(lead_comment(parser, value.span.start))
-        } else if entry.0 == "comment"
-            && (ast::kind_equal(value.kind, ast::Kind::ImportSpec)
-                || ast::kind_equal(value.kind, ast::Kind::ValueSpec)
-                || ast::kind_equal(value.kind, ast::Kind::TypeSpec)
-                || (ast::kind_equal(value.kind, ast::Kind::Field) && field_comments)) {
-            ast::optional_node(line_comment(parser, value.span.end))
-        } else {
-            attach_value(parser, entry.1, nested_fields)
-        };
-        fields.push((entry.0, attached))
+    let doc = data.leading[value.span.start];
+    let trailing = match value.kind {
+        ast::Kind::ImportSpec | ast::Kind::ValueSpec | ast::Kind::TypeSpec | ast::Kind::Field => data.trailing[value.span.end],
+        _ => Option::None,
+    };
+    if doc.is_none() && trailing.is_none() {
+        return value
     }
-    ast::node(value.kind, value.span.start, value.span.end, fields)
+    let entries = ast::field_entries(value);
+    for index in 0..entries.len() {
+        let name = entries[index].0;
+        if name == "doc" {
+            if let Some(group) = doc {
+                entries[index] = (name, ast::node_value(data.nodes[group]));
+            }
+        } else if name == "comment" {
+            if let Some(group) = trailing {
+                entries[index] = (name, ast::node_value(data.nodes[group]));
+            }
+        }
+    }
+    ast::node(value.kind, value.span.start, value.span.end, entries)
 }

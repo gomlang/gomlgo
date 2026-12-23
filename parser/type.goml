@@ -528,7 +528,7 @@ fn parse_struct_type(parser: Parser) -> ast::Node {
         let before = cursor_position(parser);
         if at(parser, token::Kind::Ident) || at(parser, token::Kind::Mul)
             || at(parser, token::Kind::Lparen) {
-            fields.push(parse_struct_field(parser));
+            fields.push(with_comments(parser, parse_struct_field(parser)));
             consume_semicolon(parser)
         } else {
             report(parser, current(parser).start, "expected field declaration");
@@ -628,10 +628,18 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
                 )
             }
             let signature = parse_func_type_after_keyword(parser, -1);
-            methods.push(field_node(Vec::from_array([name]), Option::Some(signature), Option::None))
+            methods.push(
+                with_comments(
+                    parser,
+                    field_node(Vec::from_array([name]), Option::Some(signature), Option::None),
+                ),
+            )
         } else if at(parser, token::Kind::Tilde) || type_first(peek(parser)) {
             methods.push(
-                field_node(Vec::new(), Option::Some(parse_interface_term(parser)), Option::None),
+                with_comments(
+                    parser,
+                    field_node(Vec::new(), Option::Some(parse_interface_term(parser)), Option::None),
+                ),
             )
         } else {
             report(parser, current(parser).start, "expected interface method or type term");

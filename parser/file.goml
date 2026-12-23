@@ -43,7 +43,8 @@ fn parse_import_spec(parser: Parser) -> ast::Node {
         Some(value) => value.span.start,
         None => path.span.start,
     };
-    let spec = ast::typed_node(
+    let spec = declaration_node(
+        parser,
         ast::Kind::ImportSpec,
         start,
         path.span.end,
@@ -87,7 +88,8 @@ fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node 
             None => names[names.len() - 1].span.end,
         }
     };
-    ast::typed_node(
+    declaration_node(
+        parser,
         ast::Kind::ValueSpec,
         names[0].span.start,
         end,
@@ -115,7 +117,8 @@ fn parse_type_spec(parser: Parser) -> ast::Node {
         None => -1,
     };
     let type_value = parse_type(parser);
-    ast::typed_node(
+    declaration_node(
+        parser,
         ast::Kind::TypeSpec,
         name.span.start,
         type_value.span.end,
@@ -166,7 +169,8 @@ fn parse_general_declaration(parser: Parser) -> ast::Node {
     } else {
         keyword.end
     };
-    ast::typed_node(
+    declaration_node(
+        parser,
         ast::Kind::GenDecl,
         keyword.start,
         end,
@@ -215,7 +219,8 @@ fn parse_function_declaration(parser: Parser) -> ast::Node {
         Some(value) => value.span.end,
         None => function_type.span.end,
     };
-    ast::typed_node(
+    declaration_node(
+        parser,
         ast::Kind::FuncDecl,
         keyword.start,
         end,
@@ -333,7 +338,8 @@ fn parse_file_node(parser: Parser) -> ast::Node {
     } else {
         declarations[declarations.len() - 1].span.end
     };
-    ast::typed_node(
+    declaration_node(
+        parser,
         ast::Kind::File,
         package_keyword.start,
         end,
@@ -352,10 +358,9 @@ fn parse_file_node(parser: Parser) -> ast::Node {
             } else {
                 Option::Some(parser.imports)
             },
-            comments: if parser.comment_nodes.is_empty() {
-                Option::None
-            } else {
-                Option::Some(parser.comment_nodes)
+            comments: match parser.comments {
+                Some(data) => Option::Some(data.nodes),
+                None => Option::None,
             },
             go_version: parser.go_version,
         },
@@ -364,12 +369,7 @@ fn parse_file_node(parser: Parser) -> ast::Node {
 
 pub fn parse_file_bytes(source: bytes::Bytes) -> ParseResult {
     let parser = parser_new(source);
-    let parsed = parse_file_node(parser);
-    let root = if parser.comment_infos.is_empty() {
-        parsed
-    } else {
-        attach_comments(parser, parsed, false)
-    };
+    let root = parse_file_node(parser);
     result(parser, Option::Some(root))
 }
 
@@ -390,7 +390,7 @@ pub fn parse_file(source: string) -> ParseResult {
 }
 
 pub fn parse_expr_bytes(source: bytes::Bytes) -> ParseResult {
-    let parser = parser_new(source);
+    let parser = parser_new_with_mode(source, false, false);
     let root = parse_expression(parser);
     let _ = eat(parser, token::Kind::Semicolon);
     if !eof(parser) {

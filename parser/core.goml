@@ -32,8 +32,7 @@ struct Parser {
     diagnostic_limit_hit: Ref[bool],
     diagnostics: Vec[diagnostic::Diagnostic],
     imports: Vec[ast::Node],
-    comment_infos: Vec[CommentInfo],
-    comment_nodes: Vec[ast::Node],
+    comments: Option[CommentData],
     go_version: string,
     source_len: isize,
     skip_function_bodies: bool,
@@ -50,9 +49,7 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
         Some(_) => scanner::ScanResult { tokens: Vec::with_capacity(64), diagnostics: Vec::new() },
         None => scanner::scan_bytes(source),
     };
-    let comment_infos: Vec[CommentInfo] = Vec::new();
-    let comment_nodes: Vec[ast::Node] = Vec::new();
-    let (go_version, comment_limit) = match scanner_cursor {
+    let (go_version, has_comments) = match scanner_cursor {
         Some(cursor) => {
             let mut version = "";
             loop {
@@ -67,35 +64,16 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
                     break
                 }
             }
-            let metadata = (version, 0);
+            let metadata = (version, false);
             metadata
         },
         None => token_metadata(scanned.tokens),
     };
-    if retain_comments && comment_limit > 0 {
-        let comments = analyze_comments(source, scanned.tokens);
-        for value in comments.infos {
-            comment_infos.push(value)
-        }
-        for value in comments.nodes {
-            comment_nodes.push(value)
-        }
-    }
-    if comment_limit > 0 {
-        let mut write_index = 0;
-        for read_index in 0..scanned.tokens.len() {
-            let value = scanned.tokens[read_index];
-            if !token::equal(value.kind, token::Kind::Comment) {
-                if write_index != read_index {
-                    scanned.tokens[write_index] = value;
-                }
-                write_index += 1;
-            }
-        }
-        while scanned.tokens.len() > write_index {
-            let _ = scanned.tokens.pop();
-        }
-    }
+    let comments = if has_comments {
+        Option::Some(analyze_comments(source, scanned.tokens))
+    } else {
+        Option::None
+    };
     Parser {
         tokens: scanned.tokens,
         scanner_cursor,
@@ -112,8 +90,7 @@ fn parser_new_with_mode(source: bytes::Bytes, retain_comments: bool, skip_functi
         diagnostic_limit_hit: Ref::new(false),
         diagnostics: scanned.diagnostics,
         imports: Vec::new(),
-        comment_infos,
-        comment_nodes,
+        comments,
         go_version,
         source_len,
         skip_function_bodies,
