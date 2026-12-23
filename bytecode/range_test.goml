@@ -1,0 +1,45 @@
+package bytecode;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn reports_invalid_range_state_captures_and_results() -> () {
+    let program = minimal_program();
+    let int_type = testing::expect_some(
+        go_types::basic_type(program.world, "int"),
+        "missing int type",
+    );
+    let bool_type = testing::expect_some(
+        go_types::basic_type(program.world, "bool"),
+        "missing bool type",
+    );
+    let function = program.functions[0];
+    function.locals.push(
+        Local { id: local_id(0), object: Option::None, name: "state", type_id: bool_type },
+    );
+    function.register_types.push(int_type);
+    let location = function.blocks[0].terminator.location;
+    function.blocks[0].instructions.push(
+        Instruction {
+            kind: InstructionKind::RangeYield {
+                local: local_id(0),
+                target: register_id(0),
+                exit: Option::Some(-1),
+            },
+            location,
+        },
+    );
+    function.blocks[0].instructions.push(
+        Instruction {
+            kind: InstructionKind::RangeStart { local: local_id(25), parent: Option::None },
+            location,
+        },
+    );
+    let diagnostics = verify(program);
+    testing::assert(contains_message(diagnostics, "range state local is not int typed"));
+    testing::assert(contains_message(diagnostics, "range state has incorrect capture scope"));
+    testing::assert(contains_message(diagnostics, "range yield target is not bool typed"));
+    testing::assert(contains_message(diagnostics, "negative range exit number"));
+    testing::assert(contains_message(diagnostics, "invalid local 25"))
+}

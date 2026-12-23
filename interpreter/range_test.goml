@@ -1,6 +1,38 @@
 package interpreter;
 
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
 #[test]
 fn matches_go126_for_range_assignments() -> () {
     assert_matches_go("range_assign")
+}
+
+#[test]
+fn matches_go126_for_range_functions() -> () {
+    assert_matches_go("range_function");
+    assert_matches_go("range_flow");
+    assert_matches_go("range_return")
+}
+
+#[test]
+fn matches_go126_for_range_panics_and_goroutines() -> () {
+    assert_matches_go("range_panic");
+    assert_matches_go("range_concurrent")
+}
+
+#[test]
+fn preserves_range_function_error_locations_and_limits() -> () {
+    assert_runtime_error(
+        "range_guard",
+        "range function continued iteration after function for loop body returned false",
+    );
+    let config = default_config();
+    config.max_steps = 64.to_i64();
+    let result = run(load_bytecode("range_limit"), config);
+    let error = testing::expect_some(result.error, "missing range execution limit");
+    let location = testing::expect_some(error.location, "missing range error location");
+    testing::assert(location.start >= 0 && location.end > location.start);
+    testing::assert(result.stderr.to_string_utf8().unwrap_or("").contains("instruction limit"))
 }
