@@ -1,0 +1,75 @@
+package interpreter;
+
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn matches_go_for_integer_calls_captures_and_range_guards() -> () {
+    let program = load_bytecode("fast_integer");
+    testing::assert(!program_needs_scheduler(program));
+    let mut pure = false;
+    let mut closure = false;
+    let mut iterator = false;
+    for entry in fast_functions(program) {
+        if let FastFunction::Integer(plan) = entry {
+            match plan.result {
+                FastIntegerResult::Yield => {
+                    iterator = true;
+                },
+                FastIntegerResult::Integer { .. } if plan.stores.is_empty() => {
+                    pure = true;
+                },
+                _ if !plan.stores.is_empty() => {
+                    closure = true;
+                },
+                _ => {},
+            }
+        }
+    }
+    testing::assert(pure && closure && iterator);
+    assert_program_matches_go("fast_integer", program)
+}
+
+#[test]
+fn preserves_integer_call_steps_and_limit_locations() -> () {
+    let program = load_bytecode("fast_integer");
+    let complete = run(program, default_config());
+    testing::assert_eq(complete.exit_code, 0);
+    for limit in Vec::from_array([7, 32, 108, 204, 407, 518, 647, complete.steps.to_isize()]) {
+        let config = default_config();
+        config.max_steps = limit.to_i64();
+        let regular = testing::expect_ok(
+            initialize_state(program, config),
+            "state initialization failed",
+        );
+        for index in 0..regular.fast_functions.len() {
+            regular.fast_functions[index] = FastFunction::Unavailable;
+        }
+        let result = execute_program(regular);
+        let optimized = run(program, config);
+        testing::assert_eq(optimized.steps, regular.steps.get());
+        match result {
+            Err(message) => {
+                let error = testing::expect_some(optimized.error, "missing step limit");
+                testing::assert_eq(error.message, message);
+                let expected = testing::expect_some(
+                    current_location(regular),
+                    "missing original location",
+                );
+                let actual = testing::expect_some(error.location, "missing optimized location");
+                testing::assert_eq(actual.function.value, expected.function.value);
+                testing::assert_eq(actual.start, expected.start);
+                testing::assert_eq(actual.end, expected.end)
+            },
+            Ok(InvocationOutcome::Returned(_)) => {
+                testing::assert_eq(optimized.exit_code, 0);
+                testing::assert_eq(
+                    optimized.stderr.to_string_utf8().unwrap_or(""),
+                    regular.stderr.to_string_utf8().unwrap_or(""),
+                )
+            },
+            _ => testing::fail("unexpected integer program result"),
+        }
+    }
+}
