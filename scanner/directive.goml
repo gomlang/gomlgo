@@ -1,6 +1,26 @@
 package scanner;
 
+use gomlgo::token;
+use std::bytes;
 use std::num;
+
+pub struct LineDirective {
+    pub offset: isize,
+    pub name: string,
+    pub line: isize,
+    pub column: isize,
+}
+
+pub fn line_directives(source: bytes::Bytes) -> Vec[LineDirective] {
+    let result: Vec[LineDirective] = Vec::new();
+    let cursor = new_header_cursor(source);
+    cursor.directives = Option::Some(result);
+    loop {
+        if token::equal(next_token(cursor).kind, token::Kind::Eof) {
+            return result
+        }
+    }
+}
 
 const MAX_DIRECTIVE_POSITION: isize = 1 << 30;
 
@@ -33,7 +53,7 @@ fn check_line_directive(scanner: Scanner, start: isize, end: isize) -> () {
         return
     }
     let (previous, line) = directive_suffix(scanner, first, offset - 1);
-    let (line_offset, line_end, line_number) = match (line, number) {
+    let (line_offset, line_end, line_number, column) = match (line, number) {
         (Some(value), Some(column)) => {
             if column == 0 || column > MAX_DIRECTIVE_POSITION {
                 report(
@@ -43,15 +63,33 @@ fn check_line_directive(scanner: Scanner, start: isize, end: isize) -> () {
                 );
                 return
             };
-            (previous, offset - 1, value)
+            (previous, offset - 1, value, column)
         },
-        _ => (offset, end, number.unwrap_or(0)),
+        _ => (offset, end, number.unwrap_or(0), 0),
     };
     if line_number == 0 || line_number > MAX_DIRECTIVE_POSITION {
         report(
             scanner,
             line_offset,
             "invalid line number: " + scanner_text(scanner, line_offset, line_end),
-        )
+        );
+        return
+    }
+    if let Some(directives) = scanner.directives {
+        let next_offset = if scanner.source[start + 1] == b'*' {
+            scanner.offset.get()
+        } else {
+            scanner.offset.get() + 1
+        };
+        if next_offset < scanner.source.len() {
+            directives.push(
+                LineDirective {
+                    offset: next_offset,
+                    name: scanner_text(scanner, first, line_offset - 1),
+                    line: line_number,
+                    column,
+                },
+            )
+        }
     }
 }

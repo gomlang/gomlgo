@@ -36,6 +36,7 @@ pub struct Scanner {
     read_offset: Ref[isize],
     insert_semi: Ref[bool],
     pending_newline: Ref[isize],
+    directives: Option[Vec[LineDirective]],
     diagnostics: Vec[diagnostic::Diagnostic],
 }
 
@@ -216,6 +217,7 @@ fn scanner_at_start(source: Vec[byte], source_string: Option[string]) -> Scanner
         read_offset: Ref::new(0),
         insert_semi: Ref::new(false),
         pending_newline: Ref::new(-1),
+        directives: Option::None,
         diagnostics: Vec::new(),
     };
     next(scanner);
