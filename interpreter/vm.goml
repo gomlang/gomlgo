@@ -6087,6 +6087,7 @@ fn runtime_fault_message(message: string) -> string {
         || message == "close of nil channel"
         || message == "close of closed channel"
         || message.starts_with("interface conversion:")
+        || message.starts_with("hash of unhashable type: ")
         || message.starts_with("runtime error: ") {
         message
     } else if message == "negative shift count" {
