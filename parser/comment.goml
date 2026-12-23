@@ -88,10 +88,13 @@ fn analyze_comments(source: bytes::Bytes, tokens: Vec[token::Token]) -> CommentD
                 };
                 if trailing {
                     let previous = tokens[retained - 1];
-                    bind_comment(data.trailing, previous.end, data.nodes.len());
-                    if token::equal(previous.kind, token::Kind::Semicolon) && !previous.synthetic {
-                        bind_comment(data.trailing, previous.start, data.nodes.len())
-                    }
+                    let end = if retained > 1 && token::equal(previous.kind, token::Kind::Semicolon)
+                        && !previous.synthetic {
+                        tokens[retained - 2].end
+                    } else {
+                        previous.end
+                    };
+                    bind_comment(data.trailing, end, data.nodes.len())
                 }
             } else if !token::equal(next.kind, token::Kind::Comment) && breaks == 1 {
                 bind_comment(data.leading, next.start, data.nodes.len())
