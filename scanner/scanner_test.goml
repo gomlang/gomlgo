@@ -179,3 +179,36 @@ fn token_buffer_growth_preserves_dense_and_sparse_offsets() -> () {
     }
     testing::assert(token::equal(result.tokens[8192].kind, token::Kind::Eof))
 }
+
+fn assert_scan_diagnostics(source: bytes::Bytes) -> () {
+    let actual = scan_bytes(source);
+    let expected = oracle_scan(source);
+    testing::assert_eq(actual.diagnostics.len(), expected.diagnostics.len());
+    for index in 0..expected.diagnostics.len() {
+        testing::assert_eq(actual.diagnostics[index].offset, expected.diagnostics[index].offset);
+        testing::assert_eq(actual.diagnostics[index].message, expected.diagnostics[index].message)
+    }
+}
+
+#[test]
+fn reports_utf16_marker_width_and_advances_to_eof() -> () {
+    for source in[
+        bytes::Bytes::from_vec(Vec::from_array([255, 254, b'a', 0, b'b', 0])),
+        bytes::Bytes::from_vec(Vec::from_array([254, 255, 0, b'a', 0, b'b'])),
+    ] {
+        assert_scan_matches_bytes(source);
+        assert_scan_diagnostics(source)
+    }
+}
+
+#[test]
+fn includes_offending_characters_in_scanner_diagnostics() -> () {
+    for source in[
+        "# @ 😀 “quoted”",
+        "0b1012 008 0o9 0b1E1 0o1e2 1P2 1p2",
+        "'\\xG0' \"\\u12x\" '\\12'",
+        "x\t\u00A0\u200B",
+    ] {
+        assert_scan_diagnostics(bytes::Bytes::from_string(source))
+    }
+}
