@@ -244,16 +244,7 @@ fn search_node(
                     name,
                 )
             }
-            search_underlying(
-                world,
-                named_underlying,
-                node.index,
-                indirect,
-                addressable,
-                name,
-                matches,
-                next,
-            )
+            search_underlying(world, named_underlying, node.index, indirect, name, matches, next)
         },
         TypeKind::Interface { methods: _, embeddeds: _, comparable: _, implicit: _ } => {
             let methods = cached_interface_methods(world, value);
@@ -285,7 +276,7 @@ fn search_node(
                 )
             }
         },
-        _ => search_underlying(world, value, node.index, indirect, addressable, name, matches, next),
+        _ => search_underlying(world, value, node.index, indirect, name, matches, next),
     }
 }
 
@@ -294,23 +285,11 @@ fn search_underlying(
     value: TypeId,
     path: Vec[isize],
     indirect: bool,
-    addressable: bool,
     name: string,
     matches: Vec[Selection],
     next: Vec[SearchNode],
 ) -> () {
-    let _ = addressable;
     match type_data(world, underlying(world, value)).kind {
-        TypeKind::Pointer { element } => search_underlying(
-            world,
-            element,
-            path,
-            true,
-            addressable,
-            name,
-            matches,
-            next,
-        ),
         TypeKind::Struct { fields } => {
             for field_index in 0..fields.len() {
                 let field = fields[field_index];
@@ -353,11 +332,21 @@ fn search_underlying(
 }
 
 pub fn lookup_field_or_method_detailed(world: World, value: TypeId, addressable: bool, name: string) -> FieldOrMethodLookup {
-    if pointer_indirection_forbidden(world, value) {
+    let receiver = match type_data(world, unalias(world, value)).kind {
+        TypeKind::Named { object: _, underlying: _, type_params: _, type_args: _, methods: _ } => {
+            let base = underlying(world, value);
+            match type_data(world, base).kind {
+                TypeKind::Pointer { element: _ } => base,
+                _ => value,
+            }
+        },
+        _ => value,
+    };
+    if pointer_indirection_forbidden(world, receiver) {
         return FieldOrMethodLookup::Missing
     }
     let mut current: Vec[SearchNode] = Vec::from_array(
-        [SearchNode { type_id: value, index: Vec::new(), indirect: false }],
+        [SearchNode { type_id: receiver, index: Vec::new(), indirect: false }],
     );
     let visited: Vec[TypeId] = Vec::new();
     while !current.is_empty() {
@@ -370,6 +359,10 @@ pub fn lookup_field_or_method_detailed(world: World, value: TypeId, addressable:
             }
         }
         if matches.len() == 1 {
+            if receiver.value != value.value && valid_object_id(world, matches[0].object)
+                && world.objects[matches[0].object.value].kind == ObjectKind::Func {
+                return FieldOrMethodLookup::Missing
+            }
             return FieldOrMethodLookup::Found(matches[0])
         } else if matches.len() > 1 {
             return FieldOrMethodLookup::Ambiguous
