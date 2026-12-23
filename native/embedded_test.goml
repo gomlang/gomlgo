@@ -1,5 +1,6 @@
 package native;
 
+use std::path;
 use std::testing;
 
 fn embedded_request() -> BuildRequest {
@@ -160,4 +161,25 @@ fn isolated_filesystems_preserve_source_boundaries_and_cache_inputs() -> () {
         "modified files rejected",
     );
     testing::assert(plan.cache_key != changed.cache_key)
+}
+
+#[test]
+fn relative_image_roots_use_absolute_go_cache_directories() -> () {
+    let request = embedded_request();
+    request.cache_root = "_artifact/native cache";
+    let root = testing::expect_ok(path::absolute_structured(request.cache_root), "cache path");
+    let plan = testing::expect_ok(
+        build_embedded_plan(
+            request,
+            example_manifest(),
+            Vec::from_array([embedded_set(1, "asset", "data")]),
+        ),
+        "relative cache plan failed",
+    );
+    let environment: HashMap[string, string] = HashMap::new();
+    for (name, value) in plan.environment {
+        environment[name] = value;
+    }
+    testing::assert(environment["GOCACHE"] == Option::Some(path::join(root, ".go-build")));
+    testing::assert(environment["GOMODCACHE"] == Option::Some(path::join(root, ".go-mod")))
 }
