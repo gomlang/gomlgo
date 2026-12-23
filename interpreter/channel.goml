@@ -11,6 +11,7 @@ struct ChannelValue {
     element_type: go_types::TypeId,
     capacity: isize,
     values: collections::Deque[Value],
+    zero_count: Option[Ref[isize]],
     closed: Ref[bool],
 }
 
@@ -22,6 +23,7 @@ fn new_channel_value(world: go_types::World, element_type: go_types::TypeId, req
     if capacity < 0 {
         return Result::Err(CHANNEL_SIZE_ERROR)
     }
+    let mut zero_count = Option::None;
     if capacity > 0 {
         let sizes = go_types::gc_sizes("amd64").ok_or("amd64 sizes are unavailable")?;
         let element_bytes = go_types::sizeof(world, element_type, sizes);
@@ -30,19 +32,26 @@ fn new_channel_value(world: go_types::World, element_type: go_types::TypeId, req
                 > (MAX_ALLOCATION_BYTES - CHANNEL_HEADER_BYTES).to_i64() / capacity.to_i64() {
             return Result::Err(CHANNEL_SIZE_ERROR)
         }
+        if element_bytes == 0 {
+            zero_count = Option::Some(Ref::new(0));
+        }
     }
     Result::Ok(
         ChannelValue {
             element_type,
             capacity,
             values: collections::Deque::new(),
+            zero_count,
             closed: Ref::new(false),
         },
     )
 }
 
 fn channel_length(channel: ChannelValue) -> isize {
-    channel.values.len()
+    match channel.zero_count {
+        Some(count) => count.get(),
+        None => channel.values.len(),
+    }
 }
 
 fn channel_can_buffer_send(channel: ChannelValue) -> bool {
@@ -59,17 +68,30 @@ fn channel_buffer_send(channel: ChannelValue, value: Value) -> Result[(), string
     } else if !channel_can_buffer_send(channel) {
         Result::Err("channel buffer is full")
     } else {
-        channel.values.push_back(copy_value(value));
+        match channel.zero_count {
+            Some(count) => {
+                if count.get() == 0 {
+                    channel.values.push_back(copy_value(value))
+                }
+                count.set(count.get() + 1)
+            },
+            None => channel.values.push_back(copy_value(value)),
+        }
         Result::Ok(())
     }
 }
 
 fn channel_buffer_receive(channel: ChannelValue) -> Result[Value, string] {
-    if !channel_has_value(channel) {
-        Result::Err("channel buffer is empty")
-    } else {
-        Result::Ok(copy_value(channel.values.pop_front().ok_or("channel buffer is empty")?))
+    if let Some(count) = channel.zero_count {
+        if count.get() == 0 {
+            return Result::Err("channel buffer is empty")
+        }
+        count.set(count.get() - 1);
+        if count.get() > 0 {
+            return Result::Ok(copy_value(channel.values.front().ok_or("channel buffer is empty")?))
+        }
     }
+    channel.values.pop_front().ok_or("channel buffer is empty")
 }
 
 fn channel_close(channel: ChannelValue) -> Result[(), string] {
