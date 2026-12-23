@@ -1,0 +1,18 @@
+package checker;
+
+#[test]
+fn constant_diagnostics_display_rounded_values_and_preserve_source_spelling() -> () {
+    check_source_diagnostics(
+        "package p\nvar _ int = 0x1p4095\nvar _ int = 1e-323\nvar _ int = 1.01234567890123e5000\nvar _ int = 0xdeadbeefi\nvar _ int = min(1.23456789123, 2.45)\nvar _ int = complex(1, -2)\n",
+    );
+    check_source_diagnostics(
+        "package p\nconst S = \"abcdefghijklmnñopqrstuvwxyzabcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz\"\nvar _ int = S\n",
+    )
+}
+
+#[test]
+fn failed_numeric_assignments_use_source_and_destination_types() -> () {
+    check_source_diagnostics(
+        "package p\nvar _ int = 1e200\nvar _ int8 = 0x1p128\nvar _ int8 = 256\nvar _ float32 = 0x1p128\nvar _ int = float64(1.25)\nfunc accept(x int) {}\nfunc f() { accept(1e200) }\n",
+    )
+}
