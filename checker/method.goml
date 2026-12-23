@@ -718,6 +718,8 @@ fn resolve_receiver(
                             },
                         },
                     );
+                    state.type_fact_indices.push(-1);
+                    state.use_fact_indices.push(-1);
                     id
                 },
                 None => name_node,
