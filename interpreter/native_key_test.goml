@@ -57,3 +57,8 @@ fn native_dynamic_assertions_match_go() -> () {
 fn native_hash_diagnostics_match_go() -> () {
     assert_native_keys_match_go("native_hash_diagnostics")
 }
+
+#[test]
+fn native_channel_keys_match_go() -> () {
+    assert_native_keys_match_go("native_channel_keys")
+}

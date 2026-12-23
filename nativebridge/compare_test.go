@@ -117,6 +117,32 @@ func TestNativeUnhashableAndNonreflexiveValues(t *testing.T) {
 	}
 }
 
+func TestNativeNilKeyKinds(t *testing.T) {
+	for _, test := range []struct {
+		key  any
+		kind string
+	}{
+		{nil, "interface"},
+		{(*int)(nil), "pointer"},
+		{(<-chan struct{})(nil), "channel"},
+		{new(int), ""},
+		{make(chan struct{}), ""},
+		{[]int(nil), ""},
+		{map[int]int(nil), ""},
+		{(func())(nil), ""},
+	} {
+		value := reflect.ValueOf(&test.key).Elem()
+		if got := NilKeyKind(value); got != test.kind {
+			t.Fatalf("boxed %T returned nil kind %q, want %q", test.key, got, test.kind)
+		}
+		if test.key != nil {
+			if got := NilKeyKind(value.Elem()); got != test.kind {
+				t.Fatalf("unboxed %T returned nil kind %q, want %q", test.key, got, test.kind)
+			}
+		}
+	}
+}
+
 func TestNativeInterfaceValues(t *testing.T) {
 	var empty any
 	if ValidValue(DynamicValue(reflect.ValueOf(&empty).Elem())) {
