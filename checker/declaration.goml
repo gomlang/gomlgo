@@ -213,6 +213,7 @@ struct CheckState {
     pending_type_indices: HashMap[isize, isize],
     active_type_objects: Vec[go_types::ObjectId],
     deferred_type_validations: Vec[go_types::TypeId],
+    named_type_validations: HashMap[isize, bool],
     deferred_embedded_fields: Vec[(syntax::NodeId, go_types::TypeId)],
     deferred_map_keys: Vec[syntax::NodeId],
     checked_map_keys: collections::BitSet,
@@ -1624,14 +1625,6 @@ fn unresolved_disabled_alias(state: CheckState, object: go_types::ObjectId) -> b
     }
 }
 
-fn copied_object_ids(values: Vec[go_types::ObjectId]) -> Vec[go_types::ObjectId] {
-    let result: Vec[go_types::ObjectId] = Vec::new();
-    for value in values {
-        result.push(value)
-    }
-    result
-}
-
 fn named_type_reference_after(
     state: CheckState,
     rhs: syntax::NodeId,
@@ -1866,6 +1859,9 @@ fn validate_named_type_inner(
                 methods: _,
             },
         }) => {
+            if let Some(valid) = state.named_type_validations[resolved.value] {
+                return valid
+            }
             for index in 0..nest.len() {
                 if go_types::identical(state.world, nest[index], resolved) {
                     let cycle: Vec[go_types::ObjectId] = Vec::new();
@@ -1897,11 +1893,13 @@ fn validate_named_type_inner(
             if invalid_type_object_seen(state, object) {
                 return false
             }
-            let next_nest = copied_type_ids(nest);
-            next_nest.push(resolved);
-            let next_path = copied_object_ids(path);
-            next_path.push(object);
-            validate_named_type_inner(state, underlying, next_nest, next_path)
+            nest.push(resolved);
+            path.push(object);
+            let valid = validate_named_type_inner(state, underlying, nest, path);
+            let _ = path.pop();
+            let _ = nest.pop();
+            state.named_type_validations[resolved.value] = valid;
+            valid
         },
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length: _, element } }) => validate_named_type_inner(
             state,
@@ -6182,6 +6180,7 @@ fn check_prepared_package(
         pending_type_indices: HashMap::new(),
         active_type_objects: Vec::new(),
         deferred_type_validations: Vec::new(),
+        named_type_validations: HashMap::new(),
         deferred_embedded_fields: Vec::new(),
         deferred_map_keys: Vec::new(),
         checked_map_keys: collections::BitSet::new(),
