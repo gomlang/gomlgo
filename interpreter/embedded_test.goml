@@ -1,0 +1,61 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::execution;
+use std::bytes;
+use std::env;
+use std::fs;
+use std::path;
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn embedded_globals_are_independent_on_each_run() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/embedded-globals",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    let source = path::join(directory, "main.go");
+    let content = bytes::Bytes::from_string("x");
+    content.push(0xff);
+    content.push(0);
+    testing::assert_ok(fs::write_bytes_structured(path::join(directory, "data"), content));
+    testing::assert_ok(fs::write_file_structured(path::join(directory, "empty"), ""));
+    testing::assert_ok(
+        fs::write_file_structured(
+            source,
+            "package main\nimport _ \"embed\"\n" + "type Buffer []byte\ntype Text string\n"
+                + "//go:embed data\nvar A Buffer\n"
+                + "//go:embed data\nvar B []byte\n"
+                + "//go:embed data\nvar S Text\n"
+                + "//go:embed empty\nvar Empty []byte\n"
+                + "var Before = A[0]\n"
+                + "func init(){A[0] = 1; B[1] = 2}\n"
+                + "func main(){println(Before, A[0], A[1], B[0], B[1], S[0], S[1], S[2], Empty == nil, len(Empty))}\n",
+        ),
+    );
+    let loaded = testing::expect_ok(
+        execution::load_files(execution::default_config(), Vec::from_array([source])),
+        "could not load embedded data",
+    );
+    testing::assert_ok(fs::remove_dir_all(directory));
+    let lowered = bytecode::lower(testing::expect_some(loaded.program, "missing execution program"));
+    let program = testing::expect_some(lowered.program, "missing bytecode program");
+    let mut embedded = 0;
+    for global in program.globals {
+        if global.embedded_content.is_some() {
+            embedded += 1;
+        }
+    }
+    testing::assert_eq(embedded, 4);
+    for _ in 0..2 {
+        let result = run(program, default_config());
+        testing::assert_eq(result.exit_code, 0);
+        testing::assert_eq(
+            result.stderr.to_string_utf8().unwrap_or(""),
+            "120 1 255 120 2 120 255 0 false 0\n",
+        );
+    }
+}

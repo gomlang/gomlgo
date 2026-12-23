@@ -355,6 +355,7 @@ fn reports_invalid_global_and_duplicate_initialization_metadata() -> () {
             package_id: function.package_id,
             object: function.object,
             name: "bad",
+            embedded_content: Option::Some("bad"),
             type_id: function.signature,
         },
     );
@@ -363,6 +364,9 @@ fn reports_invalid_global_and_duplicate_initialization_metadata() -> () {
     program.initialization_order.push(function.package_id);
     let diagnostics = verify(program);
     testing::assert(contains_message(diagnostics, "global object is not a variable"));
+    testing::assert(
+        contains_message(diagnostics, "embedded global must have string or byte slice type"),
+    );
     testing::assert(contains_message(diagnostics, "duplicate package"))
 }
 

@@ -898,3 +898,26 @@ fn directory_probe_defers_to_go_for_selected_files() -> () {
     testing::assert(has_diagnostic(rejected, "unsafe imports in example.org/probe"));
     testing::assert_ok(fs::remove_dir_all(directory))
 }
+
+#[test]
+fn embedded_content_reuses_successful_reads_for_one_package_load() -> () {
+    let directory = path::join(
+        env::current_dir_structured().unwrap_or("."),
+        "_artifact/embedded-content",
+    );
+    testing::assert_ok(fs::create_dir_all(directory));
+    let package_value = listed_test_package("root", Vec::new());
+    package_value.directory = directory;
+    let files = EmbeddedFiles { package_value, contents: HashMap::new() };
+    let asset = path::join(directory, "data");
+    testing::assert_ok(fs::write_file_structured(asset, ""));
+    testing::assert_eq(testing::expect_ok(embedded_content(files, "data"), "missing file"), "");
+    testing::assert_ok(fs::write_file_structured(asset, "updated"));
+    testing::assert_eq(testing::expect_ok(embedded_content(files, "data"), "missing snapshot"), "");
+    let next = EmbeddedFiles { package_value, contents: HashMap::new() };
+    testing::assert_eq(
+        testing::expect_ok(embedded_content(next, "data"), "missing update"),
+        "updated",
+    );
+    testing::assert_ok(fs::remove_dir_all(directory))
+}
