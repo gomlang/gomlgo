@@ -78,7 +78,7 @@ fn preserves_integer_call_steps_and_limit_locations() -> () {
 fn snapshots_integer_captures_for_addresses_defers_and_interfaces() -> () {
     assert_matches_go("integer_capture");
     let memory = new_memory();
-    let layout = ScalarLayout { width: 8, signed: true };
+    let layout = ScalarLayout { width: 8, signed: true, kind: ScalarKind::Integer };
     let cell = allocate_cell(memory, integer_value(1.to_u64(), 8, true));
     let place = root_place(cell);
     set_captured_integer(memory, cell.value, 259.to_u64(), layout);
