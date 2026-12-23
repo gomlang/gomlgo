@@ -1,0 +1,19 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::native;
+use std::testing;
+
+fn assert_native_keys_match_go(name: string) -> () {
+    let program = load_bytecode(name);
+    let manifest = testing::expect_ok(bytecode::native_manifest(program), "native manifest failed");
+    if let Some(message) = native::install_catalog_error(manifest) {
+        testing::fail(message)
+    }
+    assert_program_matches_go(name, program)
+}
+
+#[test]
+fn native_map_keys_match_go() -> () {
+    assert_native_keys_match_go("native_map_keys")
+}
