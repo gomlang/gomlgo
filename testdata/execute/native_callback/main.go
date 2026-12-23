@@ -1,6 +1,10 @@
 package main
 
-import "strings"
+import (
+	"os"
+	"os/signal"
+	"strings"
+)
 
 func callbackPanic() {
 	defer func() {
@@ -9,6 +13,14 @@ func callbackPanic() {
 	strings.Map(func(value rune) rune {
 		panic("callback")
 	}, "x")
+}
+
+func nilChannel() {
+	var channel chan os.Signal
+	signal.Stop(channel)
+	signal.Stop(nil)
+	defer func() { println("nil channel", recover() != nil) }()
+	signal.Notify(channel)
 }
 
 func main() {
@@ -24,4 +36,5 @@ func main() {
 	})
 	println(len(parts), parts[0], parts[1], parts[2])
 	callbackPanic()
+	nilChannel()
 }

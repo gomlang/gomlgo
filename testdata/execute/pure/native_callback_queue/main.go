@@ -14,13 +14,21 @@ func worker(index int, results chan int) {
 		}
 		return upper + 32
 	}, "AB")
-	if outer != "ab" {
+	if outer != "ab" || total != 744+4*index {
 		panic("outer callback")
 	}
 	results <- total
 }
 
+func nilMapping() {
+	var mapping func(rune) rune
+	println(strings.Map(mapping, "") == "", strings.Map(nil, "") == "")
+	defer func() { println("nil callback", recover() != nil) }()
+	strings.Map(mapping, "x")
+}
+
 func main() {
+	nilMapping()
 	results := make(chan int)
 	for index := 0; index < 80; index++ {
 		go worker(index, results)
