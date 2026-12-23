@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 )
 
 type factType struct {
@@ -27,9 +29,16 @@ func (table *typeTable) intern(value *normalizedType) *factType {
 		return existing
 	}
 	table.entries = append(table.entries, encoded)
-	entry := &factType{Reference: len(table.entries)}
+	entry := &factType{}
 	table.indices[string(encoded)] = entry
 	return entry
+}
+
+func (table *typeTable) numberEntries() {
+	slices.SortFunc(table.entries, func(left, right json.RawMessage) int { return bytes.Compare(left, right) })
+	for index, encoded := range table.entries {
+		table.indices[string(encoded)].Reference = index + 1
+	}
 }
 
 type factBatch struct {
@@ -41,6 +50,7 @@ type factBatch struct {
 func writeIndexedCheck(encoder *json.Encoder, source []byte) error {
 	table := &typeTable{indices: map[string]*factType{}, entries: []json.RawMessage{}}
 	response := checkPackage(source, table)
+	table.numberEntries()
 	header := emptyTypeCheckResponse()
 	header.Mode = "type-check-indexed"
 	header.OK = response.OK
