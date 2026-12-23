@@ -4,3 +4,8 @@ package interpreter;
 fn recovers_negative_and_oversized_indices_and_slice_capacities() -> () {
     assert_matches_go("index_recover")
 }
+
+#[test]
+fn evaluates_operands_before_raising_assignment_faults() -> () {
+    assert_matches_go("assignment_faults")
+}
