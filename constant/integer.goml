@@ -74,12 +74,12 @@ pub fn integer_add(left: BigInt, right: BigInt) -> BigInt {
         } else if compared > 0 {
             integer_from_parts(
                 left.sign,
-                natural_sub(left.magnitude, right.magnitude).unwrap_or(natural_zero()),
+                natural_sub(left.magnitude, right.magnitude).unwrap_or_else(natural_zero),
             )
         } else {
             integer_from_parts(
                 right.sign,
-                natural_sub(right.magnitude, left.magnitude).unwrap_or(natural_zero()),
+                natural_sub(right.magnitude, left.magnitude).unwrap_or_else(natural_zero),
             )
         }
     }

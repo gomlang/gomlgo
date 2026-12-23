@@ -90,6 +90,12 @@ pub fn natural_add(left: Natural, right: Natural) -> Natural {
     } else {
         right.limbs.len()
     };
+    if length <= 2 {
+        let (sum, carry) = bits::add64(natural_low64(left), natural_low64(right), false);
+        if !carry {
+            return natural_from_uint64(sum)
+        }
+    }
     let result: Vec[u32] = Vec::with_capacity(length + 1);
     let mut carry = 0.to_u64();
     for index in 0..length {
@@ -133,6 +139,9 @@ pub fn natural_sub(left: Natural, right: Natural) -> Option[Natural] {
     if natural_compare(left, right) < 0 {
         return Option::None
     }
+    if left.limbs.len() <= 2 {
+        return Option::Some(natural_from_uint64(natural_low64(left) - natural_low64(right)))
+    }
     let result = natural_copy(left);
     subtract_in_place(result, right);
     Option::Some(normalized(result.limbs))
@@ -141,6 +150,10 @@ pub fn natural_sub(left: Natural, right: Natural) -> Option[Natural] {
 pub fn natural_mul(left: Natural, right: Natural) -> Natural {
     if natural_is_zero(left) || natural_is_zero(right) {
         return natural_zero()
+    } else if left.limbs.len() == 1 {
+        return natural_mul_small(right, left.limbs[0])
+    } else if right.limbs.len() == 1 {
+        return natural_mul_small(left, right.limbs[0])
     }
     let result: Vec[u32] = Vec::with_capacity(left.limbs.len() + right.limbs.len());
     for _ in 0..left.limbs.len() + right.limbs.len() {
@@ -164,6 +177,8 @@ pub fn natural_mul(left: Natural, right: Natural) -> Natural {
 pub fn natural_mul_small(value: Natural, multiplier: u32) -> Natural {
     if multiplier == 0.to_u32() || natural_is_zero(value) {
         return natural_zero()
+    } else if value.limbs.len() == 1 {
+        return natural_from_uint64(value.limbs[0].to_u64() * multiplier.to_u64())
     }
     let result: Vec[u32] = Vec::with_capacity(value.limbs.len() + 1);
     let mut carry = 0.to_u64();
