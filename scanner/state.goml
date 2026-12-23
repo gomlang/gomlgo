@@ -3,7 +3,6 @@ package scanner;
 use gomlgo::diagnostic;
 use std::bytes;
 use std::num;
-use std::text;
 
 const EOF: i32 = -1;
 
@@ -148,14 +147,25 @@ fn source_text(source: Vec[byte], start: isize, end: isize) -> string {
     if let Some(text) = utf8_text(source.slice(start, end)) {
         return text
     }
-    let builder = text::StringBuilder::new();
+    let output = bytes::Bytes::with_capacity(end - start + 2);
+    let replacement = bytes::Bytes::from_string("\uFFFD");
+    let mut run = start;
     let mut index = start;
     while index < end {
-        let (value, width, _) = decode_rune(source, index);
-        builder.write_string(codepoint_text(value));
+        if source[index] < 0x80 {
+            index += 1;
+            continue
+        }
+        let (_, width, valid) = decode_rune(source, index);
+        if !valid {
+            output.extend_from_slice(source.slice(run, index));
+            output.extend_from_slice(replacement.as_slice());
+            run = index + 1;
+        }
         index += width;
     }
-    builder.finish()
+    output.extend_from_slice(source.slice(run, end));
+    string_from_bytes(output.as_slice())
 }
 
 fn report(scanner: Scanner, offset: isize, message: string) -> () {
