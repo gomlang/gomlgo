@@ -1,0 +1,87 @@
+package execution;
+
+use std::fs;
+use std::json;
+use std::path;
+use std::text;
+
+fn flag_space(value: byte) -> bool {
+    value == b' ' || value == b'\t' || value == b'\r' || value == b'\n'
+}
+
+fn overlay_flag(flags: string) -> string {
+    let mut result = "";
+    let mut index = 0;
+    while index < flags.byte_len() {
+        let first = flags.byte_get(index);
+        if flag_space(first) {
+            index += 1;
+            continue
+        }
+        let quoted = first == b'\'' || first == b'"';
+        if quoted {
+            index += 1;
+        }
+        let start = index;
+        while index < flags.byte_len() {
+            let current = flags.byte_get(index);
+            if (quoted && current == first) || (!quoted && flag_space(current)) {
+                break
+            }
+            index += 1;
+        }
+        let flag = flags.byte_slice(start, index);
+        if flag.starts_with("-overlay=") {
+            result = flag.byte_slice(9, flag.byte_len());
+        } else if flag.starts_with("--overlay=") {
+            result = flag.byte_slice(10, flag.byte_len());
+        }
+        index += 1;
+    }
+    result
+}
+
+fn overlay_path(directory: string, name: string) -> string {
+    if path::is_absolute(name) {
+        path::clean(name)
+    } else {
+        path::join(directory, name)
+    }
+}
+
+fn apply_source_overlay(listed: GoListResult, directory: string, flags: string) -> Result[
+    (),
+    string,
+] {
+    let filename = overlay_flag(flags);
+    if filename == "" {
+        return Result::Ok(())
+    }
+    let contents = fs::read_file_structured(overlay_path(directory, filename)).map_err(
+        |error| error.to_string(),
+    )?;
+    let json::Value::Object(fields) = json::parse(contents)? else {
+        return Result::Err("invalid Go file overlay")
+    };
+    let replacements: HashMap[string, string] = HashMap::new();
+    for (field, value) in fields {
+        if !text::equal_fold(field, "Replace") {
+            continue
+        }
+        let json::Value::Object(entries) = value else {
+            return Result::Err("invalid Go overlay replacements")
+        };
+        for (from, to) in entries {
+            let target = json::as_string(to).ok_or("invalid Go overlay path")?;
+            replacements[overlay_path(directory, from)] = if target == "" {
+                ""
+            } else {
+                overlay_path(directory, target)
+            };
+        }
+    }
+    for index in 0..listed.packages.len() {
+        listed.packages[index].overlay = Option::Some(replacements);
+    }
+    Result::Ok(())
+}

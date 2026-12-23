@@ -138,7 +138,7 @@ fn toolchain_environment(binary: string, directory: string, inherit_flags: bool)
 }
 
 fn discover_toolchain_in(go_binary: string, directory: string, inherit_flags: bool) -> Result[
-    (GoToolchain, string, bool),
+    (GoToolchain, string, Option[string]),
     string,
 ] {
     let binary = process::look_path_structured(go_binary).map_err(|error| error.to_string())?;
@@ -155,11 +155,8 @@ fn discover_toolchain_in(go_binary: string, directory: string, inherit_flags: bo
         host_goarch: required_json_string(root, "GOARCH")?,
         host_cgo: required_json_string(root, "CGO_ENABLED")? == "1",
     };
-    let flags_empty = match required_json_string(root, "GOFLAGS") {
-        Ok(flags) => flags == "",
-        Err(_) => false,
-    };
-    Result::Ok((toolchain, required_json_string(root, "GOWORK")?, flags_empty))
+    let flags = json::field(root, "GOFLAGS").and_then(|value| json::as_string(value));
+    Result::Ok((toolchain, required_json_string(root, "GOWORK")?, flags))
 }
 
 pub fn discover_toolchain(go_binary: string) -> Result[GoToolchain, string] {
@@ -204,6 +201,7 @@ fn decode_list_package(value: json::Value) -> Result[GoListPackage, string] {
             module_go_version: package_module_string(value, "GoVersion"),
             go_files: optional_json_strings(value, "GoFiles")?,
             imports: optional_json_strings(value, "Imports")?,
+            overlay: Option::None,
         },
     )
 }

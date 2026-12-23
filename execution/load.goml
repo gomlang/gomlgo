@@ -88,14 +88,18 @@ fn execution_mode(config: ExecutionConfig, package_value: GoListPackage, root_pa
     }
 }
 
-fn read_sources(directory: string, names: Vec[string]) -> Result[Vec[checker::SourceFile], string] {
+fn read_sources(directory: string, names: Vec[string], overlay: Option[HashMap[string, string]]) -> Result[
+    Vec[checker::SourceFile],
+    string,
+] {
     let result: Vec[checker::SourceFile] = Vec::with_capacity(names.len());
     for name in names {
         let file = path::join(directory, name);
+        let source = overlay.and_then(|entries| entries[file]).unwrap_or(file);
         result.push(
             checker::SourceFile {
                 name: file,
-                source: fs::read_bytes_structured(file).map_err(|error| error.to_string())?,
+                source: fs::read_bytes_structured(source).map_err(|error| error.to_string())?,
             },
         )
     }
@@ -106,7 +110,7 @@ fn package_sources(package_value: GoListPackage) -> Result[Vec[checker::SourceFi
     if package_value.go_files.is_empty() {
         Result::Err("package " + package_value.import_path + " has no Go source files")
     } else {
-        read_sources(package_value.directory, package_value.go_files)
+        read_sources(package_value.directory, package_value.go_files, package_value.overlay)
     }
 }
 
@@ -371,8 +375,9 @@ pub fn load_program(config: ExecutionConfig, directory: string) -> Result[
     string,
 ] {
     let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
-    let toolchain = discover_toolchain(config.go_binary)?;
+    let (toolchain, _, flags) = discover_toolchain_in(config.go_binary, ".", true)?;
     let listed = list_go_packages(config, toolchain, directory)?;
+    apply_source_overlay(listed, directory, flags.unwrap_or(""))?;
     load_checked_packages(config, listed, Option::None)
 }
 
@@ -447,7 +452,7 @@ fn probe_entry(
     workspace: Option[string],
 ) -> EntryProbe {
     let known = if workspace.is_none() {
-        let Ok(files) = read_sources(directory, patterns) else {
+        let Ok(files) = read_sources(directory, patterns, Option::None) else {
             return EntryProbe::ListDependencies(Option::None)
         };
         Option::Some(files)
@@ -522,8 +527,8 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
         seen[canonical] = true;
         names.push(name)
     }
-    let (toolchain, _, flags_empty) = discover_toolchain_in(config.go_binary, ".", true)?;
-    let entry_sources = if flags_empty {
+    let (toolchain, _, flags) = discover_toolchain_in(config.go_binary, ".", true)?;
+    let entry_sources = if flags == Option::Some("") {
         match probe_entry(config, toolchain, directory, names, Option::None) {
             EntryProbe::Loaded(result) => return Result::Ok(result),
             EntryProbe::ListDependencies(files) => files,
@@ -547,6 +552,7 @@ pub fn load_files(config: ExecutionConfig, files: Vec[string]) -> Result[
     if !diagnostics.is_empty() {
         return Result::Ok(ExecutionLoadResult { program: Option::None, diagnostics })
     }
+    apply_source_overlay(listed, directory, flags.unwrap_or(""))?;
     load_checked_packages(config, listed, entry_sources)
 }
 
