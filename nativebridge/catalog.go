@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"errors"
 	"fmt"
 	"hash"
@@ -193,6 +194,7 @@ var catalogFunctions = map[string]map[string]any{
 	"crypto/sha256": {
 		"New": sha256.New,
 	},
+	"embed": nil,
 	"errors": {
 		"As":     errors.As,
 		"Is":     errors.Is,
