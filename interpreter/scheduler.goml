@@ -2254,7 +2254,7 @@ fn instruction_callback(
             _ => false,
         },
         bytecode::InstructionKind::Convert { target: _, source, type_id } => {
-            !program.native_calls.is_empty() && go_types::is_interface(program.world, type_id)
+            go_types::is_interface(program.world, type_id)
                 && register_callback_type(program.world, function, source)
         },
         _ => false,
@@ -2262,6 +2262,7 @@ fn instruction_callback(
 }
 
 fn program_needs_scheduler(program: bytecode::BytecodeProgram) -> bool {
+    let has_native_calls = !program.native_calls.is_empty();
     for call in program.native_calls {
         for parameter in call.parameter_types {
             if callback_type(program.world, parameter) {
@@ -2273,7 +2274,7 @@ fn program_needs_scheduler(program: bytecode::BytecodeProgram) -> bool {
         for block in function.blocks {
             for instruction in block.instructions {
                 if instruction_needs_scheduler(instruction.kind)
-                    || instruction_callback(program, function, instruction.kind) {
+                    || has_native_calls && instruction_callback(program, function, instruction.kind) {
                     return true
                 }
             }
