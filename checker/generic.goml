@@ -2010,7 +2010,14 @@ fn infer_from_types_inner(
                 results: formal_results,
                 variadic: formal_variadic,
             },
-        }) => match go_types::get_type(state.world, go_types::unalias(state.world, actual)) {
+        }) => match go_types::get_type(
+            state.world,
+            if exact_components {
+                go_types::unalias(state.world, actual)
+            } else {
+                core_type_id(state, actual)
+            },
+        ) {
             Some(go_types::TypeData {
                 id: _,
                 kind: go_types::TypeKind::Signature {
@@ -2037,7 +2044,7 @@ fn infer_from_types_inner(
             id: _,
             kind: go_types::TypeKind::Named {
                 object: formal_object,
-                underlying: _,
+                underlying: formal_underlying,
                 type_params: _,
                 type_args: formal_arguments,
                 methods: _,
@@ -2071,6 +2078,14 @@ fn infer_from_types_inner(
                 }
                 true
             },
+            Some(_) if !exact_components && !go_types::is_named(state.world, actual) => infer_from_types_inner(
+                state,
+                formal_underlying,
+                actual,
+                bindings,
+                next,
+                false,
+            ),
             _ => false,
         },
         _ => true,
