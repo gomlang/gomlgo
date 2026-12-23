@@ -674,3 +674,49 @@ fn recovers_assignment_as_equality_in_right_hand_expressions() -> () {
     let comparison = testing::expect_some(ast::get_node(condition, "y"), "missing comparison");
     testing::assert_eq(ast::get_string(comparison, "op").unwrap_or(""), "==")
 }
+
+#[test]
+fn statement_terminators_belong_to_the_innermost_label() -> () {
+    let file = assert_valid_file("package p\nfunc f() { A: B: ; ; f(); C: D: }\n");
+    let declaration = ast::get_nodes(file, "decls")[0];
+    let body = testing::expect_some(ast::get_node(declaration, "body"), "missing body");
+    let statements = ast::get_nodes(body, "list");
+    testing::assert_eq(statements.len(), 4);
+    testing::assert(ast::kind_equal(statements[0].kind, ast::Kind::LabeledStmt));
+    testing::assert(ast::kind_equal(statements[1].kind, ast::Kind::EmptyStmt));
+    testing::assert(ast::kind_equal(statements[2].kind, ast::Kind::ExprStmt));
+    testing::assert(ast::kind_equal(statements[3].kind, ast::Kind::LabeledStmt))
+}
+
+#[test]
+fn checks_statement_boundaries_in_case_clauses() -> () {
+    for statement in[
+        "switch { case a: f() default: }",
+        "switch { case a: f()\ndefault: }",
+        "switch { case a: x++; default: }",
+        "switch { case a: fallthrough x }",
+        "switch { case a: case b: }",
+        "select { case <-ch: ch <- v case <-ch: }",
+        "select { case <-ch: ch <- v; case <-ch: }",
+        "~x",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + statement + " }\n")
+    }
+}
+
+#[test]
+fn checks_select_communication_forms() -> () {
+    for clause in[
+        "ch <- x",
+        "<-ch",
+        "x = <-ch",
+        "x, ok := <-ch",
+        "x, y, z := <-ch",
+        "x += y",
+        "x++",
+        "a, b <- x",
+        "a, b = <-ch, <-ch",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { select { case " + clause + ": } }\n")
+    }
+}
