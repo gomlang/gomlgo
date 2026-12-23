@@ -3126,6 +3126,36 @@ fn lower_assignment_targets(builder: FunctionBuilder, nodes: Vec[syntax::NodeId]
     Result::Ok(result)
 }
 
+fn store_assignment_value(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    target_node: syntax::NodeId,
+    target: AssignmentTarget,
+    source: RegisterId,
+) -> Result[(), string] {
+    match target {
+        AssignmentTarget::Place(Some(place)) => {
+            let value = coerce_register(
+                builder,
+                target_node,
+                source,
+                node_type(builder, target_node)?,
+            )?;
+            emit(builder, node, InstructionKind::Store { target: place, value })
+        },
+        AssignmentTarget::Place(None) => Result::Ok(()),
+        AssignmentTarget::Map { map, key } => {
+            let value = coerce_register(
+                builder,
+                target_node,
+                source,
+                node_type(builder, target_node)?,
+            )?;
+            emit(builder, node, InstructionKind::MapSet { map, key, value })
+        },
+    }
+}
+
 fn store_assignment_values(
     builder: FunctionBuilder,
     node: syntax::NodeId,
@@ -3137,27 +3167,7 @@ fn store_assignment_values(
         return Result::Err(f"assignment has {targets.len()} targets and {values.len()} values")
     }
     for index in 0..targets.len() {
-        match targets[index] {
-            AssignmentTarget::Place(Some(place)) => {
-                let value = coerce_register(
-                    builder,
-                    target_nodes[index],
-                    values[index],
-                    node_type(builder, target_nodes[index])?,
-                )?;
-                emit(builder, node, InstructionKind::Store { target: place, value })?
-            },
-            AssignmentTarget::Place(None) => {},
-            AssignmentTarget::Map { map, key } => {
-                let value = coerce_register(
-                    builder,
-                    target_nodes[index],
-                    values[index],
-                    node_type(builder, target_nodes[index])?,
-                )?;
-                emit(builder, node, InstructionKind::MapSet { map, key, value })?
-            },
-        }
+        store_assignment_value(builder, node, target_nodes[index], targets[index], values[index])?
     }
     Result::Ok(())
 }
@@ -3526,12 +3536,12 @@ fn renew_range_definition_locals(
     Result::Ok(())
 }
 
-fn lower_range_place(builder: FunctionBuilder, target: Option[syntax::NodeId]) -> Result[
-    Option[PlaceId],
+fn lower_range_target(builder: FunctionBuilder, target: Option[syntax::NodeId]) -> Result[
+    Option[(syntax::NodeId, AssignmentTarget)],
     string,
 ] {
     match target {
-        Some(target) => lower_place(builder, target),
+        Some(node) => Result::Ok(Option::Some((node, lower_assignment_target(builder, node)?))),
         None => Result::Ok(Option::None),
     }
 }
@@ -3539,13 +3549,17 @@ fn lower_range_place(builder: FunctionBuilder, target: Option[syntax::NodeId]) -
 fn store_range_value(
     builder: FunctionBuilder,
     node: syntax::NodeId,
-    target: Option[PlaceId],
+    target: Option[(syntax::NodeId, AssignmentTarget)],
     value: Option[RegisterId],
 ) -> Result[(), string] {
     match (target, value) {
-        (Some(target), Some(value)) => {
-            emit(builder, node, InstructionKind::Store { target, value })
-        },
+        (Some((target_node, target)), Some(value)) => store_assignment_value(
+            builder,
+            node,
+            target_node,
+            target,
+            value,
+        ),
         _ => Result::Ok(()),
     }
 }
@@ -3624,10 +3638,10 @@ fn lower_map_range(
     install_range_label(builder, label, exit_block, condition_block);
     switch_to(builder, body_block);
     renew_range_definition_locals(builder, key, value, define)?;
-    let key_place = lower_range_place(builder, key)?;
-    let value_place = lower_range_place(builder, value)?;
-    store_range_value(builder, node, key_place, Option::Some(iteration_key))?;
-    store_range_value(builder, node, value_place, iteration_value)?;
+    let key_target = lower_range_target(builder, key)?;
+    let value_target = lower_range_target(builder, value)?;
+    store_range_value(builder, node, key_target, Option::Some(iteration_key))?;
+    store_range_value(builder, node, value_target, iteration_value)?;
     lower_statement(builder, body)?;
     if !current_terminated(builder) {
         terminate(
@@ -3686,8 +3700,8 @@ fn lower_channel_range(
     install_range_label(builder, label, exit_block, receive_block);
     switch_to(builder, body_block);
     renew_range_definition_locals(builder, key, Option::None, define)?;
-    let key_place = lower_range_place(builder, key)?;
-    store_range_value(builder, node, key_place, Option::Some(received))?;
+    let key_target = lower_range_target(builder, key)?;
+    store_range_value(builder, node, key_target, Option::Some(received))?;
     lower_statement(builder, body)?;
     if !current_terminated(builder) {
         terminate(
@@ -4006,11 +4020,11 @@ fn lower_indexed_range(
     install_range_label(builder, label, exit_block, post_block);
     switch_to(builder, body_block);
     renew_range_definition_locals(builder, key, value, define)?;
-    let key_place = lower_range_place(builder, key)?;
-    let value_place = lower_range_place(builder, value)?;
+    let key_target = lower_range_target(builder, key)?;
+    let value_target = lower_range_target(builder, value)?;
     let iteration = lower_range_iteration_value(builder, node, value, source, index)?;
-    store_range_value(builder, node, key_place, Option::Some(index))?;
-    store_range_value(builder, node, value_place, iteration.value)?;
+    store_range_value(builder, node, key_target, Option::Some(index))?;
+    store_range_value(builder, node, value_target, iteration.value)?;
     lower_statement(builder, body)?;
     if !current_terminated(builder) {
         terminate(builder, node, TerminatorKind::Jump { target: post_block, arguments: Vec::new() })?
