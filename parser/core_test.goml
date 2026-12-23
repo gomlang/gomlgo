@@ -35,3 +35,22 @@ fn recovery_consumes_until_synchronization_token() -> () {
     recover_until(parser, Vec::from_array([token::Kind::Rbrace]));
     testing::assert(at(parser, token::Kind::Rbrace))
 }
+
+#[test]
+fn peek_preserves_fuel_across_stream_refills() -> () {
+    let parser = parser_new_with_mode(bytes::Bytes::from_string("x /* skip */ y"), false, false);
+    testing::assert_eq(parser.tokens.len(), 1);
+    testing::assert(at(parser, token::Kind::Ident));
+    testing::assert_eq(parser.fuel.get(), CURSOR_FUEL - 1);
+    testing::assert_eq(advance(parser).literal, "x");
+    for _ in 0..CURSOR_FUEL {
+        testing::assert(at(parser, token::Kind::Ident));
+    }
+    testing::assert(parser.diagnostics.is_empty());
+    testing::assert(eof(parser));
+    testing::assert_eq(parser.diagnostics.len(), 1);
+    testing::assert_eq(parser.diagnostics[0].offset, 13);
+    testing::assert_eq(parser.diagnostics[0].message, "parser did not consume input");
+    testing::assert_eq(advance(parser).literal, "y");
+    testing::assert(at(parser, token::Kind::Semicolon))
+}

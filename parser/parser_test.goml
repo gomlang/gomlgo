@@ -601,3 +601,36 @@ fn reports_invalid_lengths_and_missing_constraints_at_go_offsets() -> () {
         assert_streamed_diagnostics(source)
     }
 }
+
+#[test]
+fn preserves_calls_and_simple_statement_shapes() -> () {
+    let file = assert_valid_file(
+        "package p\nfunc f(ch chan int) { f(); g(x, y...); x++; ch <- x; x = y; a, b := g(); for i := range xs { f(i) } }\n",
+    );
+    let declaration = ast::get_nodes(file, "decls")[0];
+    let body = testing::expect_some(ast::get_node(declaration, "body"), "missing body");
+    let statements = ast::get_nodes(body, "list");
+    testing::assert_eq(statements.len(), 7);
+    let empty = testing::expect_some(ast::get_node(statements[0], "x"), "missing empty call");
+    match empty.fields {
+        ast::Fields::CallExpr { fun: _, lparen: _, args, ellipsis, rparen: _ } => {
+            testing::assert(args.is_none());
+            testing::assert_eq(ellipsis, -1)
+        },
+        _ => testing::fail("expected call"),
+    }
+    let varied = testing::expect_some(ast::get_node(statements[1], "x"), "missing variadic call");
+    match varied.fields {
+        ast::Fields::CallExpr { fun: _, lparen: _, args: Some(args), ellipsis, rparen } => {
+            testing::assert_eq(args.len(), 2);
+            testing::assert_eq(ellipsis, rparen - 3)
+        },
+        _ => testing::fail("expected variadic arguments"),
+    }
+    testing::assert(ast::kind_equal(statements[2].kind, ast::Kind::IncDecStmt));
+    testing::assert(ast::kind_equal(statements[3].kind, ast::Kind::SendStmt));
+    testing::assert_eq(ast::get_nodes(statements[4], "lhs").len(), 1);
+    testing::assert_eq(ast::get_nodes(statements[5], "lhs").len(), 2);
+    testing::assert_eq(ast::get_nodes(statements[5], "rhs").len(), 1);
+    testing::assert(ast::kind_equal(statements[6].kind, ast::Kind::RangeStmt))
+}
