@@ -3192,7 +3192,9 @@ fn appended_slice(
     let slice = if length <= source.capacity {
         resized_slice(source, 0, length)
     } else {
-        let mut capacity = if source.capacity == 0 {
+        let mut capacity = if slice_element_size(state, source.element_type)? == 0 {
+            length
+        } else if source.capacity == 0 {
             1
         } else {
             source.capacity
@@ -3635,6 +3637,7 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
     }
     let place = value.backing.ok_or("slice backing is missing")?;
     match borrow_place(state.memory, place)? {
+        Value::Local(LocalValue::ZeroBacking { .. }) => Result::Ok(()),
         Value::Local(LocalValue::NumericBacking(storage)) => {
             clear_numeric(storage, value.offset, value.offset + value.length);
             Result::Ok(())
@@ -4257,7 +4260,7 @@ fn aggregate_value(
     let underlying = go_types::underlying(state.program.world, type_id);
     match go_types::type_data(state.program.world, underlying) {
         go_types::TypeData { id: _, kind: go_types::TypeKind::Slice { element } } => {
-            let backing = make_slice_backing(state, element, length)?;
+            let backing = make_slice_backing(state, element, length, length)?;
             for value in values {
                 if value.index < 0 || value.index >= length {
                     return Result::Err("slice literal index out of range")
@@ -4270,6 +4273,7 @@ fn aggregate_value(
                     LocalValue::BoolBacking(elements) => {
                         elements.set(value.index, boolean_value(item)?);
                     },
+                    LocalValue::ZeroBacking { .. } => {},
                     LocalValue::NumericBacking(storage) => {
                         set_numeric_element(storage, value.index, item)?
                     },
@@ -4349,18 +4353,46 @@ fn make_slice(state: VmState, type_id: go_types::TypeId, length: isize, capacity
         Some(go_types::TypeData { id: _, kind: go_types::TypeKind::Slice { element } }) => element,
         _ => return Result::Err("make slice target is not a slice"),
     };
-    let backing = make_slice_backing(state, element, capacity)?;
+    let backing = make_slice_backing(state, element, length, capacity)?;
     Result::Ok(slice_with_backing(state.memory, element, backing, length, capacity))
 }
 
-fn make_slice_backing(state: VmState, element: go_types::TypeId, capacity: isize) -> Result[
+fn slice_element_size(state: VmState, element: go_types::TypeId) -> Result[isize, string] {
+    let sizes = go_types::gc_sizes("amd64").ok_or("amd64 sizes are unavailable")?;
+    Result::Ok(go_types::sizeof(state.program.world, element, sizes).to_isize())
+}
+
+fn make_slice_backing(state: VmState, element: go_types::TypeId, length: isize, capacity: isize) -> Result[
     LocalValue,
     string,
 ] {
     if capacity < 0 {
         return Result::Err("makeslice: len out of range")
     }
-    let backing = match basic_kind(state.program.world, element) {
+    let kind = basic_kind(state.program.world, element);
+    if kind.is_none() || capacity > max_allocation_bytes / 16 {
+        let size = slice_element_size(state, element)?;
+        if size == 0 {
+            return Result::Ok(
+                LocalValue::ZeroBacking {
+                    element: Ref::new(runtime_zero_value(state, element)?),
+                    capacity,
+                },
+            )
+        }
+        let limit = if size < 0 {
+            0
+        } else {
+            max_allocation_bytes / size
+        };
+        if length > limit {
+            return Result::Err("makeslice: len out of range")
+        }
+        if capacity > limit {
+            return Result::Err("makeslice: cap out of range")
+        }
+    }
+    let backing = match kind {
         Some(go_types::BasicKind::Bool) => {
             let elements = make_bool_storage(capacity);
             if elements.len() != capacity {

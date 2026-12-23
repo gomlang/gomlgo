@@ -269,8 +269,15 @@ fn canonical_address(memory: Memory, place: Place) -> Place {
         Projection::Array(view) => view.offset,
         _ => return place,
     };
-    let Some(Value::Local(LocalValue::ByteBacking(elements))) = root_value(memory, place) else {
-        return place
+    let elements = match root_value(memory, place) {
+        Some(Value::Local(LocalValue::ByteBacking(elements))) => elements,
+        Some(Value::Local(LocalValue::ZeroBacking { .. })) if index != 0 => {
+            if let Projection::Index(_) = projections[0] {
+                return projected_place(place, Option::Some(Vec::from_array([Projection::Index(0)])))
+            }
+            return place
+        },
+        _ => return place,
     };
     Place {
         root: place.root,
@@ -324,6 +331,12 @@ fn borrow_projection(memory: Memory, value: Value, projections: Vec[Projection],
             let place = slice_element_place(slice, index)?;
             let nested = borrow_place(memory, place)?;
             borrow_projection(memory, nested, projections, offset + 1)
+        },
+        (Value::Local(LocalValue::ZeroBacking { element, capacity }), Projection::Index(index)) => {
+            if index < 0 || index >= capacity {
+                return Result::Err("aggregate index out of range")
+            }
+            borrow_projection(memory, element.get(), projections, offset + 1)
         },
         (Value::Local(LocalValue::NumericBacking(storage)), Projection::Index(index)) => {
             if index < 0 || index >= numeric_len(storage) {
@@ -423,6 +436,12 @@ fn store_projection(
                 )?;
             }
             Result::Ok(local_aggregate(type_id, updated))
+        },
+        (Value::Local(LocalValue::ZeroBacking { capacity, .. }), Projection::Index(index)) => {
+            if index < 0 || index >= capacity {
+                return Result::Err("aggregate index out of range")
+            }
+            Result::Ok(current)
         },
         (Value::Local(LocalValue::NumericBacking(storage)), Projection::Index(index)) => {
             if offset + 1 != projections.len() {

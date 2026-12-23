@@ -2,6 +2,8 @@ package interpreter;
 
 use gomlgo::types as go_types;
 
+const max_allocation_bytes: isize = 281474976710656;
+
 fn slice_values(memory: Memory, slice: SliceValue, count: isize) -> Result[Vec[Value], string] {
     if count < 0 || count > slice.length {
         return Result::Err("slice bounds out of range")
@@ -25,6 +27,14 @@ fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Valu
             }
             for index in start..start + count {
                 result.push(copy_value(elements[index]))
+            }
+        },
+        Value::Local(LocalValue::ZeroBacking { element, capacity }) => {
+            if start < 0 || count > capacity - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for _ in 0..count {
+                result.push(copy_value(element.get()))
             }
         },
         Value::Local(LocalValue::NumericBacking(storage)) => {
@@ -64,6 +74,12 @@ fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[V
             }
             for index in 0..values.len() {
                 elements[start + index] = copy_value(values[index]);
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::ZeroBacking { capacity, .. }) => {
+            if start < 0 || values.len() > capacity - start {
+                return Result::Err("slice bounds out of range")
             }
             Result::Ok(backing)
         },
@@ -169,6 +185,9 @@ fn copy_primitive_slice(memory: Memory, destination: SliceValue, source: SliceVa
     let target = direct_backing(memory, destination.backing?)?;
     let data = direct_backing(memory, source.backing?)?;
     match (target, data) {
+        (LocalValue::ZeroBacking { .. }, _) | (_, LocalValue::ZeroBacking { .. }) => Option::Some(
+            count,
+        ),
         (LocalValue::ByteBacking(target), LocalValue::ByteBacking(data)) => copy_storage(
             target,
             destination.offset,

@@ -536,6 +536,10 @@ pub enum LocalValue {
     BoolBacking(MutSlice[bool]),
     ByteBacking(MutSlice[byte]),
     NumericBacking(NumericBacking),
+    ZeroBacking {
+        element: Ref[Value],
+        capacity: isize,
+    },
     SliceBacking(Vec[Value]),
     Aggregate {
         type_id: go_types::TypeId,
