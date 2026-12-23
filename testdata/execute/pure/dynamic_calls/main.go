@@ -22,7 +22,27 @@ func attempt(f func()) {
 	f()
 }
 
+func (c counter) report(label string, values ...int) {
+	sum := int(c)
+	for _, value := range values {
+		sum += value
+	}
+	println(label, sum)
+}
+
+func boundArguments() {
+	current := counter(5)
+	report := current.report
+	defer report("deferred", 9)
+	current = 12
+	report("several", 1, 2)
+	current.report("current")
+	report("empty")
+	report("slice", []int{3, 4}...)
+}
+
 func main() {
+	boundArguments()
 	var sum binary = add
 	println("sum", sum(2, 3))
 	zero := func() int { return 0 }
