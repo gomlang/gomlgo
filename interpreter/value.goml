@@ -903,10 +903,18 @@ pub fn values_equal(world: go_types::World, left: Value, right: Value) -> Result
                 },
                 _ => Result::Ok(false),
             }
-        } else if !go_types::comparable(world, left_type) {
-            Result::Err("comparing uncomparable type " + runtime_type_name(world, left_type))
         } else {
-            values_equal(world, left.get(), right.get())
+            let a = left.get();
+            let b = right.get();
+            if let (Value::Host { .. }, Value::Host { .. }) = (a, b) {
+                return values_equal(world, a, b)
+            }
+            if !go_types::comparable(world, left_type) {
+                return Result::Err(
+                    "comparing uncomparable type " + runtime_type_name(world, left_type),
+                )
+            }
+            values_equal(world, a, b)
         },
         _ => Result::Err("values are not comparable"),
     }

@@ -3411,13 +3411,17 @@ fn hash_value(state: VmState, value: Value) -> Result[u64, string] {
         Value::Local(LocalValue::Channel(value)) => hash_mix(19.to_u64(), value.to_u64()),
         Value::Interface { dynamic_type: None, .. } => 23.to_u64(),
         Value::Interface { dynamic_type: Some(dynamic_type), value: Some(value), .. } => {
+            let current = value.get();
+            if let Value::Host { .. } = current {
+                return hash_value(state, current)
+            }
             if !go_types::comparable(state.program.world, dynamic_type) {
                 return Result::Err(
                     "runtime error: hash of unhashable type "
                         + runtime_type_name(state.program.world, dynamic_type),
                 )
             }
-            return hash_value(state, value.get())
+            return hash_value(state, current)
         },
         Value::Interface { dynamic_type: Some(_), value: None, .. } => return Result::Err(
             "interface value is missing",
