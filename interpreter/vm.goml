@@ -5884,6 +5884,34 @@ fn native_interface_method_target(state: VmState, method: go_types::ObjectId, re
     }
 }
 
+fn interface_method_receiver(frame: Frame, register_id: bytecode::RegisterId) -> Result[
+    Value,
+    string,
+] {
+    let value = register(frame, register_id)?;
+    match value {
+        Value::Interface { dynamic_type: Some(_), value: Some(_), .. } | Value::Host { .. } => Result::Ok(
+            value,
+        ),
+        Value::Interface { dynamic_type: None, .. } => Result::Err(
+            "invalid memory address or nil pointer dereference",
+        ),
+        _ => Result::Err("invalid interface method receiver"),
+    }
+}
+
+fn dynamic_method_receiver(receiver: Value) -> Result[(go_types::TypeId, Value), string] {
+    match receiver {
+        Value::Interface { dynamic_type: Some(type_id), value: Some(value), .. } => Result::Ok(
+            (type_id, value.get()),
+        ),
+        Value::Interface { dynamic_type: None, .. } => Result::Err(
+            "invalid memory address or nil pointer dereference",
+        ),
+        _ => Result::Err("invalid dynamic interface method receiver"),
+    }
+}
+
 fn prepare_call(
     state: VmState,
     frame: Frame,
@@ -5904,18 +5932,7 @@ fn prepare_call(
             PreparedTarget::Method { function, receiver: register(frame, receiver)? }
         },
         bytecode::CallTarget::InterfaceMethod { method, receiver } => {
-            let function = state.program.functions[frame.function.value];
-            let receiver = register(frame, receiver)?;
-            let method_name = state.program.world.objects[method.value].name;
-            match receiver {
-                Value::Interface { static_type: _, dynamic_type: Some(_), value: Some(_) } | Value::Host {
-                    type_id: _,
-                    value: _,
-                } => {},
-                _ => return Result::Err(
-                    "interface method " + method_name + " has a nil receiver in " + function.name,
-                ),
-            }
+            let receiver = interface_method_receiver(frame, receiver)?;
             match native_interface_method_target(state, method, receiver) {
                 Some(target) => PreparedTarget::Dynamic(target),
                 None => PreparedTarget::InterfaceMethod { method, receiver },
@@ -6008,16 +6025,7 @@ fn invoke_prepared(
         },
         PreparedTarget::InterfaceMethod { method, receiver } => {
             let method_object = state.program.world.objects[method.value];
-            let (dynamic_type, dynamic_value) = match receiver {
-                Value::Interface {
-                    static_type: _,
-                    dynamic_type: Some(dynamic_type),
-                    value: Some(value),
-                } => (dynamic_type, value.get()),
-                _ => return Result::Err(
-                    "interface method " + method_object.name + " has a nil receiver",
-                ),
-            };
+            let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
             let selection = go_types::lookup_field_or_method(
                 state.program.world,
                 dynamic_type,
@@ -6123,16 +6131,7 @@ fn invoke_prepared(
                     } else {
                         1
                     };
-                    let (dynamic_type, dynamic_value) = match receiver {
-                        Value::Interface {
-                            static_type: _,
-                            dynamic_type: Some(dynamic_type),
-                            value: Some(value),
-                        } => (dynamic_type, value.get()),
-                        _ => return Result::Err(
-                            "interface method " + method_object.name + " has a nil receiver",
-                        ),
-                    };
+                    let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
                     let selection = go_types::lookup_field_or_method(
                         state.program.world,
                         dynamic_type,
@@ -6776,19 +6775,9 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             ),
         ),
         bytecode::InstructionKind::MakeInterfaceMethodValue { target, method, receiver } => {
-            let method_name = state.program.world.objects[method.value].name;
             let receiver = match receiver {
                 Some(value) => {
-                    let receiver = register(frame, value)?;
-                    match receiver {
-                        Value::Interface { static_type: _, dynamic_type: Some(_), value: Some(_) } | Value::Host {
-                            type_id: _,
-                            value: _,
-                        } => {},
-                        _ => return Result::Err(
-                            "interface method " + method_name + " value has a nil receiver",
-                        ),
-                    }
+                    let receiver = interface_method_receiver(frame, value)?;
                     Option::Some(Ref::new(copy_value(receiver)))
                 },
                 None => Option::None,
@@ -9267,6 +9256,17 @@ fn panic_state(payload: PanicPayload) -> PanicState {
     PanicState { payload: Ref::new(payload), active: Ref::new(true) }
 }
 
+fn deferred_fault(state: VmState, call: PreparedCall, message: string) -> Result[
+    PanicPayload,
+    string,
+] {
+    if !runtime_fault(message) {
+        return Result::Err(message)
+    }
+    state.location.set(call.location);
+    runtime_fault_payload(state, message)
+}
+
 fn finish_invocation(
     state: VmState,
     frame: Frame,
@@ -9279,7 +9279,10 @@ fn finish_invocation(
     let mut active = panic.map(|payload| panic_state(payload));
     while !frame.deferred.is_empty() {
         let call = frame.deferred.pop().ok_or("deferred call stack is empty")?;
-        let outcome = invoke_prepared(state, frame, call, active)?;
+        let outcome = match invoke_prepared(state, frame, call, active) {
+            Ok(value) => value,
+            Err(message) => InvocationOutcome::Panicked(deferred_fault(state, call, message)?),
+        };
         match outcome {
             InvocationOutcome::Returned(_) => match active {
                 Some(value) => if !value.active.get() {
@@ -9312,11 +9315,13 @@ fn execute_function(
     recover_state: Option[PanicState],
 ) -> Result[InvocationOutcome, string] {
     if state.depth.get() >= state.config.max_call_depth {
+        if let Some(location) = call_location {
+            state.location.set(location)
+        }
         return Result::Err("maximum call depth exceeded")
     }
     validate_function(state, function_id)?;
     let function = state.program.functions[function_id.value];
-    let _ = call_location;
     state.depth.set(state.depth.get() + 1);
     let frame_result = frame_for_call(state, function, arguments, captures, recover_state, true);
     if frame_result.error != "" {

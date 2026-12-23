@@ -248,13 +248,7 @@ fn scheduled_interface_invocation(
     first_argument: isize,
 ) -> Result[ScheduledInvocation, string] {
     let method_object = state.program.world.objects[method.value];
-    let (dynamic_type, dynamic_value) = match receiver {
-        Value::Interface { static_type: _, dynamic_type: Some(dynamic_type), value: Some(value) } => (
-            dynamic_type,
-            value.get(),
-        ),
-        _ => return Result::Err("interface method " + method_object.name + " has a nil receiver"),
-    };
+    let (dynamic_type, dynamic_value) = dynamic_method_receiver(receiver)?;
     let selection = go_types::lookup_field_or_method(
         state.program.world,
         dynamic_type,
@@ -1384,6 +1378,10 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
         let call = scheduled.frame.deferred.pop().ok_or("deferred call stack is empty")?;
         match scheduled_call(scheduler.state, call) {
             Ok(Some(invocation)) => {
+                if goroutine.frames.len() >= scheduler.state.config.max_call_depth {
+                    scheduler.state.location.set(call.location);
+                    return Result::Err("maximum call depth exceeded")
+                }
                 goroutine.frames.push(
                     scheduled_frame(
                         scheduler.state,
@@ -1418,26 +1416,18 @@ fn resume_scheduled_finish(scheduler: Scheduler, goroutine_index: isize) -> Resu
                     scheduled.panic.get(),
                 ) {
                     Ok(value) => value,
-                    Err(message) => if runtime_fault(message) {
-                        InvocationOutcome::Panicked(
-                            runtime_fault_payload(scheduler.state, message)?,
-                        )
-                    } else {
-                        return Result::Err(message)
-                    },
+                    Err(message) => InvocationOutcome::Panicked(
+                        deferred_fault(scheduler.state, call, message)?,
+                    ),
                 };
                 if let Some(outcome) = update_scheduled_panic(scheduled, outcome) {
                     goroutine.state.set(2);
                     return Result::Ok(Option::Some(outcome))
                 }
             },
-            Err(message) => if runtime_fault(message) {
-                scheduled.panic.set(
-                    Option::Some(panic_state(runtime_fault_payload(scheduler.state, message)?)),
-                )
-            } else {
-                return Result::Err(message)
-            },
+            Err(message) => scheduled.panic.set(
+                Option::Some(panic_state(deferred_fault(scheduler.state, call, message)?)),
+            ),
         }
     }
 }
@@ -1726,6 +1716,24 @@ fn finish_scheduled_instruction(
     }
 }
 
+fn failed_scheduled_call(
+    scheduler: Scheduler,
+    goroutine_index: isize,
+    scheduled: ScheduledFrame,
+    location: bytecode::CodeLocation,
+    message: string,
+) -> Result[Option[InvocationOutcome], string] {
+    if !count_scheduled_step(scheduler, scheduled, location) {
+        return Result::Err("instruction limit exceeded")
+    }
+    finish_scheduled_instruction(
+        scheduler,
+        goroutine_index,
+        scheduled,
+        instruction_failure(scheduler.state, message),
+    )
+}
+
 fn execute_scheduled_instruction(
     scheduler: Scheduler,
     goroutine_index: isize,
@@ -1748,15 +1756,13 @@ fn execute_scheduled_instruction(
                 false,
             ) {
                 Ok(value) => value,
-                Err(message) => return if runtime_fault(message) {
-                    panic_scheduled(
-                        scheduler,
-                        goroutine_index,
-                        runtime_fault_payload(scheduler.state, message)?,
-                    )
-                } else {
-                    Result::Err(message)
-                },
+                Err(message) => return failed_scheduled_call(
+                    scheduler,
+                    goroutine_index,
+                    scheduled,
+                    instruction.location,
+                    message,
+                ),
             };
             match prepared.target {
                 PreparedTarget::Native(_) | PreparedTarget::Dynamic(Value::Host { .. }) => {
@@ -1803,22 +1809,20 @@ fn execute_scheduled_instruction(
                     scheduled,
                     execute_instruction(scheduler.state, scheduled.frame, instruction),
                 ),
-                Err(message) => if runtime_fault(message) {
-                    panic_scheduled(
-                        scheduler,
-                        goroutine_index,
-                        runtime_fault_payload(scheduler.state, message)?,
-                    )
-                } else {
-                    Result::Err(message)
-                },
+                Err(message) => failed_scheduled_call(
+                    scheduler,
+                    goroutine_index,
+                    scheduled,
+                    instruction.location,
+                    message,
+                ),
             }
         },
         bytecode::InstructionKind::Spawn { target, arguments, variadic } => {
             if !count_scheduled_step(scheduler, scheduled, instruction.location) {
                 return Result::Err("instruction limit exceeded")
             }
-            let prepared = prepare_call(
+            let prepared = match prepare_call(
                 scheduler.state,
                 scheduled.frame,
                 target,
@@ -1826,7 +1830,15 @@ fn execute_scheduled_instruction(
                 variadic,
                 frame_location(scheduled.frame, instruction.location),
                 true,
-            )?;
+            ) {
+                Ok(value) => value,
+                Err(message) => return finish_scheduled_instruction(
+                    scheduler,
+                    goroutine_index,
+                    scheduled,
+                    instruction_failure(scheduler.state, message),
+                ),
+            };
             match scheduled_call(scheduler.state, prepared)? {
                 Some(invocation) => spawn_scheduled(scheduler, invocation)?,
                 None => spawn_scheduled_call(scheduler, scheduled.frame, prepared)?,
