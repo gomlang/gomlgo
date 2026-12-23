@@ -1,0 +1,45 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn reuses_expired_callback_panic_slots_without_overwriting_live_values() -> () {
+    let program = load_bytecode("integer_capture");
+    let state = testing::expect_ok(initialize_state(program, default_config()), "missing VM state");
+    let queue = new_native_callback_queue(state.native_completions, 4);
+    state.native_callback_queue.set(Option::Some(queue));
+    let type_id = testing::expect_some(go_types::basic_type(program.world, "int"), "missing int");
+    let first = new_panic_payload(state, integer_value(3.to_u64(), 64, true), type_id);
+    let second = new_panic_payload(state, integer_value(7.to_u64(), 64, true), type_id);
+    let live = testing::expect_ok(retain_callback_panic(queue, first), "missing first panic");
+    let expired = NativeCallbackPanic {
+        reference: callback_panic_reference(new_native_string("expired")),
+        payload: Option::Some(first),
+    };
+    queue.panics.push(expired);
+    while queue.panics.len() < queue.panics.capacity() {
+        queue.panics.push(expired)
+    }
+    let size = queue.panics.len();
+    let later = testing::expect_ok(retain_callback_panic(queue, second), "missing second panic");
+    testing::assert_eq(queue.panics.len(), size);
+    for token in Vec::from_array([live, later, live]) {
+        let payload = testing::expect_some(
+            saved_callback_panic(state, token),
+            "lost callback panic",
+        );
+        let (bits, _, _) = testing::expect_ok(integer_bits(payload.value), "lost integer payload");
+        testing::assert_eq(
+            bits,
+            if callback_panic_slot(queue.value, token) == 0 {
+                3.to_u64()
+            } else {
+                7.to_u64()
+            },
+        )
+    }
+    testing::assert(saved_callback_panic(state, new_native_string("ordinary")).is_none());
+    close_native_callback_queue(queue);
+    close_native_completions(state.native_completions)
+}
