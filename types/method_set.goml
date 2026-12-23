@@ -19,7 +19,7 @@ struct SearchNode {
 }
 
 fn append_index(values: Vec[isize], value: isize) -> Vec[isize] {
-    let result: Vec[isize] = Vec::new();
+    let result: Vec[isize] = Vec::with_capacity(values.len() + 1);
     for existing in values {
         result.push(existing)
     }
@@ -299,6 +299,9 @@ fn search_underlying(
         TypeKind::Struct { fields } => {
             for field_index in 0..fields.len() {
                 let field = fields[field_index];
+                if !field.embedded && field.variable.name != name {
+                    continue
+                }
                 let field_path = append_index(path, field_index);
                 if field.variable.name == name {
                     match field.object {

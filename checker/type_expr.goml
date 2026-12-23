@@ -133,44 +133,23 @@ fn field_tag(state: CheckState, node: Option[syntax::NodeId]) -> string {
     }
 }
 
-fn field_name_exists(fields: Vec[go_types::StructField], name: string) -> bool {
+fn field_redeclared(
+    state: CheckState,
+    declarations: HashMap[string, syntax::NodeId],
+    node: syntax::NodeId,
+    source_node: syntax::NodeId,
+    name: string,
+) -> bool {
     if name == "_" {
         return false
     }
-    for field in fields {
-        if field.variable.name == name {
-            return true
-        }
+    if let Some(existing) = declarations[name] {
+        diagnostic(state, node, name + " redeclared", false);
+        secondary_diagnostic(state, existing, "\tother declaration of " + name);
+        return true
     }
+    declarations[name] = source_node;
     false
-}
-
-fn report_field_redeclaration(
-    state: CheckState,
-    fields: Vec[go_types::StructField],
-    node: syntax::NodeId,
-    name: string,
-) -> () {
-    diagnostic(state, node, name + " redeclared", false);
-    for field in fields {
-        if field.variable.name == name {
-            match field.object {
-                Some(object) => match go_types::get_object(state.world, object) {
-                    Some(object) => match object.node {
-                        Some(existing) => secondary_diagnostic(
-                            state,
-                            existing,
-                            "\tother declaration of " + name,
-                        ),
-                        None => {},
-                    },
-                    None => {},
-                },
-                None => {},
-            }
-            return
-        }
-    }
 }
 
 fn add_field_object(
@@ -363,6 +342,7 @@ fn resolve_struct_type(
     fields_node: syntax::NodeId,
 ) -> go_types::TypeId {
     let fields: Vec[go_types::StructField] = Vec::new();
+    let declarations: HashMap[string, syntax::NodeId] = HashMap::new();
     let embedded_fields: Vec[(syntax::NodeId, go_types::TypeId)] = Vec::new();
     state.type_cycle_depth += 1;
     state.type_fact_recovery_depth += 1;
@@ -381,18 +361,16 @@ fn resolve_struct_type(
                     let name = embedded_name(state, type_node);
                     if name == "" {
                         diagnostic(state, field_node, "invalid embedded field", false)
-                    } else if field_name_exists(fields, name) {
-                        report_field_redeclaration(
-                            state,
-                            fields,
-                            embedded_definition_node(state, type_node),
-                            name,
-                        )
                     } else {
+                        let definition = embedded_definition_node(state, type_node);
+                        let source = embedded_source_node(state, type_node);
+                        if field_redeclared(state, declarations, definition, source, name) {
+                            continue
+                        }
                         let object = add_field_object(
                             state,
-                            embedded_definition_node(state, type_node),
-                            embedded_source_node(state, type_node),
+                            definition,
+                            source,
                             name,
                             field_type,
                             false,
@@ -415,9 +393,7 @@ fn resolve_struct_type(
                         let name = identifier(state, name_node).unwrap_or("");
                         if name == "" {
                             diagnostic(state, name_node, "invalid field name", false)
-                        } else if field_name_exists(fields, name) {
-                            report_field_redeclaration(state, fields, name_node, name)
-                        } else {
+                        } else if !field_redeclared(state, declarations, name_node, name_node, name) {
                             let object = add_field_object(
                                 state,
                                 name_node,
