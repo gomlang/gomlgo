@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"unicode"
 )
 
 func callbackPanic() {
@@ -31,6 +32,7 @@ func main() {
 		return value + delta
 	}, "abc")
 	println(mapped, calls)
+	println(strings.Map(unicode.ToUpper, "go"))
 	parts := strings.FieldsFunc("a,b;c", func(value rune) bool {
 		return value == ',' || value == ';'
 	})
