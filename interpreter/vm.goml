@@ -1542,6 +1542,14 @@ fn sequential_operation(
         bytecode::InstructionKind::LocalPlace { target, local } => if local.value >= 0
             && local.value < function.locals.len() {
             let pair = sequential_place_pair(function, block, index, target, local.value, 19);
+            if pair.kind == 19 && can_borrow_aggregate(world, function, uses, block, index, pair) {
+                return SequentialOperation {
+                    kind: BORROW_AGGREGATE,
+                    place: pair.place,
+                    source: pair.source,
+                    target: pair.target,
+                }
+            }
             if pair.kind != 0 {
                 return pair
             }
@@ -9377,6 +9385,13 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
+                    BORROW_AGGREGATE => execute_aggregate_load(
+                        state,
+                        frame,
+                        block,
+                        instruction_index,
+                        operation,
+                    ),
                     75 => execute_sequential_scalar_load(
                         state,
                         frame,
@@ -9658,7 +9673,7 @@ fn execute_function(
                     ),
                 };
                 instruction_index += match operation.kind {
-                    19 | 20 | 21 | 22 | 75 => 2,
+                    19 | 20 | 21 | 22 | 75 | BORROW_AGGREGATE => 2,
                     31 | 32 | 34 => 5,
                     33 => 6,
                     35 => 4,

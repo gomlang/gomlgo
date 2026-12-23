@@ -1,0 +1,69 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+const BORROW_AGGREGATE: isize = 82;
+
+fn can_borrow_aggregate(
+    world: go_types::World,
+    function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
+    block: bytecode::BasicBlock,
+    index: isize,
+    operation: SequentialOperation,
+) -> bool {
+    if operation.target >= uses.registers.len() {
+        return false
+    }
+    let span = uses.registers[operation.target];
+    if span.block != block.id.value || span.terminator || span.first != span.last
+        || span.first <= index + 1
+        || !uses_within(uses.places, operation.place, block.id.value, index, index + 2, false) {
+        return false
+    }
+    match block.instructions[span.first].kind {
+        bytecode::InstructionKind::IndexValue { base, ok: None, .. } | bytecode::InstructionKind::FieldValue {
+            base,
+            ..,
+        } if base.value == operation.target => {},
+        _ => return false,
+    }
+    let type_id = go_types::underlying(world, function.register_types[operation.target]);
+    match go_types::type_data(world, type_id).kind {
+        go_types::TypeKind::Array { .. } | go_types::TypeKind::Struct { .. } => {},
+        _ => return false,
+    }
+    for offset in(index + 2)..span.first {
+        match block.instructions[offset].kind {
+            bytecode::InstructionKind::LocalPlace { .. } | bytecode::InstructionKind::GlobalPlace {
+                ..,
+            } | bytecode::InstructionKind::Constant { .. } | bytecode::InstructionKind::Load { .. } | bytecode::InstructionKind::Unary {
+                ..,
+            } | bytecode::InstructionKind::Binary { .. } | bytecode::InstructionKind::Convert { .. } => {},
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn execute_aggregate_load(
+    state: VmState,
+    frame: Frame,
+    block: bytecode::BasicBlock,
+    index: isize,
+    operation: SequentialOperation,
+) -> string {
+    let error = count_sequential_steps(state, frame, block, index, 2);
+    if error != "" {
+        return error
+    }
+    let value = cell_value(state.memory, frame.locals[operation.source]);
+    frame.registers[operation.target] = Option::Some(
+        match value {
+            Value::Local(LocalValue::Aggregate { host: false, .. }) => value,
+            _ => copy_value(value),
+        },
+    );
+    ""
+}
