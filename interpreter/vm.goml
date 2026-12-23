@@ -5731,6 +5731,17 @@ fn native_argument_slice(value: Value) -> Option[SliceValue] {
     }
 }
 
+fn nil_native_parameter(value: Value, type_key: string) -> bool {
+    match value {
+        Value::Local(LocalValue::Function(None)) => type_key.starts_with("func("),
+        Value::Local(LocalValue::Channel(channel)) => channel < 0 && type_key == "channel",
+        Value::Local(LocalValue::Slice(slice)) => {
+            slice.backing.is_none() && (type_key.starts_with("[]") || type_key.starts_with("..."))
+        },
+        _ => false,
+    }
+}
+
 fn prepare_native_value_invocation(state: VmState, native: NativePrepared, arguments: Vec[Value]) -> Result[
     NativeInvocation,
     string,
@@ -5751,7 +5762,9 @@ fn prepare_native_value_invocation(state: VmState, native: NativePrepared, argum
     };
     for index in 0..arguments.len() {
         native.argument_slices.push(native_argument_slice(arguments[index]));
-        let argument = if native.reflect_value_of {
+        let argument = if nil_native_parameter(arguments[index], native.parameter_keys[index]) {
+            new_native_nil()
+        } else if native.reflect_value_of {
             match pointer_identity_argument(arguments[index]) {
                 Some(value) => value,
                 None => native_argument(
