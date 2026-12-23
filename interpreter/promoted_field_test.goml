@@ -1,0 +1,25 @@
+package interpreter;
+
+use std::testing;
+use std::utf8;
+use utf8::BytesUtf8;
+
+#[test]
+fn promoted_fields_address_the_last_embedded_pointer() -> () {
+    let name = "promoted_fields";
+    let program = load_bytecode(name);
+    testing::assert(!program_needs_scheduler(program));
+    assert_program_matches_go(name, program);
+    let sequential = run(program, default_config());
+    let state = testing::expect_ok(initialize_state(program, default_config()), "missing VM state");
+    let outcome = testing::expect_ok(execute_scheduled_program(state), "scheduled execution failed");
+    match outcome {
+        InvocationOutcome::Returned(_) => {},
+        _ => testing::fail("scheduled field access did not return"),
+    }
+    testing::assert_eq(state.steps.get(), sequential.steps);
+    testing::assert_eq(
+        state.stderr.to_string_utf8().unwrap_or(""),
+        sequential.stderr.to_string_utf8().unwrap_or(""),
+    )
+}
