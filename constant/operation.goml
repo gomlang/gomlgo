@@ -73,6 +73,10 @@ fn divide_complex_values(left: ConstValue, right: ConstValue) -> ConstValue {
                 constant_mul(right.0, right.0),
                 constant_mul(right.1, right.1),
             );
+            let denominator = match denominator {
+                ConstValue::Int(integer) => ConstValue::Rat(rational_from_integer(integer)),
+                value => value,
+            };
             if constant_sign(denominator).unwrap_or(1) == 0 {
                 ConstValue::Unknown
             } else {

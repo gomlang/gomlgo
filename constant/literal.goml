@@ -189,19 +189,18 @@ pub fn parse_imaginary_literal(value: string) -> Result[ConstValue, string] {
         return Result::Err("invalid imaginary literal")
     }
     let number = value.byte_slice(0, value.byte_len() - 1);
-    let parsed = if number.contains(".") || number.contains("e") || number.contains("E")
-        || number.contains("p")
-        || number.contains("P") {
-        parse_float_literal(number)?
+    let prefixed = number.starts_with("0b") || number.starts_with("0B") || number.starts_with("0o")
+        || number.starts_with("0O")
+        || number.starts_with("0x")
+        || number.starts_with("0X");
+    let parsed = if prefixed && !number.contains(".") && !number.contains("p")
+        && !number.contains("P") {
+        let ConstValue::Int(value) = parse_integer_literal(number)? else {
+            return Result::Err("invalid imaginary literal")
+        };
+        real_result(rational_from_integer(value))
     } else {
-        if number.starts_with("0b") || number.starts_with("0B") || number.starts_with("0o")
-            || number.starts_with("0O")
-            || number.starts_with("0x")
-            || number.starts_with("0X") {
-            parse_integer_literal(number)?
-        } else {
-            parse_float_literal(number)?
-        }
+        parse_float_literal(number)?
     };
     match component_from_constant(parsed) {
         Some(imaginary) => Result::Ok(
