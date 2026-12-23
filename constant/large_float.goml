@@ -581,8 +581,11 @@ pub fn binary_float_round_rational(
     minimum_exponent: isize,
     maximum_exponent: isize,
 ) -> Option[BigRat] {
-    let exponent = binary_float_mantissa_exponent(value) - 1;
-    let scale = rounding_scale(exponent, precision, minimum_exponent, maximum_exponent)?;
+    let exponent = binary_float_mantissa_exponent(value);
+    if exponent == BINARY_FLOAT_MIN_EXPONENT {
+        return Option::None
+    }
+    let scale = rounding_scale(exponent - 1, precision, minimum_exponent, maximum_exponent)?;
     let sign = if value.negative {
         -1
     } else {
