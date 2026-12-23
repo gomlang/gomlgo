@@ -1,0 +1,11 @@
+package interpreter;
+
+use std::testing;
+
+#[test]
+fn keeps_slice_iterators_on_interpreted_backing_storage() -> () {
+    let program = load_bytecode("slice_iterator");
+    testing::assert(program.native_calls.is_empty());
+    testing::assert(!program_needs_scheduler(program));
+    assert_matches_go("slice_iterator")
+}
