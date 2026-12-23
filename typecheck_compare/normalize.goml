@@ -599,12 +599,40 @@ fn normalize_type_inner(value: checker::CheckResult, id: go_types::TypeId, activ
     object_value(fields)
 }
 
-fn normalize_type(value: checker::CheckResult, id: go_types::TypeId) -> json::Value {
-    normalize_type_inner(value, id, Vec::new())
+struct Normalizer {
+    result: checker::CheckResult,
+    roots: HashMap[isize, json::Value],
+    objects: HashMap[isize, json::Value],
+    type_expressions: collections::HashSet[isize],
 }
 
-fn normalize_object(value: checker::CheckResult, id: go_types::ObjectId) -> json::Value {
-    match go_types::get_object(value.world, id) {
+fn new_normalizer(result: checker::CheckResult) -> Normalizer {
+    let type_expressions: collections::HashSet[isize] = collections::HashSet::new();
+    if !result.info.selections.is_empty() {
+        for fact in result.info.types {
+            if fact.type_expr {
+                type_expressions.insert(fact.node.value);
+            }
+        }
+    }
+    Normalizer { result, roots: HashMap::new(), objects: HashMap::new(), type_expressions }
+}
+
+fn normalize_type(context: Normalizer, id: go_types::TypeId) -> json::Value {
+    if let Some(cached) = context.roots.get(id.value) {
+        return cached
+    }
+    let result = normalize_type_inner(context.result, id, Vec::new());
+    context.roots.insert(id.value, result);
+    result
+}
+
+fn normalize_object(context: Normalizer, id: go_types::ObjectId) -> json::Value {
+    if let Some(cached) = context.objects.get(id.value) {
+        return cached
+    }
+    let value = context.result;
+    let result = match go_types::get_object(value.world, id) {
         Some(object) => {
             let position = object_position(value, object);
             let imported_path = match object.imported_package {
@@ -621,7 +649,7 @@ fn normalize_object(value: checker::CheckResult, id: go_types::ObjectId) -> json
                         ("file", string_value(position.0)),
                         ("offset", number_value(position.1)),
                         ("exported", bool_value(object.exported)),
-                        ("type", normalize_type(value, object.type_id)),
+                        ("type", normalize_type(context, object.type_id)),
                         ("value", normalize_constant(object.constant_kind, object.constant)),
                         ("imported_path", string_value(imported_path)),
                     ],
@@ -629,7 +657,9 @@ fn normalize_object(value: checker::CheckResult, id: go_types::ObjectId) -> json
             )
         },
         None => json::Value::Null,
-    }
+    };
+    context.objects.insert(id.value, result);
+    result
 }
 
 fn json_string_field(value: json::Value, name: string) -> string {
@@ -660,13 +690,12 @@ fn compare_json_node(left: json::Value, right: json::Value) -> isize {
     }
 }
 
-fn normalize_scope_objects(value: checker::CheckResult, scope_id: go_types::ScopeId) -> Vec[
-    json::Value,
-] {
+fn normalize_scope_objects(context: Normalizer, scope_id: go_types::ScopeId) -> Vec[json::Value] {
+    let value = context.result;
     let result: Vec[json::Value] = Vec::new();
     if scope_id.value >= 0 && scope_id.value < value.world.scopes.len() {
         for entry in value.world.scopes[scope_id.value].entries {
-            result.push(normalize_object(value, entry.object))
+            result.push(normalize_object(context, entry.object))
         }
     }
     collections::sort_by(result, compare_json_name);
@@ -677,10 +706,9 @@ fn node_key(value: checker::CheckResult, node: syntax::NodeId) -> string {
     syntax::node_key(value.syntax, node).unwrap_or("")
 }
 
-fn normalize_object_facts(value: checker::CheckResult, facts: Vec[checker::ObjectFact]) -> Vec[
-    json::Value,
-] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_object_facts(context: Normalizer, facts: Vec[checker::ObjectFact]) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(facts.len());
     for fact in facts {
         result.push(
             object_value(
@@ -690,7 +718,7 @@ fn normalize_object_facts(value: checker::CheckResult, facts: Vec[checker::Objec
                         (
                             "object",
                             match fact.object {
-                                Some(object) => normalize_object(value, object),
+                                Some(object) => normalize_object(context, object),
                                 None => json::Value::Null,
                             },
                         ),
@@ -703,32 +731,16 @@ fn normalize_object_facts(value: checker::CheckResult, facts: Vec[checker::Objec
     result
 }
 
-fn find_type_fact(value: checker::CheckResult, node: syntax::NodeId) -> Option[checker::TypeFact] {
-    for fact in value.info.types {
-        if fact.node.value == node.value {
-            return Option::Some(fact)
-        }
-    }
-    Option::None
-}
-
-fn selection_kind(value: checker::CheckResult, fact: checker::SelectionFact) -> string {
+fn selection_kind(context: Normalizer, fact: checker::SelectionFact) -> string {
+    let value = context.result;
     match go_types::get_object(value.world, fact.object) {
         Some(object) => if object.kind == go_types::ObjectKind::Var {
             "FieldVal"
         } else {
             match syntax::get_kind(value.syntax.arena, fact.node) {
-                Some(syntax::SyntaxKind::SelectorExpr { expression, selector: _ }) => match find_type_fact(
-                    value,
-                    expression,
-                ) {
-                    Some(type_fact) => if type_fact.type_expr {
-                        "MethodExpr"
-                    } else {
-                        "MethodVal"
-                    },
-                    None => "MethodVal",
-                },
+                Some(syntax::SyntaxKind::SelectorExpr { expression, selector: _ }) if context.type_expressions.contains(
+                    expression.value,
+                ) => "MethodExpr",
                 _ => "MethodVal",
             }
         },
@@ -736,16 +748,20 @@ fn selection_kind(value: checker::CheckResult, fact: checker::SelectionFact) -> 
     }
 }
 
-fn normalize_type_facts(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_type_facts(context: Normalizer) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.types.len());
     for fact in value.info.types {
-        let fact_node = checker::type_fact_key(fact).unwrap_or(node_key(value, fact.node));
+        let fact_node = match checker::type_fact_key(fact) {
+            Some(key) => key,
+            None => node_key(value, fact.node),
+        };
         result.push(
             object_value(
                 Vec::from_array(
                     [
                         ("node", string_value(fact_node)),
-                        ("type", normalize_type(value, fact.type_id)),
+                        ("type", normalize_type(context, fact.type_id)),
                         (
                             "value",
                             normalize_constant(
@@ -770,8 +786,9 @@ fn normalize_type_facts(value: checker::CheckResult) -> Vec[json::Value] {
     result
 }
 
-fn normalize_selections(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_selections(context: Normalizer) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.selections.len());
     for fact in value.info.selections {
         let indices: Vec[json::Value] = Vec::new();
         for index in fact.index {
@@ -782,10 +799,10 @@ fn normalize_selections(value: checker::CheckResult) -> Vec[json::Value] {
                 Vec::from_array(
                     [
                         ("node", string_value(node_key(value, fact.node))),
-                        ("kind", string_value(selection_kind(value, fact))),
-                        ("receiver", normalize_type(value, fact.receiver_type)),
-                        ("object", normalize_object(value, fact.object)),
-                        ("type", normalize_type(value, fact.type_id)),
+                        ("kind", string_value(selection_kind(context, fact))),
+                        ("receiver", normalize_type(context, fact.receiver_type)),
+                        ("object", normalize_object(context, fact.object)),
+                        ("type", normalize_type(context, fact.type_id)),
                         ("index", array_value(indices)),
                         ("indirect", bool_value(fact.indirect)),
                     ],
@@ -797,8 +814,9 @@ fn normalize_selections(value: checker::CheckResult) -> Vec[json::Value] {
     result
 }
 
-fn normalize_scopes(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_scopes(context: Normalizer) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.scopes.len());
     for fact in value.info.scopes {
         if fact.scope.value >= 0 && fact.scope.value < value.world.scopes.len() {
             let scope = value.world.scopes[fact.scope.value];
@@ -845,7 +863,7 @@ fn normalize_scopes(value: checker::CheckResult) -> Vec[json::Value] {
                                     },
                                 ),
                             ),
-                            ("objects", array_value(normalize_scope_objects(value, fact.scope))),
+                            ("objects", array_value(normalize_scope_objects(context, fact.scope))),
                         ],
                     ),
                 ),
@@ -856,12 +874,13 @@ fn normalize_scopes(value: checker::CheckResult) -> Vec[json::Value] {
     result
 }
 
-fn normalize_instances(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_instances(context: Normalizer) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.instances.len());
     for fact in value.info.instances {
         let arguments: Vec[json::Value] = Vec::new();
         for argument in fact.type_args {
-            arguments.push(normalize_type(value, argument))
+            arguments.push(normalize_type(context, argument))
         }
         result.push(
             object_value(
@@ -869,7 +888,7 @@ fn normalize_instances(value: checker::CheckResult) -> Vec[json::Value] {
                     [
                         ("node", string_value(node_key(value, fact.node))),
                         ("type_arguments", array_value(arguments)),
-                        ("type", normalize_type(value, fact.type_id)),
+                        ("type", normalize_type(context, fact.type_id)),
                     ],
                 ),
             ),
@@ -879,12 +898,13 @@ fn normalize_instances(value: checker::CheckResult) -> Vec[json::Value] {
     result
 }
 
-fn normalize_init_order(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+fn normalize_init_order(context: Normalizer) -> Vec[json::Value] {
+    let value = context.result;
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.init_order.len());
     for fact in value.info.init_order {
         let left: Vec[json::Value] = Vec::new();
         for object in fact.left {
-            left.push(normalize_object(value, object))
+            left.push(normalize_object(context, object))
         }
         result.push(
             object_value(
@@ -898,7 +918,7 @@ fn normalize_init_order(value: checker::CheckResult) -> Vec[json::Value] {
 }
 
 fn normalize_file_versions(value: checker::CheckResult) -> Vec[json::Value] {
-    let result: Vec[json::Value] = Vec::new();
+    let result: Vec[json::Value] = Vec::with_capacity(value.info.file_versions.len());
     for fact in value.info.file_versions {
         result.push(
             object_value(
@@ -929,20 +949,21 @@ fn normalize_file_versions(value: checker::CheckResult) -> Vec[json::Value] {
 }
 
 pub fn normalize_result(value: checker::CheckResult) -> NormalizedResult {
+    let context = new_normalizer(value);
     let package_scope = value.world.packages[value.package_id.value].scope;
     let unsafe_scope = value.world.packages[value.world.unsafe_package.value].scope;
     NormalizedResult {
-        universe_scope: normalize_scope_objects(value, value.world.universe),
-        unsafe_scope: normalize_scope_objects(value, unsafe_scope),
-        package_scope: normalize_scope_objects(value, package_scope),
-        types: normalize_type_facts(value),
-        defs: normalize_object_facts(value, value.info.defs),
-        uses: normalize_object_facts(value, value.info.uses),
-        implicits: normalize_object_facts(value, value.info.implicits),
-        selections: normalize_selections(value),
-        scopes: normalize_scopes(value),
-        instances: normalize_instances(value),
-        init_order: normalize_init_order(value),
+        universe_scope: normalize_scope_objects(context, value.world.universe),
+        unsafe_scope: normalize_scope_objects(context, unsafe_scope),
+        package_scope: normalize_scope_objects(context, package_scope),
+        types: normalize_type_facts(context),
+        defs: normalize_object_facts(context, value.info.defs),
+        uses: normalize_object_facts(context, value.info.uses),
+        implicits: normalize_object_facts(context, value.info.implicits),
+        selections: normalize_selections(context),
+        scopes: normalize_scopes(context),
+        instances: normalize_instances(context),
+        init_order: normalize_init_order(context),
         file_versions: normalize_file_versions(value),
     }
 }

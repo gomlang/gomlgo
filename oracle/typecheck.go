@@ -208,6 +208,8 @@ type typeCheckResponse struct {
 type typeNormalizer struct {
 	fset        *token.FileSet
 	packagePath string
+	roots       map[types.Type]*normalizedType
+	objects     map[types.Object]*normalizedObject
 	activeTypes map[types.Type]bool
 	activeNamed map[*types.TypeName]bool
 }
@@ -335,9 +337,24 @@ func (normalizer *typeNormalizer) objectKey(value types.Object) string {
 	return fmt.Sprintf("%s|%s|%s|%s|%d", packagePath(value.Pkg()), objectKind(value), value.Name(), file, offset)
 }
 
+func (normalizer *typeNormalizer) rootType(value types.Type) *normalizedType {
+	if cached := normalizer.roots[value]; cached != nil {
+		return cached
+	}
+	result := normalizer.normalizeType(value)
+	if normalizer.roots == nil {
+		normalizer.roots = make(map[types.Type]*normalizedType)
+	}
+	normalizer.roots[value] = result
+	return result
+}
+
 func (normalizer *typeNormalizer) normalizeObject(value types.Object) *normalizedObject {
 	if value == nil {
 		return nil
+	}
+	if cached := normalizer.objects[value]; cached != nil {
+		return cached
 	}
 	file, offset := normalizer.objectPosition(value)
 	result := &normalizedObject{
@@ -348,7 +365,7 @@ func (normalizer *typeNormalizer) normalizeObject(value types.Object) *normalize
 		File:     file,
 		Offset:   offset,
 		Exported: value.Exported(),
-		Type:     normalizer.normalizeType(value.Type()),
+		Type:     normalizer.rootType(value.Type()),
 	}
 	if constantObject, ok := value.(*types.Const); ok {
 		result.Value = constantValue(constantObject.Val())
@@ -356,6 +373,10 @@ func (normalizer *typeNormalizer) normalizeObject(value types.Object) *normalize
 	if packageObject, ok := value.(*types.PkgName); ok && packageObject.Imported() != nil {
 		result.ImportedPath = packageObject.Imported().Path()
 	}
+	if normalizer.objects == nil {
+		normalizer.objects = make(map[types.Object]*normalizedObject)
+	}
+	normalizer.objects[value] = result
 	return result
 }
 
@@ -405,14 +426,13 @@ func (normalizer *typeNormalizer) normalizeTypeParameters(value *types.TypeParam
 }
 
 func (normalizer *typeNormalizer) normalizeType(value types.Type) (result *normalizedType) {
-	result = emptyNormalizedType("Invalid", value)
 	defer func() {
 		if recover() != nil {
 			result = emptyNormalizedType("Invalid", value)
 		}
 	}()
 	if value == nil {
-		return result
+		return emptyNormalizedType("Invalid", nil)
 	}
 	if normalizer.activeTypes == nil {
 		normalizer.activeTypes = map[types.Type]bool{}
@@ -571,14 +591,14 @@ func indexASTNode(paths map[ast.Node]string, node ast.Node, path string) {
 			continue
 		}
 		field := value.Field(index)
-		fieldPath := path + ".fields." + astFieldName(fieldInfo.Name)
 		if child, ok := astChild(field); ok {
-			indexASTNode(paths, child, fieldPath)
+			indexASTNode(paths, child, path+".fields."+astFieldName(fieldInfo.Name))
 			continue
 		}
 		if field.Kind() != reflect.Slice || field.IsNil() {
 			continue
 		}
+		fieldPath := path + ".fields." + astFieldName(fieldInfo.Name)
 		for itemIndex := 0; itemIndex < field.Len(); itemIndex++ {
 			if child, ok := astChild(field.Index(itemIndex)); ok {
 				indexASTNode(paths, child, fmt.Sprintf("%s[%d]", fieldPath, itemIndex))
@@ -659,7 +679,7 @@ func normalizedObjects(normalizer *typeNormalizer, scope *types.Scope) []normali
 }
 
 func normalizeObjectFacts(normalizer *typeNormalizer, fset *token.FileSet, paths map[ast.Node]string, input map[*ast.Ident]types.Object) []normalizedObjectFact {
-	result := []normalizedObjectFact{}
+	result := make([]normalizedObjectFact, 0, len(input))
 	for node, object := range input {
 		result = append(result, normalizedObjectFact{Node: nodeKey(fset, paths, node), Object: normalizer.normalizeObject(object)})
 	}
@@ -668,7 +688,7 @@ func normalizeObjectFacts(normalizer *typeNormalizer, fset *token.FileSet, paths
 }
 
 func normalizeImplicits(normalizer *typeNormalizer, fset *token.FileSet, paths map[ast.Node]string, input map[ast.Node]types.Object) []normalizedObjectFact {
-	result := []normalizedObjectFact{}
+	result := make([]normalizedObjectFact, 0, len(input))
 	for node, object := range input {
 		result = append(result, normalizedObjectFact{Node: nodeKey(fset, paths, node), Object: normalizer.normalizeObject(object)})
 	}
@@ -708,9 +728,10 @@ func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*as
 	response.UniverseScope = normalizedObjects(normalizer, types.Universe)
 	response.UnsafeScope = normalizedObjects(normalizer, types.Unsafe.Scope())
 	response.PackageScope = normalizedObjects(normalizer, pkg.Scope())
+	response.Types = make([]normalizedTypeFact, 0, len(info.Types))
 	for node, value := range info.Types {
 		response.Types = append(response.Types, normalizedTypeFact{
-			Node: nodeKey(fset, paths, node), Type: normalizer.normalizeType(value.Type), Value: constantValue(value.Value),
+			Node: nodeKey(fset, paths, node), Type: normalizer.rootType(value.Type), Value: constantValue(value.Value),
 			Void: value.IsVoid(), TypeExpr: value.IsType(), Builtin: value.IsBuiltin(), ValueExpr: value.IsValue(),
 			Nil: value.IsNil(), Addressable: value.Addressable(), Assignable: value.Assignable(), CommaOK: value.HasOk(),
 		})
@@ -719,14 +740,16 @@ func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*as
 	response.Defs = normalizeObjectFacts(normalizer, fset, paths, info.Defs)
 	response.Uses = normalizeObjectFacts(normalizer, fset, paths, info.Uses)
 	response.Implicits = normalizeImplicits(normalizer, fset, paths, info.Implicits)
+	response.Selections = make([]normalizedSelection, 0, len(info.Selections))
 	for node, value := range info.Selections {
 		response.Selections = append(response.Selections, normalizedSelection{
-			Node: nodeKey(fset, paths, node), Kind: selectionKind(value.Kind()), Receiver: normalizer.normalizeType(value.Recv()),
-			Object: normalizer.normalizeObject(value.Obj()), Type: normalizer.normalizeType(value.Type()),
+			Node: nodeKey(fset, paths, node), Kind: selectionKind(value.Kind()), Receiver: normalizer.rootType(value.Recv()),
+			Object: normalizer.normalizeObject(value.Obj()), Type: normalizer.rootType(value.Type()),
 			Index: append([]int{}, value.Index()...), Indirect: value.Indirect(),
 		})
 	}
 	sort.Slice(response.Selections, func(left, right int) bool { return response.Selections[left].Node < response.Selections[right].Node })
+	response.Scopes = make([]normalizedScope, 0, len(info.Scopes))
 	for node, value := range info.Scopes {
 		file, start := diagnosticPosition(fset, value.Pos())
 		_, end := diagnosticPosition(fset, value.End())
@@ -744,10 +767,11 @@ func normalizeInfo(response *typeCheckResponse, fset *token.FileSet, files []*as
 		})
 	}
 	sort.Slice(response.Scopes, func(left, right int) bool { return response.Scopes[left].Node < response.Scopes[right].Node })
+	response.Instances = make([]normalizedInstance, 0, len(info.Instances))
 	for node, value := range info.Instances {
 		response.Instances = append(response.Instances, normalizedInstance{
 			Node: nodeKey(fset, paths, node), TypeArguments: normalizer.normalizeTypeList(value.TypeArgs),
-			Type: normalizer.normalizeType(value.Type),
+			Type: normalizer.rootType(value.Type),
 		})
 	}
 	sort.Slice(response.Instances, func(left, right int) bool { return response.Instances[left].Node < response.Instances[right].Node })
@@ -852,20 +876,26 @@ func typeCheckPackage(input []byte) typeCheckResponse {
 	}
 	fset := token.NewFileSet()
 	files := []*ast.File{}
+	collectInfo := request.Config.CollectInfo == nil || *request.Config.CollectInfo
 	paths := map[ast.Node]string{}
 	for _, inputFile := range request.Files {
 		file, err := parser.ParseFile(fset, inputFile.Name, inputFile.Source, parser.ParseComments|parser.AllErrors|parser.SkipObjectResolution)
 		response.Diagnostics = appendParseDiagnostics(response.Diagnostics, err)
 		if file != nil {
 			files = append(files, file)
-			indexASTNode(paths, file, "$")
+			if collectInfo {
+				indexASTNode(paths, file, "$")
+			}
 		}
 	}
-	info := &types.Info{
-		Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{},
-		Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
-		Implicits: map[ast.Node]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
-		Scopes: map[ast.Node]*types.Scope{}, InitOrder: []*types.Initializer{}, FileVersions: map[*ast.File]string{},
+	var info *types.Info
+	if collectInfo {
+		info = &types.Info{
+			Types: map[ast.Expr]types.TypeAndValue{}, Instances: map[*ast.Ident]types.Instance{},
+			Defs: map[*ast.Ident]types.Object{}, Uses: map[*ast.Ident]types.Object{},
+			Implicits: map[ast.Node]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{},
+			Scopes: map[ast.Node]*types.Scope{}, InitOrder: []*types.Initializer{}, FileVersions: map[*ast.File]string{},
+		}
 	}
 	config := &types.Config{
 		GoVersion: request.GoVersion, IgnoreFuncBodies: request.Config.IgnoreFuncBodies,
@@ -875,7 +905,6 @@ func typeCheckPackage(input []byte) typeCheckResponse {
 	config.Error = func(err error) { appendTypeDiagnostic(&response.Diagnostics, fset, err) }
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)
 	stabilizeTypeDiagnostics(response.Diagnostics)
-	collectInfo := request.Config.CollectInfo == nil || *request.Config.CollectInfo
 	if pkg != nil && collectInfo {
 		normalizeInfo(&response, fset, files, paths, pkg, info)
 	}

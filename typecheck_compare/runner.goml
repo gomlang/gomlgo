@@ -178,6 +178,30 @@ fn compare_section(file: string, name: string, actual: Vec[json::Value], expecte
     (),
     string,
 ] {
+    if actual.len() == expected.len() {
+        for index in 0..actual.len() {
+            match parser_diff::compare_ast(
+                actual[index],
+                expected[index],
+                parser_diff::Mode::Position,
+            ) {
+                Some(difference) => return Result::Err(
+                    f"{file}: {name} mismatch at $[{index}]"
+                        + difference.path.byte_slice(1, difference.path.byte_len())
+                        + "\nactual="
+                        + difference.actual
+                        + "\nexpected="
+                        + difference.expected
+                        + "\nactual fact="
+                        + json::try_to_string(actual[index]).unwrap_or("")
+                        + "\nexpected fact="
+                        + json::try_to_string(expected[index]).unwrap_or(""),
+                ),
+                None => {},
+            }
+        }
+        return Result::Ok(())
+    }
     let actual_keys: Vec[string] = Vec::new();
     for value in actual {
         let node = json::as_string(json::field(value, "node").unwrap_or(json::Value::Null)).unwrap_or(
@@ -196,7 +220,7 @@ fn compare_section(file: string, name: string, actual: Vec[json::Value], expecte
             expected_keys.push(node)
         }
     }
-    if actual.len() != expected.len() && !actual_keys.is_empty() && !expected_keys.is_empty() {
+    if !actual_keys.is_empty() && !expected_keys.is_empty() {
         let mut actual_index = 0;
         let mut expected_index = 0;
         while actual_index < actual_keys.len() && expected_index < expected_keys.len() {
@@ -230,29 +254,6 @@ fn compare_section(file: string, name: string, actual: Vec[json::Value], expecte
                     + "\nexpected fact="
                     + json::try_to_string(expected[expected_index]).unwrap_or(""),
             )
-        }
-    }
-    if actual.len() == expected.len() {
-        for index in 0..actual.len() {
-            match parser_diff::compare_ast(
-                actual[index],
-                expected[index],
-                parser_diff::Mode::Position,
-            ) {
-                Some(difference) => return Result::Err(
-                    f"{file}: {name} mismatch at $[{index}]"
-                        + difference.path.byte_slice(1, difference.path.byte_len())
-                        + "\nactual="
-                        + difference.actual
-                        + "\nexpected="
-                        + difference.expected
-                        + "\nactual fact="
-                        + json::try_to_string(actual[index]).unwrap_or("")
-                        + "\nexpected fact="
-                        + json::try_to_string(expected[index]).unwrap_or(""),
-                ),
-                None => {},
-            }
         }
     }
     match parser_diff::compare_ast(
