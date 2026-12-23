@@ -86,7 +86,7 @@ pub fn integer_add(left: BigInt, right: BigInt) -> BigInt {
 }
 
 pub fn integer_sub(left: BigInt, right: BigInt) -> BigInt {
-    integer_add(left, integer_neg(right))
+    integer_add(left, BigInt { sign: -right.sign, magnitude: right.magnitude })
 }
 
 pub fn integer_mul(left: BigInt, right: BigInt) -> BigInt {

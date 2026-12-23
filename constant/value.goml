@@ -521,33 +521,9 @@ pub fn constant_equal(left: ConstValue, right: ConstValue) -> bool {
         },
         _ => {},
     }
-    let binary = match (left, right) {
-        (ConstValue::LargeFloat(_), _) | (_, ConstValue::LargeFloat(_)) => match (
-            constant_to_binary_float(left, binary_float_default_precision()),
-            constant_to_binary_float(right, binary_float_default_precision()),
-        ) {
-            (Some(left), Some(right)) => Option::Some(binary_float_compare(left, right) == 0),
-            _ => Option::Some(false),
-        },
-        _ => Option::None,
-    };
-    if let Some(value) = binary {
-        return value
-    }
     match (left, right) {
         (ConstValue::Unknown, ConstValue::Unknown) => true,
-        (ConstValue::Bool(left), ConstValue::Bool(right)) => left == right,
-        (ConstValue::String(left), ConstValue::String(right)) => left == right,
-        (ConstValue::LargeFloat(left), ConstValue::LargeFloat(right)) => binary_float_compare(
-            left,
-            right,
-        )
-            == 0,
-        (left, right) => match (constant_to_complex(left), constant_to_complex(right)) {
-            (Some(left), Some(right)) => rational_compare(left.0, right.0) == 0
-                && rational_compare(left.1, right.1) == 0,
-            _ => false,
-        },
+        _ => constant_compare(left, right) == Option::Some(0),
     }
 }
 

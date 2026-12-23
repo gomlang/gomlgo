@@ -1,31 +1,12 @@
 package constant;
 
-fn numeric_pair(left: ConstValue, right: ConstValue) -> Option[((BigRat, BigRat), (BigRat, BigRat))] {
-    match (constant_to_complex(left), constant_to_complex(right)) {
-        (Some(left), Some(right)) => Option::Some((left, right)),
-        _ => Option::None,
-    }
-}
-
-fn numeric_result(real: BigRat, imaginary: BigRat, complex: bool, floating: bool) -> ConstValue {
-    if complex || imaginary.numerator.sign != 0 {
-        ConstValue::Complex {
-            real: rational_component(real),
-            imaginary: rational_component(imaginary),
-        }
-    } else if floating {
-        if natural_bit_len(real.numerator.magnitude) < EXACT_EXPONENT_LIMIT
-            && natural_bit_len(real.denominator) < EXACT_EXPONENT_LIMIT {
-            ConstValue::Rat(real)
-        } else {
-            match binary_float_from_rational(real, binary_float_default_precision()) {
-                Some(value) => ConstValue::LargeFloat(value),
-                None => ConstValue::Unknown,
-            }
-        }
+fn real_result(value: BigRat) -> ConstValue {
+    if natural_bit_len(value.numerator.magnitude) < EXACT_EXPONENT_LIMIT
+        && natural_bit_len(value.denominator) < EXACT_EXPONENT_LIMIT {
+        ConstValue::Rat(value)
     } else {
-        match rational_to_integer(real) {
-            Some(value) => ConstValue::Int(value),
+        match binary_float_from_rational(value, binary_float_default_precision()) {
+            Some(value) => ConstValue::LargeFloat(value),
             None => ConstValue::Unknown,
         }
     }
@@ -33,15 +14,6 @@ fn numeric_result(real: BigRat, imaginary: BigRat, complex: bool, floating: bool
 
 fn has_complex(value: ConstValue) -> bool {
     match value {
-        ConstValue::Complex { real: _, imaginary: _ } => true,
-        _ => false,
-    }
-}
-
-fn has_float(value: ConstValue) -> bool {
-    match value {
-        ConstValue::Rat(_) => true,
-        ConstValue::LargeFloat(_) => true,
         ConstValue::Complex { real: _, imaginary: _ } => true,
         _ => false,
     }
@@ -189,24 +161,19 @@ pub fn constant_add(left: ConstValue, right: ConstValue) -> ConstValue {
     }
     match (left, right) {
         (ConstValue::String(left), ConstValue::String(right)) => ConstValue::String(left + right),
-        (left, right) => {
-            let complex = has_complex(left) || has_complex(right);
-            let floating = has_float(left) || has_float(right);
-            match numeric_pair(left, right) {
-                Some((left, right)) => numeric_result(
-                    rational_add(left.0, right.0),
-                    rational_add(left.1, right.1),
-                    complex,
-                    floating,
-                ),
-                None => ConstValue::Unknown,
-            }
+        (ConstValue::Int(left), ConstValue::Int(right)) => ConstValue::Int(integer_add(left, right)),
+        (left, right) => match (constant_to_rational(left), constant_to_rational(right)) {
+            (Some(left), Some(right)) => real_result(rational_add(left, right)),
+            _ => ConstValue::Unknown,
         },
     }
 }
 
 pub fn constant_sub(left: ConstValue, right: ConstValue) -> ConstValue {
-    constant_add(left, constant_neg(right))
+    match (left, right) {
+        (ConstValue::Int(left), ConstValue::Int(right)) => ConstValue::Int(integer_sub(left, right)),
+        _ => constant_add(left, constant_neg(right)),
+    }
 }
 
 pub fn constant_mul(left: ConstValue, right: ConstValue) -> ConstValue {
@@ -232,35 +199,20 @@ pub fn constant_mul(left: ConstValue, right: ConstValue) -> ConstValue {
             _ => {},
         }
     }
-    let complex = has_complex(left) || has_complex(right);
-    let floating = has_float(left) || has_float(right);
-    match numeric_pair(left, right) {
-        Some((left, right)) => numeric_result(
-            rational_sub(rational_mul(left.0, right.0), rational_mul(left.1, right.1)),
-            rational_add(rational_mul(left.0, right.1), rational_mul(left.1, right.0)),
-            complex,
-            floating,
-        ),
-        None => ConstValue::Unknown,
+    match (left, right) {
+        (ConstValue::Int(left), ConstValue::Int(right)) => ConstValue::Int(integer_mul(left, right)),
+        (left, right) => match (constant_to_rational(left), constant_to_rational(right)) {
+            (Some(left), Some(right)) => real_result(rational_mul(left, right)),
+            _ => ConstValue::Unknown,
+        },
     }
 }
 
 pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
-    let complex = has_complex(left) || has_complex(right);
-    let floating = has_float(left) || has_float(right);
-    if complex {
+    if has_complex(left) || has_complex(right) {
         return divide_complex_values(left, right)
     }
-    if !complex && !floating {
-        return match (constant_to_integer(left), constant_to_integer(right)) {
-            (Some(left), Some(right)) => match integer_quo_rem(left, right) {
-                Ok(value) => ConstValue::Int(value.0),
-                Err(_) => ConstValue::Unknown,
-            },
-            _ => ConstValue::Unknown,
-        }
-    }
-    if !complex && (has_large_float(left) || has_large_float(right)) {
+    if has_large_float(left) || has_large_float(right) {
         if constant_sign(left).unwrap_or(1) == 0 {
             return if constant_sign(right).unwrap_or(0) == 0 {
                 ConstValue::Unknown
@@ -283,31 +235,18 @@ pub fn constant_div(left: ConstValue, right: ConstValue) -> ConstValue {
             _ => ConstValue::Unknown,
         }
     }
-    match numeric_pair(left, right) {
-        Some((left, right)) => {
-            let denominator = rational_add(
-                rational_mul(right.0, right.0),
-                rational_mul(right.1, right.1),
-            );
-            if denominator.numerator.sign == 0 {
-                ConstValue::Unknown
-            } else {
-                match (
-                    rational_div(
-                        rational_add(rational_mul(left.0, right.0), rational_mul(left.1, right.1)),
-                        denominator,
-                    ),
-                    rational_div(
-                        rational_sub(rational_mul(left.1, right.0), rational_mul(left.0, right.1)),
-                        denominator,
-                    ),
-                ) {
-                    (Ok(real), Ok(imaginary)) => numeric_result(real, imaginary, complex, true),
-                    _ => ConstValue::Unknown,
-                }
-            }
+    match (left, right) {
+        (ConstValue::Int(left), ConstValue::Int(right)) => match integer_quo_rem(left, right) {
+            Ok(value) => ConstValue::Int(value.0),
+            Err(_) => ConstValue::Unknown,
         },
-        None => ConstValue::Unknown,
+        (left, right) => match (constant_to_rational(left), constant_to_rational(right)) {
+            (Some(left), Some(right)) => match rational_div(left, right) {
+                Ok(value) => real_result(value),
+                Err(_) => ConstValue::Unknown,
+            },
+            _ => ConstValue::Unknown,
+        },
     }
 }
 
@@ -387,6 +326,9 @@ pub fn constant_compare(left: ConstValue, right: ConstValue) -> Option[isize] {
         }
     }
     match (left, right) {
+        (ConstValue::Int(left), ConstValue::Int(right)) => Option::Some(
+            integer_compare(left, right),
+        ),
         (ConstValue::String(left), ConstValue::String(right)) => if left < right {
             Option::Some(-1)
         } else if left > right {

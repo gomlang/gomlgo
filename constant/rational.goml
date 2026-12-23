@@ -35,14 +35,8 @@ pub fn rational_neg(value: BigRat) -> BigRat {
 }
 
 pub fn rational_add(left: BigRat, right: BigRat) -> BigRat {
-    let left_scaled = integer_mul(
-        left.numerator,
-        integer_from_parts(1, natural_copy(right.denominator)),
-    );
-    let right_scaled = integer_mul(
-        right.numerator,
-        integer_from_parts(1, natural_copy(left.denominator)),
-    );
+    let left_scaled = integer_mul(left.numerator, integer_from_parts(1, right.denominator));
+    let right_scaled = integer_mul(right.numerator, integer_from_parts(1, left.denominator));
     rational_new(
         integer_add(left_scaled, right_scaled),
         natural_mul(left.denominator, right.denominator),
@@ -71,9 +65,13 @@ pub fn rational_div(left: BigRat, right: BigRat) -> Result[BigRat, string] {
 }
 
 pub fn rational_compare(left: BigRat, right: BigRat) -> isize {
+    if left.numerator.sign != right.numerator.sign || left.numerator.sign == 0
+        || natural_compare(left.denominator, right.denominator) == 0 {
+        return integer_compare(left.numerator, right.numerator)
+    }
     integer_compare(
-        integer_mul(left.numerator, integer_from_parts(1, natural_copy(right.denominator))),
-        integer_mul(right.numerator, integer_from_parts(1, natural_copy(left.denominator))),
+        integer_mul(left.numerator, integer_from_parts(1, right.denominator)),
+        integer_mul(right.numerator, integer_from_parts(1, left.denominator)),
     )
 }
 
