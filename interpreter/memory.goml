@@ -191,7 +191,12 @@ fn store_cell(memory: Memory, cell: CellId, value: Value) -> Result[(), string] 
 }
 
 pub fn root_place(cell: CellId) -> Place {
-    Place { root: cell, storage: Option::None, projections: Option::None, byte_address: 0.to_u64() }
+    Place {
+        root: cell,
+        storage: Option::None,
+        projections: Option::None,
+        element_address: 0.to_u64(),
+    }
 }
 
 fn heap_place(memory: Memory, value: Value) -> Place {
@@ -201,12 +206,12 @@ fn heap_place(memory: Memory, value: Value) -> Place {
         root: cell_id(index),
         storage: Option::Some(Ref::new(copy_value(value))),
         projections: Option::None,
-        byte_address: 0.to_u64(),
+        element_address: 0.to_u64(),
     }
 }
 
 fn projected_place(base: Place, projections: Option[Vec[Projection]]) -> Place {
-    Place { root: base.root, storage: base.storage, projections, byte_address: 0.to_u64() }
+    Place { root: base.root, storage: base.storage, projections, element_address: 0.to_u64() }
 }
 
 fn root_value(memory: Memory, place: Place) -> Option[Value] {
@@ -272,20 +277,20 @@ fn canonical_address(memory: Memory, place: Place) -> Place {
         _ => return place,
     };
     let elements = match root_value(memory, place) {
-        Some(Value::Local(LocalValue::ByteBacking(elements))) => elements,
         Some(Value::Local(LocalValue::ZeroBacking { .. })) if index != 0 => {
             if let Projection::Index(_) = projections[0] {
                 return projected_place(place, Option::Some(Vec::from_array([Projection::Index(0)])))
             }
             return place
         },
+        Some(Value::Local(elements)) => elements,
         _ => return place,
     };
     Place {
         root: place.root,
         storage: place.storage,
         projections: place.projections,
-        byte_address: byte_slice_address(elements, index),
+        element_address: element_address(elements, index),
     }
 }
 

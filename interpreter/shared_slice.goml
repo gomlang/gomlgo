@@ -1,0 +1,133 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_bool_slice(storage: MutSlice[bool], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_int8_slice(storage: MutSlice[byte], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_uint16_slice(storage: MutSlice[u16], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_int32_slice(storage: MutSlice[i32], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "NewStorageSlice")]
+extern fn new_uint64_slice(storage: MutSlice[u64], length: isize, key: string) -> HostValueRef;
+
+#[go_ffi("gomlgo/nativebridge", "StorageAddress")]
+extern fn bool_slice_address(storage: MutSlice[bool], index: isize) -> u64;
+
+#[go_ffi("gomlgo/nativebridge", "StorageAddress")]
+extern fn uint16_slice_address(storage: MutSlice[u16], index: isize) -> u64;
+
+#[go_ffi("gomlgo/nativebridge", "StorageAddress")]
+extern fn int32_slice_address(storage: MutSlice[i32], index: isize) -> u64;
+
+#[go_ffi("gomlgo/nativebridge", "StorageAddress")]
+extern fn uint64_slice_address(storage: MutSlice[u64], index: isize) -> u64;
+
+#[go_ffi("gomlgo/nativebridge", "SharedSlice")]
+extern fn shared_slice(value: HostValueRef, address: u64, capacity: isize) -> bool;
+
+#[go_ffi("gomlgo/nativebridge", "BoolSliceStorage")]
+extern fn native_bool_storage(value: HostValueRef) -> MutSlice[bool];
+
+#[go_ffi("gomlgo/nativebridge", "Int8SliceStorage")]
+extern fn native_int8_storage(value: HostValueRef) -> MutSlice[byte];
+
+#[go_ffi("gomlgo/nativebridge", "Uint16SliceStorage")]
+extern fn native_uint16_storage(value: HostValueRef) -> MutSlice[u16];
+
+#[go_ffi("gomlgo/nativebridge", "Int32SliceStorage")]
+extern fn native_int32_storage(value: HostValueRef) -> MutSlice[i32];
+
+#[go_ffi("gomlgo/nativebridge", "Uint64SliceStorage")]
+extern fn native_uint64_storage(value: HostValueRef) -> MutSlice[u64];
+
+fn element_address(backing: LocalValue, index: isize) -> u64 {
+    match backing {
+        LocalValue::BoolBacking(elements) => bool_slice_address(elements, index),
+        LocalValue::ByteBacking(elements) => byte_slice_address(elements, index),
+        LocalValue::NumericBacking(storage) => match storage.buffer {
+            NumericBuffer::Bits8(data) => byte_slice_address(data, index),
+            NumericBuffer::Bits16(data) => uint16_slice_address(data, index),
+            NumericBuffer::Bits32(data) => int32_slice_address(data, index),
+            NumericBuffer::Bits64(data) => uint64_slice_address(data, index),
+        },
+        _ => 0.to_u64(),
+    }
+}
+
+fn shared_argument(memory: Memory, slice: SliceValue, key: string) -> Option[HostValueRef] {
+    let start = slice.offset;
+    let end = start + slice.capacity;
+    let length = slice.length;
+    let host = match direct_backing(memory, slice.backing?)? {
+        LocalValue::BoolBacking(elements) => new_bool_slice(
+            elements.sub_checked(start, end)?,
+            length,
+            key,
+        ),
+        LocalValue::ByteBacking(elements) if key == "[]uint8" => new_native_byte_slice(
+            elements.sub_checked(start, end)?,
+            length,
+        ),
+        LocalValue::NumericBacking(storage) => match storage.buffer {
+            NumericBuffer::Bits8(data) => new_int8_slice(data.sub_checked(start, end)?, length, key),
+            NumericBuffer::Bits16(data) => new_uint16_slice(
+                data.sub_checked(start, end)?,
+                length,
+                key,
+            ),
+            NumericBuffer::Bits32(data) => new_int32_slice(
+                data.sub_checked(start, end)?,
+                length,
+                key,
+            ),
+            NumericBuffer::Bits64(data) => new_uint64_slice(
+                data.sub_checked(start, end)?,
+                length,
+                key,
+            ),
+        },
+        _ => return Option::None,
+    };
+    if native_host_value_valid(host) {
+        Option::Some(host)
+    } else {
+        Option::None
+    }
+}
+
+fn shared_result(
+    world: go_types::World,
+    value: HostValueRef,
+    element_type: go_types::TypeId,
+    capacity: isize,
+) -> Option[LocalValue] {
+    let kind = basic_kind(world, element_type)?;
+    if kind == go_types::BasicKind::Bool {
+        let storage = native_bool_storage(value);
+        if storage.len() == capacity {
+            return Option::Some(LocalValue::BoolBacking(storage))
+        }
+        return Option::None
+    }
+    let (width, signed, floating) = numeric_layout(kind)?;
+    let buffer = match width {
+        8 => NumericBuffer::Bits8(native_int8_storage(value)),
+        16 => NumericBuffer::Bits16(native_uint16_storage(value)),
+        32 => NumericBuffer::Bits32(native_int32_storage(value)),
+        64 => NumericBuffer::Bits64(native_uint64_storage(value)),
+        _ => return Option::None,
+    };
+    let storage = NumericBacking { buffer, width, signed, floating };
+    if numeric_len(storage) == capacity {
+        Option::Some(LocalValue::NumericBacking(storage))
+    } else {
+        Option::None
+    }
+}

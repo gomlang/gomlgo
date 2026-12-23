@@ -3312,8 +3312,8 @@ fn hash_mix(seed: u64, value: u64) -> u64 {
 }
 
 fn hash_place(value: Place) -> u64 {
-    if value.byte_address != 0.to_u64() {
-        return hash_mix(2.to_u64(), value.byte_address)
+    if value.element_address != 0.to_u64() {
+        return hash_mix(2.to_u64(), value.element_address)
     }
     let mut result = hash_mix(0x14650fb0739d0383.to_u64(), value.root.value.to_u64());
     if value.storage.is_some() {
@@ -5092,13 +5092,8 @@ fn native_argument(state: VmState, value: Value, type_id: go_types::TypeId, type
         },
         Value::Local(LocalValue::Slice(slice)) => {
             let key = native_slice_type_key(type_key)?;
-            if key == "[]uint8" {
-                if let Some(elements) = byte_backing(state.memory, slice) {
-                    let storage = elements.sub_checked(slice.offset, slice.offset + slice.capacity).ok_or(
-                        "native byte slice bounds out of range",
-                    )?;
-                    return Result::Ok(new_native_byte_slice(storage, slice.length))
-                }
+            if let Some(host) = shared_argument(state.memory, slice, key) {
+                return Result::Ok(host)
             }
             let host = new_native_slice(key, slice.length, slice.backing.is_none());
             if slice.backing.is_some() {
@@ -5220,6 +5215,13 @@ fn native_slice_result(
                 capacity,
             ),
         )
+    }
+    if length <= capacity {
+        if let Some(storage) = shared_result(state.program.world, value, element_type, capacity) {
+            return Result::Ok(
+                slice_with_backing(state.memory, element_type, storage, length, capacity),
+            )
+        }
     }
     let result = make_slice(
         state,
@@ -5551,8 +5553,8 @@ fn pointer_projection_key(value: Place) -> string {
 
 fn pointer_identity_argument(value: Value) -> Option[dyn HostValueMarker] {
     match value {
-        Value::Local(LocalValue::Pointer(Some(place))) => if place.byte_address != 0.to_u64() {
-            Option::Some(new_native_pointer_identity(0, f"b{place.byte_address}"))
+        Value::Local(LocalValue::Pointer(Some(place))) => if place.element_address != 0.to_u64() {
+            Option::Some(new_native_pointer_identity(0, f"b{place.element_address}"))
         } else {
             Option::Some(
                 new_native_pointer_identity(place.root.value, pointer_projection_key(place)),
@@ -5663,12 +5665,12 @@ fn apply_native_slice_writebacks(
                         invocation.value as dyn HostValueMarker,
                         index,
                     );
-                    if let Some(elements) = byte_backing(state.memory, slice) {
-                        let storage = native_byte_slice_storage(argument);
-                        if slice.capacity == 0
-                            || (storage.len() == slice.capacity
-                                && byte_slice_address(storage, 0)
-                                    == byte_slice_address(elements, slice.offset)) {
+                    if let Some(storage) = direct_backing(state.memory, backing) {
+                        if shared_slice(
+                            argument,
+                            element_address(storage, slice.offset),
+                            slice.capacity,
+                        ) {
                             continue
                         }
                     }

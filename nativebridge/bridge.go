@@ -707,10 +707,109 @@ func ByteSliceStorage(value any) []byte {
 }
 
 func ByteSliceAddress(storage []byte, index int) uint64 {
+	return StorageAddress(storage, index)
+}
+
+type storageWord interface {
+	bool | byte | uint16 | int32 | uint64
+}
+
+func numericKind(kind reflect.Kind) bool {
+	switch kind {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr,
+		reflect.Float32, reflect.Float64:
+		return true
+	}
+	return false
+}
+
+func scalarSliceView(source reflect.Value, target reflect.Type, capacity int) reflect.Value {
+	if !source.IsValid() || source.Kind() != reflect.Slice || !source.CanInterface() ||
+		capacity < 0 || capacity > source.Cap() || target == nil || target.Kind() != reflect.Slice {
+		return reflect.Value{}
+	}
+	from, to := source.Type().Elem(), target.Elem()
+	if from.Kind() == reflect.Bool && to.Kind() == reflect.Bool || numericKind(from.Kind()) && numericKind(to.Kind()) {
+		if from.Size() != to.Size() || from.Align() != to.Align() {
+			return reflect.Value{}
+		}
+		if capacity == 0 {
+			return reflect.MakeSlice(target, 0, 0)
+		}
+		if source.Type() == target {
+			return source.Slice3(0, capacity, capacity)
+		}
+		return reflect.SliceAt(to, source.UnsafePointer(), capacity)
+	}
+	return reflect.Value{}
+}
+
+func NewStorageSlice[T storageWord](storage []T, length int, key string) any {
+	if length < 0 || length > len(storage) {
+		return reflect.Value{}
+	}
+	target, err := typeForKey(key)
+	if err != nil {
+		return reflect.Value{}
+	}
+	view := scalarSliceView(reflect.ValueOf(storage), target, len(storage))
+	if !view.IsValid() {
+		return reflect.Value{}
+	}
+	return view.Slice(0, length)
+}
+
+func sliceStorage[T storageWord](value any) []T {
+	source, ok := reflectedValue(value)
+	if !ok {
+		return nil
+	}
+	source = indirectInterface(source)
+	if source.Kind() != reflect.Slice || source.IsNil() {
+		return nil
+	}
+	view := scalarSliceView(source, reflect.TypeFor[[]T](), source.Cap())
+	if !view.IsValid() {
+		return nil
+	}
+	return view.Interface().([]T)
+}
+
+func BoolSliceStorage(value any) []bool {
+	return sliceStorage[bool](value)
+}
+
+func Int8SliceStorage(value any) []byte {
+	return sliceStorage[byte](value)
+}
+
+func Uint16SliceStorage(value any) []uint16 {
+	return sliceStorage[uint16](value)
+}
+
+func Int32SliceStorage(value any) []int32 {
+	return sliceStorage[int32](value)
+}
+
+func Uint64SliceStorage(value any) []uint64 {
+	return sliceStorage[uint64](value)
+}
+
+func StorageAddress[T storageWord](storage []T, index int) uint64 {
 	if index < 0 || index >= len(storage) {
 		return 0
 	}
 	return uint64(reflect.ValueOf(&storage[index]).Pointer())
+}
+
+func SharedSlice(value any, address uint64, capacity int) bool {
+	ref, ok := reflectedValue(value)
+	if !ok {
+		return false
+	}
+	ref = indirectInterface(ref)
+	return ref.Kind() == reflect.Slice && ref.Cap() == capacity && (capacity == 0 || address != 0 && address == uint64(ref.Pointer()))
 }
 
 func NewSliceValue(typeKey string, length int, nilValue bool) any {

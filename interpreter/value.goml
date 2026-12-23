@@ -489,7 +489,7 @@ pub struct Place {
     pub root: CellId,
     storage: Option[Ref[Value]],
     pub projections: Option[Vec[Projection]],
-    byte_address: u64,
+    element_address: u64,
 }
 
 pub enum FunctionTarget {
@@ -692,8 +692,8 @@ fn projections_equal(left: Option[Vec[Projection]], right: Option[Vec[Projection
 }
 
 pub fn places_equal(left: Place, right: Place) -> bool {
-    if left.byte_address != 0.to_u64() || right.byte_address != 0.to_u64() {
-        return left.byte_address == right.byte_address
+    if left.element_address != 0.to_u64() || right.element_address != 0.to_u64() {
+        return left.element_address == right.element_address
     }
     left.root.value == right.root.value && left.storage.is_some() == right.storage.is_some()
         && projections_equal(left.projections, right.projections)

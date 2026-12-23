@@ -40,17 +40,23 @@ fn numeric_len(storage: NumericBacking) -> isize {
     }
 }
 
+fn numeric_layout(kind: go_types::BasicKind) -> Option[(isize, bool, bool)] {
+    match kind {
+        go_types::BasicKind::Float32 => Option::Some((32, false, true)),
+        go_types::BasicKind::Float64 => Option::Some((64, false, true)),
+        _ => {
+            let (width, signed) = integer_layout(kind)?;
+            Option::Some((width, signed, false))
+        },
+    }
+}
+
 fn make_numeric_backing(kind: go_types::BasicKind, capacity: isize) -> Result[
     Option[NumericBacking],
     string,
 ] {
-    let (width, signed, floating) = match kind {
-        go_types::BasicKind::Float32 => (32, false, true),
-        go_types::BasicKind::Float64 => (64, false, true),
-        _ => match integer_layout(kind) {
-            Some((width, signed)) => (width, signed, false),
-            None => return Result::Ok(Option::None),
-        },
+    let Some((width, signed, floating)) = numeric_layout(kind) else {
+        return Result::Ok(Option::None)
     };
     let buffer = match width {
         8 => NumericBuffer::Bits8(make_byte_storage(capacity)),
