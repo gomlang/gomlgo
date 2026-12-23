@@ -1,5 +1,6 @@
 package interpreter;
 
+use gomlgo::bytecode;
 use gomlgo::types as go_types;
 use std::fs;
 use std::path;
@@ -217,4 +218,51 @@ fn preserves_seeded_choices_after_default_and_single_ready_cases() -> () {
     let second = run(program, config);
     testing::assert_eq(second.exit_code, 0);
     testing::assert_eq(second.stderr.to_string_utf8().unwrap_or(""), "166\n")
+}
+
+fn compare_scheduled_scalar_steps(program: bytecode::BytecodeProgram, quantum: isize, limit: i64) -> () {
+    let config = default_config();
+    config.instruction_quantum = quantum;
+    config.max_steps = limit;
+    let expected = testing::expect_ok(initialize_state(program, config), "reference state failed");
+    for blocks in expected.sequential_operations {
+        for operations in blocks {
+            for index in 0..operations.len() {
+                operations[index] = sequential_fallback();
+            }
+        }
+    }
+    for branches in expected.sequential_terminators {
+        for index in 0..branches.len() {
+            branches[index] = SequentialTerminator { kind: 0, condition: -1, first: -1, second: -1 };
+        }
+    }
+    let actual = testing::expect_ok(initialize_state(program, config), "optimized state failed");
+    let reference = execute_scheduled_program(expected);
+    let result = execute_scheduled_program(actual);
+    match (reference, result) {
+        (Ok(InvocationOutcome::Returned(_)), Ok(InvocationOutcome::Returned(_))) => {},
+        (Err(left), Err(right)) => testing::assert_eq(left, right),
+        _ => testing::fail("scheduled execution result changed"),
+    }
+    testing::assert_eq(actual.steps.get(), expected.steps.get());
+    testing::assert_eq(actual.location.get().function.value, expected.location.get().function.value);
+    testing::assert_eq(actual.location.get().start, expected.location.get().start);
+    testing::assert_eq(actual.location.get().end, expected.location.get().end);
+    testing::assert_eq(
+        actual.stderr.to_string_utf8().unwrap_or(""),
+        expected.stderr.to_string_utf8().unwrap_or(""),
+    )
+}
+
+#[test]
+fn preserves_quantum_step_limits_and_fault_locations_for_scheduled_scalars() -> () {
+    assert_matches_go("channel_scalar_steps");
+    let program = load_bytecode("channel_scalar_steps");
+    for quantum in[1, 64] {
+        for limit in 1..160 {
+            compare_scheduled_scalar_steps(program, quantum, limit.to_i64())
+        }
+        compare_scheduled_scalar_steps(program, quantum, -1.to_i64())
+    }
 }
