@@ -1,7 +1,6 @@
 package execution;
 
 use gomlgo::checker;
-use gomlgo::constant;
 use gomlgo::scanner;
 use gomlgo::syntax;
 use gomlgo::token;
@@ -18,13 +17,8 @@ fn embed_import(arena: syntax::SyntaxArena, imports: Vec[syntax::NodeId]) -> boo
         let Some(syntax::SyntaxKind::ImportSpec { path, .. }) = syntax::get_kind(arena, spec) else {
             continue
         };
-        let Some(syntax::SyntaxKind::BasicLit { value, .. }) = syntax::get_kind(arena, path) else {
-            continue
-        };
-        if let Ok(constant::ConstValue::String(name)) = constant::parse_string_literal(value) {
-            if name == "embed" {
-                return true
-            }
+        if import_literal_path(arena, path) == Option::Some("embed") {
+            return true
         }
     }
     false

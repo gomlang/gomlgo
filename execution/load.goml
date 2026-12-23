@@ -195,6 +195,26 @@ fn execution_checker_config(
     config
 }
 
+fn prepare_execution_package(
+    package_value: GoListPackage,
+    mode: ExecutionMode,
+    sizes: go_types::TargetSizes,
+    root_path: string,
+    entry_sources: Option[Vec[checker::SourceFile]],
+) -> Result[checker::PreparedPackage, string] {
+    let path = package_value.import_path;
+    let files = match entry_sources {
+        Some(files) if path == root_path && matches_entry_sources(package_value, files) => files,
+        _ => package_sources(package_value)?,
+    };
+    Result::Ok(
+        checker::prepare_package(
+            execution_checker_config(package_value, mode, sizes),
+            checker::PackageInput { path, files },
+        ),
+    )
+}
+
 fn load_checked_packages(
     config: ExecutionConfig,
     listed: GoListResult,
@@ -203,7 +223,7 @@ fn load_checked_packages(
     let order = package_order(listed)?;
     let sizes = go_types::gc_sizes(config.goarch).ok_or("unsupported GOARCH " + config.goarch)?;
     let plan = if config.prune_native_imports {
-        native_api_plan(order, sizes)
+        native_api_plan(config, order, sizes, listed.root_path, entry_sources)
     } else {
         Option::None
     };
@@ -266,15 +286,13 @@ fn check_package_order(
             let prepared = match plan.and_then(|plan| plan.prepared[package_path]) {
                 Some(prepared) => prepared,
                 None => {
-                    let files = match entry_sources {
-                        Some(files) if package_path == listed.root_path
-                            && matches_entry_sources(package_value, files) => files,
-                        _ => package_sources(package_value)?,
-                    };
-                    let prepared = checker::prepare_package(
-                        execution_checker_config(package_value, mode, sizes),
-                        checker::PackageInput { path: package_path, files },
-                    );
+                    let prepared = prepare_execution_package(
+                        package_value,
+                        mode,
+                        sizes,
+                        listed.root_path,
+                        entry_sources,
+                    )?;
                     if let Some(plan) = plan {
                         plan.prepared[package_path] = prepared;
                     }

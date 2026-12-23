@@ -10,6 +10,43 @@ struct NativeApiPlan {
     omitted: HashMap[string, bool],
 }
 
+fn import_literal_path(arena: syntax::SyntaxArena, path: syntax::NodeId) -> Option[string] {
+    let Some(syntax::SyntaxKind::BasicLit { value, .. }) = syntax::get_kind(arena, path) else {
+        return Option::None
+    };
+    let Ok(constant::ConstValue::String(path)) = constant::parse_string_literal(value) else {
+        return Option::None
+    };
+    Option::Some(path)
+}
+
+fn blank_imports(files: syntax::PackageSyntax) -> Option[HashMap[string, bool]] {
+    let blank: HashMap[string, bool] = HashMap::new();
+    for file in files.files {
+        let Some(syntax::SyntaxKind::File { imports, .. }) = syntax::get_kind(
+            files.arena,
+            file.root,
+        ) else {
+            return Option::None
+        };
+        for spec in imports {
+            let Some(syntax::SyntaxKind::ImportSpec { name, path, .. }) = syntax::get_kind(
+                files.arena,
+                spec,
+            ) else {
+                return Option::None
+            };
+            let path = import_literal_path(files.arena, path)?;
+            let is_blank = match name.and_then(|node| syntax::get_kind(files.arena, node)) {
+                Some(syntax::SyntaxKind::Ident { name: "_", .. }) => true,
+                _ => false,
+            };
+            blank[path] = is_blank && blank[path].unwrap_or(true);
+        }
+    }
+    Option::Some(blank)
+}
+
 fn declaration_imports(
     arena: syntax::SyntaxArena,
     imports: Vec[string],
@@ -26,17 +63,7 @@ fn declaration_imports(
                 qualifiers[name] = true;
             },
             syntax::SyntaxKind::ImportSpec { name: Some(_), path, end_pos: _ } => {
-                let Some(syntax::SyntaxKind::BasicLit {
-                    value_pos: _,
-                    value_end: _,
-                    token: _,
-                    value,
-                }) = syntax::get_kind(arena, path) else {
-                    return Option::None
-                };
-                let Ok(constant::ConstValue::String(path)) = constant::parse_string_literal(value) else {
-                    return Option::None
-                };
+                let path = import_literal_path(arena, path)?;
                 if names[path].is_none() {
                     return Option::None
                 }
@@ -55,7 +82,13 @@ fn declaration_imports(
     Option::Some(result)
 }
 
-fn native_api_plan(order: Vec[GoListPackage], sizes: go_types::TargetSizes) -> Option[NativeApiPlan] {
+fn native_api_plan(
+    config: ExecutionConfig,
+    order: Vec[GoListPackage],
+    sizes: go_types::TargetSizes,
+    root_path: string,
+    entry_sources: Option[Vec[checker::SourceFile]],
+) -> Option[NativeApiPlan] {
     if order.len() < 3 || order[order.len() - 1].standard {
         return Option::None
     }
@@ -75,35 +108,46 @@ fn native_api_plan(order: Vec[GoListPackage], sizes: go_types::TargetSizes) -> O
         index -= 1;
         let package_value = order[index];
         let path = package_value.import_path;
-        if !package_value.standard {
-            for dependency in package_value.imports {
-                required[dependency] = true;
-            }
-        } else if path == "unsafe" {
+        if path == "unsafe" || (!package_value.standard && package_value.imports.is_empty()) {
             continue
-        } else if required[path].is_none() {
+        }
+        if package_value.standard && required[path].is_none() {
             plan.omitted[path] = true;
-        } else {
-            let Ok(files) = package_sources(package_value) else {
-                return Option::None
+            continue
+        }
+        let mode = execution_mode(config, package_value, root_path);
+        let Ok(prepared) = prepare_execution_package(
+            package_value,
+            mode,
+            sizes,
+            root_path,
+            entry_sources,
+        ) else {
+            return Option::None
+        };
+        plan.prepared[path] = prepared;
+        if !prepared.diagnostics.is_empty() {
+            plan.omitted = HashMap::new();
+            return Option::Some(plan)
+        }
+        if !package_value.standard {
+            let blank = if mode == ExecutionMode::Interpreted && package_value.overlay.is_none() {
+                blank_imports(prepared.syntax)
+            } else {
+                Option::None
             };
-            let prepared = checker::prepare_package(
-                execution_checker_config(package_value, ExecutionMode::Native, sizes),
-                checker::PackageInput { path, files },
-            );
-            plan.prepared[path] = prepared;
-            if !prepared.diagnostics.is_empty() {
-                plan.omitted = HashMap::new();
-                return Option::Some(plan)
-            }
-            if !package_value.imports.is_empty() {
-                for dependency in declaration_imports(
-                    prepared.syntax.arena,
-                    package_value.imports,
-                    names,
-                ).unwrap_or(package_value.imports) {
+            for dependency in package_value.imports {
+                if blank.and_then(|imports| imports[dependency]) != Option::Some(true) {
                     required[dependency] = true;
                 }
+            }
+        } else if !package_value.imports.is_empty() {
+            for dependency in declaration_imports(
+                prepared.syntax.arena,
+                package_value.imports,
+                names,
+            ).unwrap_or(package_value.imports) {
+                required[dependency] = true;
             }
         }
     }
