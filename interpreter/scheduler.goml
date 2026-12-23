@@ -844,13 +844,20 @@ fn complete_native_callback(state: VmState, callback: ScheduledCallback, outcome
             }
         },
         InvocationOutcome::Panicked(payload) => {
-            let type_key = native_runtime_type_key(state.program.world, payload.type_id)?;
-            set_native_callback_panic(
-                callback.completion,
-                NativeHostValue {
-                    value: native_argument(state, payload.value, payload.type_id, type_key)?,
-                },
-            )
+            let value = if payload.nil_interface {
+                new_native_panic_nil()
+            } else {
+                match payload.value {
+                    Value::Host { value, .. } => value,
+                    _ => native_argument(
+                        state,
+                        payload.value,
+                        payload.type_id,
+                        native_runtime_type_key(state.program.world, payload.type_id)?,
+                    )?,
+                }
+            };
+            set_native_callback_panic(callback.completion, NativeHostValue { value })
         },
         InvocationOutcome::Exited(code) => set_native_callback_exit(callback.completion, code),
     }
@@ -1122,13 +1129,6 @@ fn start_native_channel(
     Result::Ok(())
 }
 
-fn native_channel_panic(state: VmState, value: HostValueRef) -> Result[PanicPayload, string] {
-    let type_id = native_panic_type(state.program.world)?;
-    Result::Ok(
-        PanicPayload { value: Value::Host { type_id, value }, type_id, nil_interface: false },
-    )
-}
-
 fn native_channel_receive_value(
     state: VmState,
     value: HostValueRef,
@@ -1158,7 +1158,7 @@ fn complete_native_channel(
     let host = native_channel_invocation_result_value(pending.invocation.value);
     let open = native_channel_invocation_open_value(pending.invocation.value);
     if native_channel_invocation_panicked_value(pending.invocation.value) {
-        let payload = native_channel_panic(
+        let payload = native_panic_payload(
             scheduler.state,
             native_channel_invocation_panic_value(pending.invocation.value),
         )?;
@@ -1240,7 +1240,7 @@ fn close_scheduled_channel(scheduler: Scheduler, value: Value) -> Result[
             } else if native_invocation_panicked(invocation) {
                 return Result::Ok(
                     Option::Some(
-                        native_channel_panic(scheduler.state, native_invocation_panic(invocation))?,
+                        native_panic_payload(scheduler.state, native_invocation_panic(invocation))?,
                     ),
                 )
             }

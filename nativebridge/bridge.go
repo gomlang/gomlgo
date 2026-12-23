@@ -610,6 +610,22 @@ func NewPanicNilValue() any {
 	return reflect.ValueOf(new(runtime.PanicNilError))
 }
 
+func PanicValueType(value any) string {
+	ref, ok := value.(reflect.Value)
+	if !ok || !ref.IsValid() || !ref.CanInterface() {
+		return ""
+	}
+	switch ref.Interface().(type) {
+	case *runtime.PanicNilError:
+		return "*runtime.PanicNilError"
+	case runtime.Error:
+		return "runtime.Error"
+	case error:
+		return "error"
+	}
+	return ref.Type().String()
+}
+
 func NewStringValue(value string) any {
 	return reflect.ValueOf(value)
 }

@@ -360,6 +360,9 @@ extern fn new_native_runtime_error(message: string) -> HostValueRef;
 #[go_ffi("gomlgo/nativebridge", "NewPanicNilValue")]
 extern fn new_native_panic_nil() -> HostValueRef;
 
+#[go_ffi("gomlgo/nativebridge", "PanicValueType")]
+extern fn native_panic_value_type(value: HostValueRef) -> string;
+
 #[go_ffi("gomlgo/nativebridge", "NewStringValue")]
 extern fn new_native_string(value: string) -> HostValueRef;
 

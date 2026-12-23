@@ -5365,10 +5365,33 @@ fn native_result(
     }
 }
 
-fn native_panic_type(world: go_types::World) -> Result[go_types::TypeId, string] {
-    let object = go_types::lookup(world, world.universe, "any").ok_or("world has no any type")?;
-    let type_id = go_types::get_object(world, object).ok_or("world any object is invalid")?.type_id;
-    Result::Ok(go_types::unalias(world, type_id))
+fn native_panic_payload(state: VmState, value: HostValueRef) -> Result[PanicPayload, string] {
+    let world = state.program.world;
+    let key = native_panic_value_type(value);
+    if let Some(type_id) = go_types::basic_type(world, key) {
+        if let Ok(decoded) = native_result(state, value, type_id, key) {
+            return Result::Ok(new_panic_payload(state, decoded, type_id))
+        }
+    }
+    let type_id = match key {
+        "*runtime.PanicNilError" => state.program.runtime_faults.panic_nil,
+        "runtime.Error" => state.program.runtime_faults.error_string,
+        _ => {
+            let name = if key == "error" {
+                "error"
+            } else {
+                "any"
+            };
+            let object = go_types::lookup(world, world.universe, name).ok_or(
+                "native panic type is missing",
+            )?;
+            let object = go_types::get_object(world, object).ok_or("native panic type is invalid")?;
+            go_types::unalias(world, object.type_id)
+        },
+    };
+    Result::Ok(
+        PanicPayload { value: Value::Host { type_id, value }, type_id, nil_interface: false },
+    )
 }
 
 fn static_native_prepared(state: VmState, id: bytecode::NativeCallId) -> Result[
@@ -5603,19 +5626,8 @@ fn finish_native_value_invocation(
             ),
         )
     } else if native_invocation_panicked(invocation.value as dyn HostValueMarker) {
-        let type_id = native_panic_type(state.program.world)?;
-        return Result::Ok(
-            InvocationOutcome::Panicked(
-                PanicPayload {
-                    value: Value::Host {
-                        type_id,
-                        value: native_invocation_panic(invocation.value as dyn HostValueMarker),
-                    },
-                    type_id,
-                    nil_interface: false,
-                },
-            ),
-        )
+        let value = native_invocation_panic(invocation.value as dyn HostValueMarker);
+        return Result::Ok(InvocationOutcome::Panicked(native_panic_payload(state, value)?))
     }
     if native_invocation_result_count(invocation.value as dyn HostValueMarker)
         != native.result_types.len()
