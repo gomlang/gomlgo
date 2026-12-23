@@ -1,0 +1,95 @@
+package bytecode;
+
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+
+fn emit_map_equal(builder: FunctionBuilder, node: syntax::NodeId, kind: CollectionIntrinsic) -> Result[
+    (),
+    string,
+] {
+    let use_callback = kind == CollectionIntrinsic::MapEqualFunc;
+    let arity = if use_callback {
+        3
+    } else {
+        2
+    };
+    if builder.parameters.len() != arity || builder.results.len() != 1 {
+        return Result::Err("map equality has an invalid signature")
+    }
+    let first = load_generated_local(builder, node, builder.parameters[0])?;
+    let second = load_generated_local(builder, node, builder.parameters[1])?;
+    let left_length = generated_length(builder, node, first)?;
+    let right_length = generated_length(builder, node, second)?;
+    let same_length = generated_equal(builder, node, left_length, right_length)?;
+    let start = new_block(builder);
+    let different = new_block(builder);
+    generated_branch(builder, node, same_length, start, different)?;
+    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
+    switch_to(builder, different);
+    let no = emit_zero(builder, node, bool_type)?;
+    terminate(builder, node, TerminatorKind::Return { values: Vec::from_array([no]) })?;
+    switch_to(builder, start);
+    let callback = if use_callback {
+        Option::Some(load_generated_local(builder, node, builder.parameters[2])?)
+    } else {
+        Option::None
+    };
+    let iteration = generated_map_loop(builder, node, first, true)?;
+    let left = iteration.value.ok_or("map equality requires a value")?;
+    let (_, right_type) = generated_map_types(builder, second)?;
+    let right = new_register(builder, right_type);
+    let found = new_register(builder, bool_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::IndexValue {
+            target: right,
+            base: second,
+            index: iteration.key,
+            ok: Option::Some(found),
+        },
+    )?;
+    let compare = new_block(builder);
+    generated_branch(builder, node, found, compare, different)?;
+    switch_to(builder, compare);
+    let equal = match callback {
+        Some(predicate) => generated_predicate(
+            builder,
+            node,
+            predicate,
+            Vec::from_array([left, right]),
+        )?,
+        None => generated_equal(builder, node, left, right)?,
+    };
+    generated_branch(builder, node, equal, iteration.condition, different)?;
+    switch_to(builder, iteration.exit);
+    let yes = true_register(builder, node)?;
+    terminate(builder, node, TerminatorKind::Return { values: Vec::from_array([yes]) })
+}
+
+fn emit_map_delete_func(builder: FunctionBuilder, node: syntax::NodeId) -> Result[(), string] {
+    if builder.parameters.len() != 2 || !builder.results.is_empty() {
+        return Result::Err("maps.DeleteFunc has an invalid signature")
+    }
+    let map = load_generated_local(builder, node, builder.parameters[0])?;
+    let predicate = load_generated_local(builder, node, builder.parameters[1])?;
+    let iteration = generated_map_loop(builder, node, map, true)?;
+    let value = iteration.value.ok_or("map deletion requires a value")?;
+    let remove = generated_predicate(
+        builder,
+        node,
+        predicate,
+        Vec::from_array([iteration.key, value]),
+    )?;
+    let erase = new_block(builder);
+    generated_branch(builder, node, remove, erase, iteration.condition)?;
+    switch_to(builder, erase);
+    emit(builder, node, InstructionKind::MapDelete { map, key: iteration.key })?;
+    terminate(
+        builder,
+        node,
+        TerminatorKind::Jump { target: iteration.condition, arguments: Vec::new() },
+    )?;
+    switch_to(builder, iteration.exit);
+    Result::Ok(())
+}

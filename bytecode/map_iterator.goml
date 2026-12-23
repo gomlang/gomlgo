@@ -3,20 +3,24 @@ package bytecode;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
 
+fn generated_map_types(builder: FunctionBuilder, source: RegisterId) -> Result[
+    (go_types::TypeId, go_types::TypeId),
+    string,
+] {
+    let source_type = builder.register_types[source.value];
+    match go_types::type_data(builder.world, go_types::underlying(builder.world, source_type)).kind {
+        go_types::TypeKind::Map { key, value } => Result::Ok((key, value)),
+        _ => Result::Err("collection operation requires a map"),
+    }
+}
+
 fn generated_map_loop(
     builder: FunctionBuilder,
     node: syntax::NodeId,
     source: RegisterId,
     needs_value: bool,
 ) -> Result[MapLoop, string] {
-    let source_type = builder.register_types[source.value];
-    let (key, value) = match go_types::type_data(
-        builder.world,
-        go_types::underlying(builder.world, source_type),
-    ).kind {
-        go_types::TypeKind::Map { key, value } => (key, value),
-        _ => return Result::Err("map iterator requires a map"),
-    };
+    let (key, value) = generated_map_types(builder, source)?;
     start_map_loop(builder, node, source, key, value, needs_value)
 }
 

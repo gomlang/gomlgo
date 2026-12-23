@@ -16,6 +16,9 @@ enum CollectionIntrinsic {
     MapCopy,
     MapCollect,
     MapInsert,
+    MapEqual,
+    MapEqualFunc,
+    MapDeleteFunc,
 }
 
 fn collection_intrinsic(import_path: string, symbol: string) -> Option[CollectionIntrinsic] {
@@ -30,6 +33,9 @@ fn collection_intrinsic(import_path: string, symbol: string) -> Option[Collectio
         ("maps", "Copy") => Option::Some(CollectionIntrinsic::MapCopy),
         ("maps", "Collect") => Option::Some(CollectionIntrinsic::MapCollect),
         ("maps", "Insert") => Option::Some(CollectionIntrinsic::MapInsert),
+        ("maps", "Equal") => Option::Some(CollectionIntrinsic::MapEqual),
+        ("maps", "EqualFunc") => Option::Some(CollectionIntrinsic::MapEqualFunc),
+        ("maps", "DeleteFunc") => Option::Some(CollectionIntrinsic::MapDeleteFunc),
         _ => Option::None,
     }
 }
@@ -89,6 +95,12 @@ fn lower_collection_function(
             node,
             kind,
         )?,
+        CollectionIntrinsic::MapEqual | CollectionIntrinsic::MapEqualFunc => emit_map_equal(
+            builder,
+            node,
+            kind,
+        )?,
+        CollectionIntrinsic::MapDeleteFunc => emit_map_delete_func(builder, node)?,
         _ => emit_iterator_factory(builder, node, kind)?,
     }
     parent.generated_functions.push(finish_function(builder, node)?);
@@ -148,18 +160,7 @@ fn emit_iterator_yield(
     next: Vec[RegisterId],
     exit: BlockId,
 ) -> Result[(), string] {
-    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
-    let resume = new_register(builder, bool_type);
-    emit(
-        builder,
-        node,
-        InstructionKind::Call {
-            results: Vec::from_array([resume]),
-            target: CallTarget::Dynamic(yield_function),
-            arguments,
-            variadic: false,
-        },
-    )?;
+    let resume = generated_predicate(builder, node, yield_function, arguments)?;
     terminate(
         builder,
         node,
@@ -224,4 +225,25 @@ fn generated_equal(
     let target = new_register(builder, bool_type);
     emit(builder, node, InstructionKind::Binary { target, op: BinaryOp::Equal, left, right })?;
     Result::Ok(target)
+}
+
+fn generated_predicate(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    function: RegisterId,
+    arguments: Vec[RegisterId],
+) -> Result[RegisterId, string] {
+    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
+    let result = new_register(builder, bool_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Call {
+            results: Vec::from_array([result]),
+            target: CallTarget::Dynamic(function),
+            arguments,
+            variadic: false,
+        },
+    )?;
+    Result::Ok(result)
 }
