@@ -189,6 +189,19 @@ fn next(scanner: Scanner) -> () {
     }
 }
 
+fn next_text(scanner: Scanner, delimiter: byte) -> () {
+    let mut index = scanner.read_offset.get();
+    while index < scanner.source.len() {
+        let value = scanner.source[index];
+        if value == delimiter || value == b'\\' || value < b' ' || value >= 0x80 {
+            break
+        }
+        index += 1;
+    }
+    scanner.read_offset.set(index);
+    next(scanner)
+}
+
 fn peek_byte(scanner: Scanner) -> byte {
     if scanner.read_offset.get() < scanner.source.len() {
         scanner.source[scanner.read_offset.get()]
@@ -292,9 +305,21 @@ fn scan_identifier(scanner: Scanner) -> string {
 }
 
 fn skip_whitespace(scanner: Scanner) -> () {
-    while scanner.current.get() == b' '.to_i32() || scanner.current.get() == b'\t'.to_i32()
-        || (scanner.current.get() == b'\n'.to_i32() && !scanner.insert_semi.get())
-        || scanner.current.get() == b'\r'.to_i32() {
+    if scanner.current.get() > b' '.to_i32() {
+        return
+    }
+    let insert_semi = scanner.insert_semi.get();
+    let start = scanner.offset.get();
+    let mut index = start;
+    while index < scanner.source.len() {
+        let value = scanner.source[index];
+        if value != b' ' && value != b'\t' && value != b'\r' && (value != b'\n' || insert_semi) {
+            break
+        }
+        index += 1;
+    }
+    if index > start {
+        scanner.read_offset.set(index);
         next(scanner)
     }
 }

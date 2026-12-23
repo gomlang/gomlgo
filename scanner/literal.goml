@@ -110,19 +110,21 @@ fn scan_rune(scanner: Scanner) -> string {
 
 fn scan_string(scanner: Scanner) -> string {
     let start = scanner.offset.get() - 1;
-    let mut finished = false;
-    while !finished {
+    loop {
         let current = scanner.current.get();
         if current == b'\n'.to_i32() || current < 0 {
             report(scanner, start, "string literal not terminated");
-            finished = true;
-        } else {
+            break
+        }
+        if current == b'"'.to_i32() {
             next(scanner);
-            if current == b'"'.to_i32() {
-                finished = true;
-            } else if current == b'\\'.to_i32() {
-                let _ = scan_escape(scanner, b'"'.to_i32());
-            }
+            break
+        }
+        if current == b'\\'.to_i32() {
+            next(scanner);
+            let _ = scan_escape(scanner, b'"'.to_i32());
+        } else {
+            next_text(scanner, b'"')
         }
     }
     scanner_text(scanner, start, scanner.offset.get())
@@ -147,20 +149,20 @@ fn strip_carriage_returns(source: Vec[byte], start: isize, end: isize, comment: 
 fn scan_raw_string(scanner: Scanner) -> string {
     let start = scanner.offset.get() - 1;
     let mut has_carriage_return = false;
-    let mut finished = false;
-    while !finished {
+    loop {
         let current = scanner.current.get();
         if current < 0 {
             report(scanner, start, "raw string literal not terminated");
-            finished = true;
-        } else {
-            next(scanner);
-            if current == b'`'.to_i32() {
-                finished = true;
-            } else if current == b'\r'.to_i32() {
-                has_carriage_return = true;
-            }
+            break
         }
+        if current == b'`'.to_i32() {
+            next(scanner);
+            break
+        }
+        if current == b'\r'.to_i32() {
+            has_carriage_return = true;
+        }
+        next_text(scanner, b'`')
     }
     if has_carriage_return {
         strip_carriage_returns(scanner.source, start, scanner.offset.get(), false)
