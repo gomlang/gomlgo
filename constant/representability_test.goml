@@ -175,3 +175,85 @@ fn rounding_preserves_requested_constant_kind() -> () {
     let fractional = testing::expect_ok(parse_float_literal("127.5"), "float parse failed");
     testing::assert(round_constant(fractional, go_types::BasicKind::UntypedInt, sizes).is_none());
 }
+
+fn assert_float_rounding(literal: string, kind: go_types::BasicKind, name: string) -> () {
+    let sizes = amd64_sizes();
+    let value = signed_float(literal);
+    let huge = signed_float("1e5000");
+    let one = constant_div(huge, huge);
+    let binary = constant_mul(one, value);
+    let expected = oracle_exact(name + "(" + literal + ")");
+    for source in[value, binary] {
+        let rounded = testing::expect_some(round_constant(source, kind, sizes), "rounding failed");
+        testing::assert_eq(constant_exact_string(rounded), expected)
+    }
+}
+
+#[test]
+fn normal_and_subnormal_midpoints_round_to_even() -> () {
+    for value in[
+        "0x1.000001p0",
+        "-0x1.000003p0",
+        "0x1p-150",
+        "-0x3p-150",
+        "0x1.fffffep-127",
+        "0x1.fffffeffffffp127",
+    ] {
+        assert_float_rounding(value, go_types::BasicKind::Float32, "float32")
+    }
+    for value in[
+        "0x1.00000000000008p0",
+        "-0x1.00000000000018p0",
+        "0x1p-1075",
+        "-0x3p-1075",
+        "0x1.fffffffffffffp-1023",
+        "0x1.fffffffffffff7p1023",
+    ] {
+        assert_float_rounding(value, go_types::BasicKind::Float64, "float64")
+    }
+}
+
+#[test]
+fn rounding_detects_carry_into_overflow_and_preserves_real_complex_components() -> () {
+    let sizes = amd64_sizes();
+    let huge = signed_float("1e5000");
+    let one = constant_div(huge, huge);
+    for (kind, literal) in[
+        (go_types::BasicKind::Float32, "0x1.ffffffp127"),
+        (go_types::BasicKind::Float64, "0x1.fffffffffffff8p1023"),
+    ] {
+        let value = signed_float(literal);
+        for source in[value, constant_mul(one, value)] {
+            testing::assert(round_constant(source, kind, sizes).is_none());
+            testing::assert(round_constant(constant_neg(source), kind, sizes).is_none());
+        }
+        let real = testing::expect_some(component_from_constant(one), "missing binary component");
+        let complex = ConstValue::Complex {
+            real,
+            imaginary: NumericComponent::Integer(integer_zero()),
+        };
+        let rounded = testing::expect_some(
+            round_constant(complex, kind, sizes),
+            "real conversion failed",
+        );
+        testing::assert_eq(constant_exact_string(rounded), "1");
+    }
+}
+
+#[test]
+fn rounded_dyadic_values_do_not_alias_input_limbs() -> () {
+    for value in[integer_constant("9007199254740991"), signed_float("0.125")] {
+        let before = constant_exact_string(value);
+        let rounded = testing::expect_some(
+            round_constant(value, go_types::BasicKind::Float64, amd64_sizes()),
+            "float64 conversion failed",
+        );
+        let ConstValue::Rat(result) = rounded else {
+            testing::fail("non-rational rounded result");
+            return
+        };
+        result.numerator.magnitude.limbs[0] = 3;
+        result.denominator.limbs[0] = 5;
+        testing::assert_eq(constant_exact_string(value), before)
+    }
+}
