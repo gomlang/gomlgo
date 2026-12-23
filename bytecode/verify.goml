@@ -1174,6 +1174,41 @@ fn check_target_type(
     }
 }
 
+fn check_range_local(
+    program: BytecodeProgram,
+    function: BytecodeFunction,
+    diagnostics: Vec[VerifyDiagnostic],
+    block: BlockId,
+    instruction: isize,
+    local: LocalId,
+    capture: bool,
+) -> () {
+    check_local(function, diagnostics, block, instruction, local);
+    if !local_valid(function, local) {
+        return ()
+    }
+    let type_id = function.locals[local.value].type_id;
+    if !valid_type(program, type_id)
+        || go_types::basic_kind(program.world, type_id) != Option::Some(go_types::BasicKind::Int) {
+        report(
+            diagnostics,
+            Option::Some(function.id),
+            Option::Some(block),
+            instruction,
+            "range state local is not int typed",
+        )
+    }
+    if capture != (local.value < function.captures.len()) {
+        report(
+            diagnostics,
+            Option::Some(function.id),
+            Option::Some(block),
+            instruction,
+            "range state has incorrect capture scope",
+        )
+    }
+}
+
 fn check_instruction(
     program: BytecodeProgram,
     function: BytecodeFunction,
@@ -1545,6 +1580,52 @@ fn check_instruction(
                 "make channel capacity is not integer typed",
             )
         },
+        InstructionKind::RangeStart { local, parent } => {
+            check_range_local(program, function, diagnostics, block, instruction, local, false);
+            if let Some(outer) = parent {
+                check_range_local(program, function, diagnostics, block, instruction, outer, true)
+            }
+        },
+        InstructionKind::RangeEnter { local } => {
+            check_range_local(program, function, diagnostics, block, instruction, local, true)
+        },
+        InstructionKind::RangeYield { local, target, exit } => {
+            check_range_local(program, function, diagnostics, block, instruction, local, true);
+            check_register(function, diagnostics, block, instruction, target);
+            check_bool_register(
+                program,
+                function,
+                diagnostics,
+                block,
+                instruction,
+                target,
+                "range yield target is not bool typed",
+            );
+            if exit.unwrap_or(0) < 0 {
+                report(
+                    diagnostics,
+                    Option::Some(function.id),
+                    Option::Some(block),
+                    instruction,
+                    "negative range exit number",
+                )
+            }
+        },
+        InstructionKind::RangeEnd { local, target } => {
+            check_range_local(program, function, diagnostics, block, instruction, local, false);
+            check_register(function, diagnostics, block, instruction, target);
+            if local_valid(function, local) {
+                check_target_type(
+                    program,
+                    function,
+                    diagnostics,
+                    block,
+                    instruction,
+                    target,
+                    function.locals[local.value].type_id,
+                )
+            }
+        },
         InstructionKind::MakeClosure { target, function: target_function, captures } => {
             check_register(function, diagnostics, block, instruction, target);
             if !function_valid(program, target_function) {
@@ -1668,11 +1749,14 @@ fn check_instruction(
                 Option::Some(results),
             )
         },
-        InstructionKind::Defer { target, arguments, variadic: _ } | InstructionKind::Spawn {
+        InstructionKind::Defer { target, arguments, variadic: _ } | InstructionKind::RangeDefer {
             target,
             arguments,
-            variadic: _,
-        } => {
+            ..,
+        } | InstructionKind::Spawn { target, arguments, variadic: _ } => {
+            if let InstructionKind::RangeDefer { local, .. } = value.kind {
+                check_range_local(program, function, diagnostics, block, instruction, local, true)
+            }
             check_call_target(program, function, diagnostics, block, instruction, target);
             check_registers(function, diagnostics, block, instruction, arguments);
             check_call_shape(

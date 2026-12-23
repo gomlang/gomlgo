@@ -327,6 +327,28 @@ pub enum InstructionKind {
         function: FunctionId,
         captures: Vec[LocalId],
     },
+    RangeStart {
+        local: LocalId,
+        parent: Option[LocalId],
+    },
+    RangeEnter {
+        local: LocalId,
+    },
+    RangeYield {
+        local: LocalId,
+        target: RegisterId,
+        exit: Option[isize],
+    },
+    RangeEnd {
+        local: LocalId,
+        target: RegisterId,
+    },
+    RangeDefer {
+        local: LocalId,
+        target: CallTarget,
+        arguments: Vec[RegisterId],
+        variadic: bool,
+    },
     MakeMethodValue {
         target: RegisterId,
         function: FunctionId,

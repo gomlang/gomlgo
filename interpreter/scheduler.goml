@@ -1469,6 +1469,9 @@ fn begin_scheduled_finish(scheduler: Scheduler, goroutine_index: isize, panic: O
     string,
 ] {
     let scheduled = scheduled_top(scheduler.goroutines[goroutine_index])?;
+    if panic.is_some() {
+        unwind_ranges(scheduler.state, scheduled.frame)
+    }
     scheduled.finishing.set(true);
     scheduled.panic.set(panic.map(|payload| panic_state(payload)));
     resume_scheduled_finish(scheduler, goroutine_index)
@@ -2184,6 +2187,9 @@ fn instruction_needs_scheduler(kind: bytecode::InstructionKind) -> bool {
         bytecode::InstructionKind::Defer {
             target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Close),
             ..,
+        } | bytecode::InstructionKind::RangeDefer {
+            target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Close),
+            ..,
         } => true,
         bytecode::InstructionKind::MakeChannel { target: _, type_id: _, capacity: _ } | bytecode::InstructionKind::Spawn {
             target: _,
@@ -2230,7 +2236,7 @@ fn instruction_callback(
             target,
             arguments,
             variadic: _,
-        } => match target {
+        } | bytecode::InstructionKind::RangeDefer { target, arguments, .. } => match target {
             bytecode::CallTarget::Native(_) | bytecode::CallTarget::NativeMethod {
                 call: _,
                 receiver: _,

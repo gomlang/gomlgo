@@ -111,6 +111,10 @@ struct IndexedRangeSource {
 
 enum LoweredRangeSource {
     Indexed(IndexedRangeSource),
+    Function {
+        target: CallTarget,
+        signature: go_types::TypeId,
+    },
     Map {
         source: RegisterId,
         key_type: go_types::TypeId,
@@ -171,6 +175,8 @@ struct FunctionBuilder {
     results: Vec[LocalId],
     blocks: Vec[OpenBlock],
     current: Ref[BlockId],
+    generated_functions: Vec[BytecodeFunction],
+    range_body: Option[RangeBody],
     break_targets: Vec[BlockId],
     continue_targets: Vec[BlockId],
     fallthrough_targets: Vec[BlockId],
@@ -1476,6 +1482,23 @@ fn concrete_signature(
     }
 }
 
+fn register_interpreted_function(
+    builder: FunctionBuilder,
+    object: go_types::ObjectId,
+    function: FunctionId,
+) -> () {
+    while builder.object_functions.len() < builder.world.objects.len() {
+        builder.object_functions.push(Option::None)
+    }
+    while builder.object_globals.len() < builder.world.objects.len() {
+        builder.object_globals.push(Option::None)
+    }
+    while builder.object_native_calls.len() < builder.world.objects.len() {
+        builder.object_native_calls.push(Option::None)
+    }
+    builder.object_functions[object.value] = Option::Some(function);
+}
+
 fn instantiate_function(
     builder: FunctionBuilder,
     object: go_types::ObjectId,
@@ -1519,16 +1542,7 @@ fn instantiate_function(
             signature,
         )
     };
-    while builder.object_functions.len() < builder.world.objects.len() {
-        builder.object_functions.push(Option::None)
-    }
-    while builder.object_globals.len() < builder.world.objects.len() {
-        builder.object_globals.push(Option::None)
-    }
-    while builder.object_native_calls.len() < builder.world.objects.len() {
-        builder.object_native_calls.push(Option::None)
-    }
-    builder.object_functions[instance_object.value] = Option::Some(function);
+    register_interpreted_function(builder, instance_object, function);
     if arguments.is_empty() {
         builder.object_functions[source.object.value] = Option::Some(function);
     }
@@ -3340,9 +3354,21 @@ fn lower_return(builder: FunctionBuilder, node: syntax::NodeId, expressions: Vec
     (),
     string,
 ] {
+    let results = enclosing_results(builder);
+    if let Some(range_body) = builder.range_body {
+        if !expressions.is_empty() {
+            let values = lower_expression_list(builder, expressions)?;
+            let coerced = coerce_results(builder, node, results, values)?;
+            for index in 0..results.len() {
+                let target = local_place(builder, node, results[index])?;
+                emit(builder, node, InstructionKind::Store { target, value: coerced[index] })?
+            }
+        }
+        return lower_range_exit(builder, range_body, node, RangeExitKind::Return)
+    }
     let values = if expressions.is_empty() {
         let result: Vec[RegisterId] = Vec::new();
-        for local in builder.results {
+        for local in results {
             let place = local_place(builder, node, local)?;
             result.push(emit_load(builder, node, place, builder.locals[local.value].type_id)?)
         }
@@ -3350,7 +3376,17 @@ fn lower_return(builder: FunctionBuilder, node: syntax::NodeId, expressions: Vec
     } else {
         lower_expression_list(builder, expressions)?
     };
-    if values.len() != builder.results.len() {
+    let values = coerce_results(builder, node, results, values)?;
+    terminate(builder, node, TerminatorKind::Return { values })
+}
+
+fn coerce_results(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    results: Vec[LocalId],
+    values: Vec[RegisterId],
+) -> Result[Vec[RegisterId], string] {
+    if values.len() != results.len() {
         return Result::Err("return value count does not match results")
     }
     let coerced: Vec[RegisterId] = Vec::with_capacity(values.len());
@@ -3360,11 +3396,11 @@ fn lower_return(builder: FunctionBuilder, node: syntax::NodeId, expressions: Vec
                 builder,
                 node,
                 values[index],
-                builder.locals[builder.results[index].value].type_id,
+                builder.locals[results[index].value].type_id,
             )?,
         )
     }
-    terminate(builder, node, TerminatorKind::Return { values: coerced })
+    Result::Ok(coerced)
 }
 
 fn lower_if(
@@ -3797,6 +3833,18 @@ fn lower_range_source(builder: FunctionBuilder, expression: syntax::NodeId, need
             checked_range_length(length)?,
         )
     }
+    if let go_types::TypeKind::Signature { params, .. } = kind {
+        let parameters = signature_tuple_variables(builder, params)?;
+        if parameters.len() != 1 {
+            return Result::Err("range function requires one yield parameter")
+        }
+        return Result::Ok(
+            LoweredRangeSource::Function {
+                target: lower_call_target(builder, expression)?,
+                signature: parameters[0].type_id,
+            },
+        )
+    }
     let source = lower_single_expression(builder, expression)?;
     if go_types::is_integer(builder.world, source_type) {
         return indexed_range_source(
@@ -4068,6 +4116,17 @@ fn lower_range(
         None => Option::None,
     };
     match lower_range_source(builder, expression, value.is_some())? {
+        LoweredRangeSource::Function { target, signature } => lower_function_range(
+            builder,
+            node,
+            key,
+            value,
+            define,
+            body,
+            label,
+            target,
+            signature,
+        ),
         LoweredRangeSource::Map { source, key_type, value_type } => lower_map_range(
             builder,
             node,
@@ -4670,6 +4729,21 @@ fn lower_branch(
     token: string,
     label: Option[syntax::NodeId],
 ) -> Result[(), string] {
+    if let Some(range_body) = builder.range_body {
+        if let Some(value) = label {
+            let name = identifier(builder, value)?;
+            if token == "break" && builder.break_labels[name].is_none()
+                || token == "continue" && builder.continue_labels[name].is_none()
+                || token == "goto" && builder.labels[name].is_none() {
+                return lower_range_exit(
+                    builder,
+                    range_body,
+                    node,
+                    RangeExitKind::Branch { token, label: value },
+                )
+            }
+        }
+    }
     let target = if token == "break" {
         match label {
             Some(value) => {
@@ -4724,7 +4798,19 @@ fn lower_call_statement(
                 builder,
                 node,
                 if deferred {
-                    InstructionKind::Defer { target, arguments: values, variadic: ellipsis >= 0 }
+                    match builder.range_body {
+                        Some(range_body) => InstructionKind::RangeDefer {
+                            local: range_body.local,
+                            target,
+                            arguments: values,
+                            variadic: ellipsis >= 0,
+                        },
+                        None => InstructionKind::Defer {
+                            target,
+                            arguments: values,
+                            variadic: ellipsis >= 0,
+                        },
+                    }
                 } else {
                     InstructionKind::Spawn { target, arguments: values, variadic: ellipsis >= 0 }
                 },
@@ -4972,9 +5058,15 @@ fn collect_labels(builder: FunctionBuilder, node: syntax::NodeId) -> Result[(), 
             token_pos: _,
             token: _,
             range_pos: _,
-            expression: _,
+            expression,
             body,
-        } => collect_labels(builder, body),
+        } => {
+            let source = node_type(builder, expression)?;
+            match go_types::type_data(builder.world, go_types::underlying(builder.world, source)).kind {
+                go_types::TypeKind::Signature { .. } => Result::Ok(()),
+                _ => collect_labels(builder, body),
+            }
+        },
         syntax::SyntaxKind::SwitchStmt { switch_pos: _, init, tag: _, body } | syntax::SyntaxKind::TypeSwitchStmt {
             switch_pos: _,
             init,
@@ -5166,6 +5258,29 @@ fn finalize_blocks(builder: FunctionBuilder, source: syntax::NodeId) -> Result[
     Result::Ok(result)
 }
 
+fn finish_function(builder: FunctionBuilder, source: syntax::NodeId) -> Result[
+    BytecodeFunction,
+    string,
+] {
+    Result::Ok(
+        BytecodeFunction {
+            id: builder.function,
+            package_id: builder.package_id,
+            object: builder.object,
+            name: builder.world.objects[builder.object.value].name,
+            signature: builder.signature,
+            register_types: builder.register_types,
+            place_count: builder.place_count.get(),
+            locals: builder.locals,
+            captures: builder.captures,
+            parameters: builder.parameters,
+            results: builder.results,
+            blocks: finalize_blocks(builder, source)?,
+            entry: block_id(0),
+        },
+    )
+}
+
 fn lower_function(
     program: execution::ExecutionProgram,
     source: FunctionSource,
@@ -5182,13 +5297,13 @@ fn lower_function(
     literal_functions: HashMap[string, isize],
     template_capture_objects: Vec[FunctionCaptures],
     function_capture_objects: Vec[FunctionCaptures],
+    generated_functions: Vec[BytecodeFunction],
 ) -> Result[BytecodeFunction, string] {
     let package_value = program.packages[source.package_index];
     let package_syntax = package_value.syntax.ok_or("interpreted package has no syntax")?;
     if source.object.value < 0 || source.object.value >= program.world.objects.len() {
         return Result::Err("function object is outside the world")
     }
-    let object = program.world.objects[source.object.value];
     let blocks: Vec[OpenBlock] = Vec::new();
     blocks.push(
         OpenBlock {
@@ -5229,6 +5344,8 @@ fn lower_function(
         parameters: Vec::new(),
         results: Vec::new(),
         blocks,
+        generated_functions,
+        range_body: Option::None,
         current: Ref::new(block_id(0)),
         break_targets: Vec::new(),
         continue_targets: Vec::new(),
@@ -5243,23 +5360,7 @@ fn lower_function(
     initialize_signature_locals(builder, source.receiver, source.type_node)?;
     collect_labels(builder, source.body)?;
     lower_statement(builder, source.body)?;
-    Result::Ok(
-        BytecodeFunction {
-            id: source.function,
-            package_id: package_value.package_id,
-            object: source.object,
-            name: object.name,
-            signature: source.signature,
-            register_types: builder.register_types,
-            place_count: builder.place_count.get(),
-            locals: builder.locals,
-            captures: builder.captures,
-            parameters: builder.parameters,
-            results: builder.results,
-            blocks: finalize_blocks(builder, source.body)?,
-            entry: block_id(0),
-        },
-    )
+    finish_function(builder, source.body)
 }
 
 fn lower_package_initializer(
@@ -5329,6 +5430,8 @@ fn lower_package_initializer(
         parameters: Vec::new(),
         results: Vec::new(),
         blocks,
+        generated_functions: Vec::new(),
+        range_body: Option::None,
         current: Ref::new(block_id(0)),
         break_targets: Vec::new(),
         continue_targets: Vec::new(),
@@ -5376,23 +5479,7 @@ fn lower_package_initializer(
         )?
     }
     terminate(builder, declaration, TerminatorKind::Return { values: Vec::new() })?;
-    Result::Ok(
-        BytecodeFunction {
-            id: initializer,
-            package_id: package_value.package_id,
-            object: initializer_object,
-            name: "$init",
-            signature: object.type_id,
-            register_types: builder.register_types,
-            place_count: builder.place_count.get(),
-            locals: builder.locals,
-            captures: builder.captures,
-            parameters: builder.parameters,
-            results: builder.results,
-            blocks: finalize_blocks(builder, declaration)?,
-            entry: block_id(0),
-        },
-    )
+    finish_function(builder, declaration)
 }
 
 fn package_bytecode(
@@ -5556,6 +5643,7 @@ fn lower_pending_functions(
             literal_functions,
             template_captures,
             instance_captures,
+            functions,
         ) {
             Ok(function) => functions.push(function),
             Err(message) => {

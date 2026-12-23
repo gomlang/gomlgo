@@ -1,0 +1,331 @@
+package bytecode;
+
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+
+struct RangeBody {
+    local: LocalId,
+    results: Vec[LocalId],
+    exits: Vec[RangeExit],
+}
+
+enum RangeExitKind {
+    Return,
+    Branch {
+        token: string,
+        label: syntax::NodeId,
+    },
+}
+
+struct RangeExit {
+    node: syntax::NodeId,
+    kind: RangeExitKind,
+}
+
+fn enclosing_results(builder: FunctionBuilder) -> Vec[LocalId] {
+    match builder.range_body {
+        Some(body) => body.results,
+        None => builder.results,
+    }
+}
+
+fn range_builder(
+    parent: FunctionBuilder,
+    node: syntax::NodeId,
+    signature: go_types::TypeId,
+    range_body: RangeBody,
+) -> Result[FunctionBuilder, string] {
+    let function = function_id(parent.next_function.get());
+    parent.next_function.set(function.value + 1);
+    let source = syntax::get_node(parent.syntax.arena, node).ok_or("range body is missing")?;
+    let object = go_types::add_object(
+        parent.world,
+        go_types::ObjectKind::Func,
+        f"$yield{function.value}",
+        Option::Some(parent.package_id),
+        Option::Some(source.file),
+        Option::Some(node),
+        source.span.start,
+        signature,
+    );
+    register_interpreted_function(parent, object, function);
+    parent.function_capture_objects.push(FunctionCaptures { objects: Vec::new() });
+    let builder = FunctionBuilder {
+        world: parent.world,
+        syntax: parent.syntax,
+        index: parent.index,
+        package_id: parent.package_id,
+        object,
+        function,
+        signature,
+        object_functions: parent.object_functions,
+        object_globals: parent.object_globals,
+        object_native_calls: parent.object_native_calls,
+        native_calls: parent.native_calls,
+        function_templates: parent.function_templates,
+        function_template_indices: parent.function_template_indices,
+        function_instances: parent.function_instances,
+        function_instance_indices: parent.function_instance_indices,
+        pending_functions: parent.pending_functions,
+        next_function: parent.next_function,
+        literal_functions: parent.literal_functions,
+        template_capture_objects: parent.template_capture_objects,
+        function_capture_objects: parent.function_capture_objects,
+        type_parameters: parent.type_parameters,
+        type_arguments: parent.type_arguments,
+        register_types: Vec::new(),
+        place_count: Ref::new(0),
+        locals: Vec::new(),
+        object_locals: HashMap::new(),
+        captures: Vec::new(),
+        parameters: Vec::new(),
+        results: Vec::new(),
+        blocks: Vec::new(),
+        generated_functions: parent.generated_functions,
+        range_body: Option::Some(range_body),
+        current: Ref::new(block_id(0)),
+        break_targets: Vec::new(),
+        continue_targets: Vec::new(),
+        fallthrough_targets: Vec::new(),
+        break_labels: HashMap::new(),
+        continue_labels: HashMap::new(),
+        labels: HashMap::new(),
+    };
+    let _ = new_block(builder);
+    Result::Ok(builder)
+}
+
+fn capture_range_local(
+    parent: FunctionBuilder,
+    builder: FunctionBuilder,
+    captures: Vec[LocalId],
+    local: LocalId,
+) -> Result[LocalId, string] {
+    let source = parent.locals[local.value];
+    let target = ensure_local(builder, source.object, source.name, source.type_id)?;
+    if target.value == builder.captures.len() {
+        captures.push(local);
+        builder.captures.push(target)
+    }
+    Result::Ok(target)
+}
+
+fn capture_range_uses(
+    parent: FunctionBuilder,
+    builder: FunctionBuilder,
+    captures: Vec[LocalId],
+    node: syntax::NodeId,
+) -> Result[(), string] {
+    let outer = syntax::get_node(builder.syntax.arena, node).ok_or("invalid range body node")?;
+    let mut index = node.value + 1;
+    while index > 0 {
+        index -= 1;
+        let candidate = syntax::node_at(builder.syntax.arena, index);
+        if candidate.file.value != outer.file.value || candidate.span.start < outer.span.start
+            || candidate.span.end > outer.span.end {
+            break
+        }
+        if let syntax::SyntaxKind::Ident { .. } = candidate.kind {
+            if let Ok(object) = use_object(builder, candidate.id) {
+                if let Some(local) = parent.object_locals[object.value] {
+                    let _ = capture_range_local(parent, builder, captures, local)?;
+                }
+            }
+        }
+    }
+    Result::Ok(())
+}
+
+fn bind_range_arguments(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    targets: Vec[syntax::NodeId],
+    define: bool,
+) -> Result[(), string] {
+    let (parameters, results) = match go_types::type_data(
+        builder.world,
+        go_types::underlying(builder.world, builder.signature),
+    ).kind {
+        go_types::TypeKind::Signature { params, results, .. } => (
+            signature_tuple_variables(builder, params)?,
+            signature_tuple_variables(builder, results)?,
+        ),
+        _ => return Result::Err("range yield parameter is not a function"),
+    };
+    if parameters.len() > 2 || targets.len() > parameters.len() || results.len() != 1 {
+        return Result::Err("invalid range yield signature")
+    }
+    for index in 0..parameters.len() {
+        let object = if define && index < targets.len() {
+            definition_object(builder, targets[index])?
+        } else {
+            Option::None
+        };
+        append_parameter_local(builder, object, parameters[index])?
+    }
+    append_result_local(builder, Option::None, results[0])?;
+    if !define {
+        for index in 0..targets.len() {
+            let target = lower_assignment_target(builder, targets[index])?;
+            let parameter = builder.parameters[index];
+            let place = local_place(builder, node, parameter)?;
+            let value = emit_load(builder, node, place, builder.locals[parameter.value].type_id)?;
+            store_assignment_value(builder, node, targets[index], target, value)?
+        }
+    }
+    Result::Ok(())
+}
+
+fn finish_range_iteration(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    local: LocalId,
+    exit: Option[isize],
+) -> Result[(), string] {
+    let target = new_register(builder, builder.locals[builder.results[0].value].type_id);
+    emit(builder, node, InstructionKind::RangeYield { local, target, exit })?;
+    terminate(builder, node, TerminatorKind::Return { values: Vec::from_array([target]) })
+}
+
+fn lower_range_exit(
+    builder: FunctionBuilder,
+    range_body: RangeBody,
+    node: syntax::NodeId,
+    kind: RangeExitKind,
+) -> Result[(), string] {
+    range_body.exits.push(RangeExit { node, kind });
+    finish_range_iteration(builder, node, range_body.local, Option::Some(range_body.exits.len()))
+}
+
+fn dispatch_range_exits(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    local: LocalId,
+    exits: Vec[RangeExit],
+) -> Result[(), string] {
+    let type_id = builder.locals[local.value].type_id;
+    let value = new_register(builder, type_id);
+    emit(builder, node, InstructionKind::RangeEnd { local, target: value })?;
+    if exits.is_empty() {
+        return Result::Ok(())
+    }
+    let next = new_block(builder);
+    let arms: Vec[SwitchArm] = Vec::with_capacity(exits.len());
+    for index in 0..exits.len() {
+        let target = new_register(builder, type_id);
+        emit(
+            builder,
+            node,
+            InstructionKind::Constant {
+                target,
+                type_id,
+                constant_kind: "Int",
+                exact: (index + 1).to_string(),
+            },
+        )?;
+        arms.push(
+            SwitchArm {
+                comparisons: Vec::from_array([target]),
+                target: new_block(builder),
+                arguments: Vec::new(),
+            },
+        )
+    }
+    terminate(
+        builder,
+        node,
+        TerminatorKind::Switch { value, arms, default_target: next, default_arguments: Vec::new() },
+    )?;
+    for index in 0..exits.len() {
+        switch_to(builder, arms[index].target);
+        let exit = exits[index];
+        match exit.kind {
+            RangeExitKind::Return => lower_return(builder, exit.node, Vec::new())?,
+            RangeExitKind::Branch { token, label } => lower_branch(
+                builder,
+                exit.node,
+                token,
+                Option::Some(label),
+            )?,
+        }
+    }
+    switch_to(builder, next);
+    Result::Ok(())
+}
+
+fn lower_function_range(
+    parent: FunctionBuilder,
+    node: syntax::NodeId,
+    key: Option[syntax::NodeId],
+    value: Option[syntax::NodeId],
+    define: bool,
+    body: syntax::NodeId,
+    label: Option[string],
+    target: CallTarget,
+    signature: go_types::TypeId,
+) -> Result[(), string] {
+    let int_type = go_types::basic_type(parent.world, "int").ok_or("world has no int type")?;
+    let state = ensure_local(parent, Option::None, "$range", int_type)?;
+    let range_body = RangeBody { local: local_id(0), results: Vec::new(), exits: Vec::new() };
+    let builder = range_builder(parent, body, signature, range_body)?;
+    let captures: Vec[LocalId] = Vec::new();
+    let local = capture_range_local(parent, builder, captures, state)?;
+    for result in enclosing_results(parent) {
+        range_body.results.push(capture_range_local(parent, builder, captures, result)?)
+    }
+    let targets: Vec[syntax::NodeId] = Vec::new();
+    if let Some(id) = key {
+        targets.push(id)
+    }
+    if let Some(id) = value {
+        targets.push(id)
+    }
+    if !define {
+        for id in targets {
+            capture_range_uses(parent, builder, captures, id)?
+        }
+    }
+    capture_range_uses(parent, builder, captures, body)?;
+    emit(builder, node, InstructionKind::RangeEnter { local })?;
+    bind_range_arguments(builder, node, targets, define)?;
+    let stop = new_block(builder);
+    let resume = new_block(builder);
+    builder.break_targets.push(stop);
+    builder.continue_targets.push(resume);
+    install_range_label(builder, label, stop, resume);
+    collect_labels(builder, body)?;
+    lower_statement(builder, body)?;
+    if !current_terminated(builder) {
+        terminate(builder, node, TerminatorKind::Jump { target: resume, arguments: Vec::new() })?
+    }
+    switch_to(builder, resume);
+    finish_range_iteration(builder, node, local, Option::None)?;
+    switch_to(builder, stop);
+    finish_range_iteration(builder, node, local, Option::Some(0))?;
+    parent.generated_functions.push(finish_function(builder, body)?);
+    emit(
+        parent,
+        node,
+        InstructionKind::RangeStart {
+            local: state,
+            parent: parent.range_body.map(|outer| outer.local),
+        },
+    )?;
+    let callback = new_register(parent, signature);
+    emit(
+        parent,
+        node,
+        InstructionKind::MakeClosure { target: callback, function: builder.function, captures },
+    )?;
+    emit(
+        parent,
+        node,
+        InstructionKind::Call {
+            results: Vec::new(),
+            target,
+            arguments: Vec::from_array([callback]),
+            variadic: false,
+        },
+    )?;
+    dispatch_range_exits(parent, node, state, range_body.exits)
+}

@@ -197,6 +197,7 @@ struct VmState {
     globals: Vec[CellId],
     maps: Vec[MapValue],
     channels: Vec[ChannelValue],
+    active_ranges: HashMap[isize, RangeLoop],
     stdout: bytes::Bytes,
     stderr: bytes::Bytes,
     steps: Ref[i64],
@@ -1108,7 +1109,11 @@ fn sequential_instruction_uses_register(instruction: bytecode::Instruction, regi
             ..,
         } | bytecode::InstructionKind::RenewLocal { .. } | bytecode::InstructionKind::CloneLocal {
             ..,
-        } | bytecode::InstructionKind::Recover { .. } => false,
+        } | bytecode::InstructionKind::Recover { .. } | bytecode::InstructionKind::RangeStart { .. } | bytecode::InstructionKind::RangeEnter {
+            ..,
+        } | bytecode::InstructionKind::RangeYield { .. } | bytecode::InstructionKind::RangeEnd {
+            ..,
+        } => false,
         bytecode::InstructionKind::Move { target: _, source } | bytecode::InstructionKind::Copy {
             target: _,
             source,
@@ -1189,7 +1194,11 @@ fn sequential_instruction_uses_register(instruction: bytecode::Instruction, regi
             target,
             arguments,
             variadic: _,
-        } | bytecode::InstructionKind::Spawn { target, arguments, variadic: _ } => {
+        } | bytecode::InstructionKind::RangeDefer { target, arguments, .. } | bytecode::InstructionKind::Spawn {
+            target,
+            arguments,
+            variadic: _,
+        } => {
             sequential_call_target_uses_register(target, register)
                 || sequential_register_vector_contains(arguments, register)
         },
@@ -2283,7 +2292,9 @@ fn scalar_local_safe(function: bytecode::BytecodeFunction, local: isize) -> bool
         for index in 0..block.instructions.len() {
             let instruction = block.instructions[index];
             match instruction.kind {
-                bytecode::InstructionKind::Defer { .. } | bytecode::InstructionKind::Spawn { .. } => return false,
+                bytecode::InstructionKind::Defer { .. } | bytecode::InstructionKind::RangeDefer {
+                    ..,
+                } | bytecode::InstructionKind::Spawn { .. } => return false,
                 bytecode::InstructionKind::MakeClosure { target: _, function: _, captures } => {
                     for capture in captures {
                         if capture.value == local {
@@ -6303,6 +6314,7 @@ fn runtime_fault(message: string) -> bool {
         || message.starts_with("makemap:")
         || message.starts_with("makeslice:")
         || message.starts_with("growslice:")
+        || message.starts_with("runtime error: range function ")
 }
 
 fn runtime_fault_payload(state: VmState, message: string) -> Result[PanicPayload, string] {
@@ -6806,6 +6818,26 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
             };
             set_register(frame, target, new_map(state, type_id, capacity)?)
         },
+        bytecode::InstructionKind::RangeStart { local, parent } => start_range(
+            state,
+            frame,
+            local,
+            parent,
+        ),
+        bytecode::InstructionKind::RangeEnter { local } => enter_range(state, frame, local),
+        bytecode::InstructionKind::RangeYield { local, target, exit } => yield_range(
+            state,
+            frame,
+            local,
+            target,
+            exit,
+        ),
+        bytecode::InstructionKind::RangeEnd { local, target } => end_range(
+            state,
+            frame,
+            local,
+            target,
+        ),
         bytecode::InstructionKind::MakeClosure { target, function, captures } => {
             let cells: Vec[CellId] = Vec::with_capacity(captures.len());
             for capture in captures {
@@ -7040,8 +7072,21 @@ fn execute_instruction_effect(state: VmState, frame: Frame, instruction: bytecod
                 }
             },
         },
-        bytecode::InstructionKind::Defer { target, arguments, variadic } => {
-            frame.deferred.push(
+        bytecode::InstructionKind::Defer { target, arguments, variadic } | bytecode::InstructionKind::RangeDefer {
+            target,
+            arguments,
+            variadic,
+            ..,
+        } => {
+            let deferred = match instruction.kind {
+                bytecode::InstructionKind::RangeDefer { local, .. } => range_loop(
+                    state,
+                    frame,
+                    local,
+                )?.deferred,
+                _ => frame.deferred,
+            };
+            deferred.push(
                 prepare_call(
                     state,
                     frame,
@@ -9442,6 +9487,9 @@ fn finish_invocation(
     function: bytecode::BytecodeFunction,
     panic: Option[PanicPayload],
 ) -> Result[InvocationOutcome, string] {
+    if panic.is_some() {
+        unwind_ranges(state, frame)
+    }
     let mut active = panic.map(|payload| panic_state(payload));
     while !frame.deferred.is_empty() {
         let call = frame.deferred.pop().ok_or("deferred call stack is empty")?;
@@ -9930,6 +9978,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         globals: Vec::new(),
         maps: Vec::new(),
         channels: Vec::new(),
+        active_ranges: HashMap::new(),
         stdout: bytes::Bytes::new(),
         stderr: bytes::Bytes::new(),
         steps: Ref::new(0.to_i64()),
