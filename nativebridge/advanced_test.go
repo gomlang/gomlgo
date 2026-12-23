@@ -791,3 +791,31 @@ func TestChannelInvocationSendsTo(t *testing.T) {
 		}
 	}
 }
+
+func TestNativeChannelDirectionsAndSizes(t *testing.T) {
+	channel := make(chan int, 2)
+	value := ValueOf(channel)
+	channel <- 9
+	for direction, target := range map[int]reflect.ChanDir{1: reflect.SendDir, 2: reflect.RecvDir, 3: reflect.BothDir} {
+		converted := ConvertChannelDirection(value, direction)
+		if !SameChannel(value, converted) || converted.(reflect.Value).Type().ChanDir() != target {
+			t.Fatalf("direction %d yielded %v", direction, converted)
+		}
+		if ValueLength(converted) != 1 || ValueCapacity(converted) != 2 {
+			t.Fatalf("direction %d changed the channel size", direction)
+		}
+		if direction != 3 && ValidValue(ConvertChannelDirection(converted, 3)) {
+			t.Fatalf("direction %d widened", direction)
+		}
+	}
+	if SameChannel(value, ValueOf(make(chan int))) || SameChannel(value, ValueOf(0)) {
+		t.Fatal("unrelated channels compare equal")
+	}
+	nilChannel := ValueOf((chan int)(nil))
+	if !SameChannel(nilChannel, ConvertChannelDirection(nilChannel, 1)) || SameChannel(nilChannel, ValueOf((chan string)(nil))) {
+		t.Fatal("nil channel comparison mismatch")
+	}
+	if ValidValue(ConvertChannelDirection(value, 0)) || ValidValue(ConvertChannelDirection(ValueOf(1), 1)) {
+		t.Fatal("invalid channel conversion accepted")
+	}
+}

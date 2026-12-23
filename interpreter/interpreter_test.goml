@@ -1003,6 +1003,12 @@ fn native_and_local_channel_closes_match_go() -> () {
     assert_native_channels_match_go("native_close")
 }
 
+#[test]
+fn native_channel_operations_and_received_values_match_go() -> () {
+    assert_matches_go("native_channel_values");
+    assert_native_channels_match_go("native_channel_values")
+}
+
 fn assert_native_channels_match_go(name: string) -> () {
     let program = load_bytecode(name);
     let state = testing::expect_ok(initialize_state(program, default_config()), "state failed");
