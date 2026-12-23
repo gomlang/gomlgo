@@ -6,9 +6,18 @@ use utf8::BytesUtf8;
 
 #[test]
 fn local_slice_operations_preserve_budgets_and_deferred_store_faults() -> () {
-    let program = load_bytecode("slice_fusion");
+    compare_indexed_budgets("slice_fusion", false)
+}
+
+#[test]
+fn borrowed_aggregate_loads_preserve_budgets_and_value_copies() -> () {
+    compare_indexed_budgets("aggregate_load", true)
+}
+
+fn compare_indexed_budgets(fixture: string, aggregate: bool) -> () {
+    let program = load_bytecode(fixture);
     testing::assert(!program_needs_scheduler(program));
-    assert_program_matches_go("slice_fusion", program);
+    assert_program_matches_go(fixture, program);
     let complete = run(program, default_config());
     testing::assert_eq(complete.exit_code, 0);
     for limit in 1..(complete.steps.to_isize() + 1) {
@@ -20,11 +29,14 @@ fn local_slice_operations_preserve_budgets_and_deferred_store_faults() -> () {
         );
         let mut read = false;
         let mut write = false;
+        let mut borrowed = false;
         for blocks in state.sequential_operations {
             for operations in blocks {
                 for index in 0..operations.len() {
                     let kind = operations[index].kind;
-                    if kind == SLICE_INDEX_VALUE || kind == SLICE_INDEX_PLACE {
+                    if kind == BORROW_AGGREGATE || kind == SLICE_INDEX_VALUE
+                        || kind == SLICE_INDEX_PLACE {
+                        borrowed = borrowed || kind == BORROW_AGGREGATE;
                         read = read || kind == SLICE_INDEX_VALUE;
                         write = write || kind == SLICE_INDEX_PLACE;
                         operations[index] = sequential_fallback();
@@ -32,7 +44,13 @@ fn local_slice_operations_preserve_budgets_and_deferred_store_faults() -> () {
                 }
             }
         }
-        testing::assert(read && write);
+        testing::assert(
+            if aggregate {
+                borrowed
+            } else {
+                read && write
+            },
+        );
         let result = execute_program(state);
         let optimized = run(program, config);
         testing::assert_eq(optimized.steps, state.steps.get());
