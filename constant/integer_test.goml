@@ -58,3 +58,18 @@ fn negative_shift_and_bitwise_operations_use_infinite_twos_complement() -> () {
         "1267650600228229401496703205377",
     )
 }
+
+#[test]
+fn negative_right_shifts_round_only_when_discarding_nonzero_bits() -> () {
+    for amount in[1, 31, 32, 33, 63, 64, 65, 511] {
+        let shifted = integer_shift_left(parse_integer("-5"), amount);
+        let below = integer_sub(shifted, integer_one());
+        let above = integer_add(shifted, integer_one());
+        testing::assert_eq(integer_to_string(integer_shift_right(shifted, amount)), "-5");
+        testing::assert_eq(integer_to_string(integer_shift_right(below, amount)), "-6");
+        testing::assert_eq(integer_to_string(integer_shift_right(above, amount)), "-5");
+    }
+    let wide = parse_integer("-18446744073709551619");
+    testing::assert_eq(integer_to_string(integer_shift_right(wide, 2147483647)), "-1");
+    testing::assert_eq(integer_to_string(wide), "-18446744073709551619")
+}
