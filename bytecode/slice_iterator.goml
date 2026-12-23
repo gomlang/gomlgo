@@ -1,83 +1,14 @@
 package bytecode;
 
-use gomlgo::execution;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
-
-#[derive(PartialEq, Eq)]
-enum SliceIterator {
-    Values,
-    All,
-    Backward,
-}
-
-fn slice_iterator(import_path: string, symbol: string) -> Option[SliceIterator] {
-    if import_path != "slices" {
-        return Option::None
-    }
-    match symbol {
-        "Values" => Option::Some(SliceIterator::Values),
-        "All" => Option::Some(SliceIterator::All),
-        "Backward" => Option::Some(SliceIterator::Backward),
-        _ => Option::None,
-    }
-}
-
-fn slice_iterator_object(builder: FunctionBuilder, object: go_types::ObjectId) -> Option[
-    SliceIterator,
-] {
-    let value = go_types::get_object(builder.world, object)?;
-    let owner = value.owner?;
-    if owner.value < 0 || owner.value >= builder.world.packages.len() {
-        return Option::None
-    }
-    slice_iterator(builder.world.packages[owner.value].path, value.name)
-}
-
-fn lower_slice_iterator(
-    parent: FunctionBuilder,
-    node: syntax::NodeId,
-    symbol: string,
-    kind: SliceIterator,
-) -> Result[FunctionId, string] {
-    let origin = canonical_instance_node(parent, node).unwrap_or(node);
-    let instance = execution::require_instance(parent.index, origin)?;
-    let signature = runtime_type(parent, instance.type_id);
-    let factory = generated_builder(parent, node, signature, "$slices." + symbol, Option::None)?;
-    let (parameters, results) = generated_signature(factory)?;
-    if parameters.len() != 1 || results.len() != 1 {
-        return Result::Err("slice iterator constructor has an invalid signature")
-    }
-    append_parameter_local(factory, Option::None, parameters[0])?;
-    append_result_local(factory, Option::None, results[0])?;
-    let source = factory.parameters[0];
-    let sequence = factory.locals[factory.results[0].value].type_id;
-    let iterator = generated_builder(factory, node, sequence, "$iterate." + symbol, Option::None)?;
-    let captures: Vec[LocalId] = Vec::new();
-    let local = capture_generated_local(factory, iterator, captures, source)?;
-    let (parameters, results) = generated_signature(iterator)?;
-    if parameters.len() != 1 || !results.is_empty() {
-        return Result::Err("slice iterator has an invalid yield signature")
-    }
-    append_parameter_local(iterator, Option::None, parameters[0])?;
-    emit_slice_iterator_loop(iterator, node, local, kind)?;
-    parent.generated_functions.push(finish_function(iterator, node)?);
-    let target = new_register(factory, sequence);
-    emit(
-        factory,
-        node,
-        InstructionKind::MakeClosure { target, function: iterator.function, captures },
-    )?;
-    terminate(factory, node, TerminatorKind::Return { values: Vec::from_array([target]) })?;
-    parent.generated_functions.push(finish_function(factory, node)?);
-    Result::Ok(factory.function)
-}
 
 fn emit_slice_iterator_loop(
     builder: FunctionBuilder,
     node: syntax::NodeId,
     local: LocalId,
-    kind: SliceIterator,
+    kind: CollectionIntrinsic,
+    yield_function: RegisterId,
 ) -> Result[(), string] {
     let source_type = builder.locals[local.value].type_id;
     let element = match go_types::type_data(
@@ -87,14 +18,7 @@ fn emit_slice_iterator_loop(
         go_types::TypeKind::Slice { element } => element,
         _ => return Result::Err("slice iterator requires a slice"),
     };
-    let source = emit_load(builder, node, local_place(builder, node, local)?, source_type)?;
-    let parameter = builder.parameters[0];
-    let yield_function = emit_load(
-        builder,
-        node,
-        local_place(builder, node, parameter)?,
-        builder.locals[parameter.value].type_id,
-    )?;
+    let source = load_generated_local(builder, node, local)?;
     let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
     let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
     let length = new_register(builder, int_type);
@@ -114,7 +38,7 @@ fn emit_slice_iterator_loop(
     let cursor = new_block_parameter(builder, test, int_type);
     let body = new_block(builder);
     let exit = new_block(builder);
-    let backward = kind == SliceIterator::Backward;
+    let backward = kind == CollectionIntrinsic::SliceBackward;
     let initial = if backward {
         length
     } else {
@@ -163,33 +87,18 @@ fn emit_slice_iterator_loop(
         node,
         InstructionKind::IndexValue { target: value, base: source, index, ok: Option::None },
     )?;
-    let arguments = if kind == SliceIterator::Values {
+    let arguments = if kind == CollectionIntrinsic::SliceValues {
         Vec::from_array([value])
     } else {
         Vec::from_array([index, value])
     };
-    let resume = new_register(builder, bool_type);
-    emit(
+    emit_iterator_yield(
         builder,
         node,
-        InstructionKind::Call {
-            results: Vec::from_array([resume]),
-            target: CallTarget::Dynamic(yield_function),
-            arguments,
-            variadic: false,
-        },
-    )?;
-    terminate(
-        builder,
-        node,
-        TerminatorKind::Branch {
-            condition: resume,
-            then_target: test,
-            then_arguments: Vec::from_array([next]),
-            else_target: exit,
-            else_arguments: Vec::new(),
-        },
-    )?;
-    switch_to(builder, exit);
-    Result::Ok(())
+        arguments,
+        yield_function,
+        test,
+        Vec::from_array([next]),
+        exit,
+    )
 }

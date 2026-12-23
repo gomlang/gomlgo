@@ -1602,8 +1602,8 @@ fn function_for_node(builder: FunctionBuilder, node: syntax::NodeId, object: go_
     FunctionId,
     string,
 ] {
-    if let Some(kind) = slice_iterator_object(builder, object) {
-        return lower_slice_iterator(builder, node, builder.world.objects[object.value].name, kind)
+    if let Some(kind) = collection_intrinsic_object(builder, object) {
+        return lower_collection_function(builder, node, object, kind)
     }
     let template = find_function_template(builder, object).ok_or(
         "function object has no interpreted template",
@@ -2603,7 +2603,7 @@ fn generic_function_origin(builder: FunctionBuilder, node: syntax::NodeId) -> Op
     };
     let value = go_types::get_object(builder.world, object)?;
     if value.kind == go_types::ObjectKind::Func
-        && (slice_iterator_object(builder, object).is_some()
+        && (collection_intrinsic_object(builder, object).is_some()
             || find_function_template(builder, object).is_some()) {
         Option::Some((node, object))
     } else {
@@ -3656,18 +3656,21 @@ fn remove_range_label(builder: FunctionBuilder, label: Option[string]) -> () {
     }
 }
 
-fn lower_map_range(
+struct MapLoop {
+    condition: BlockId,
+    exit: BlockId,
+    key: RegisterId,
+    value: Option[RegisterId],
+}
+
+fn start_map_loop(
     builder: FunctionBuilder,
     node: syntax::NodeId,
-    key: Option[syntax::NodeId],
-    value: Option[syntax::NodeId],
     source: RegisterId,
     key_type: go_types::TypeId,
     value_type: go_types::TypeId,
-    define: bool,
-    body: syntax::NodeId,
-    label: Option[string],
-) -> Result[(), string] {
+    needs_value: bool,
+) -> Result[MapLoop, string] {
     let int_type = go_types::basic_type(builder.world, "int").ok_or("world has no int type")?;
     let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
     let iterator = new_register(builder, int_type);
@@ -3682,7 +3685,11 @@ fn lower_map_range(
     )?;
     switch_to(builder, condition_block);
     let iteration_key = new_register(builder, key_type);
-    let iteration_value = value.map(|_| new_register(builder, value_type));
+    let iteration_value = if needs_value {
+        Option::Some(new_register(builder, value_type))
+    } else {
+        Option::None
+    };
     let ok = new_register(builder, bool_type);
     emit(
         builder,
@@ -3700,27 +3707,50 @@ fn lower_map_range(
             else_arguments: Vec::new(),
         },
     )?;
-    builder.break_targets.push(exit_block);
-    builder.continue_targets.push(condition_block);
-    install_range_label(builder, label, exit_block, condition_block);
     switch_to(builder, body_block);
+    Result::Ok(
+        MapLoop {
+            condition: condition_block,
+            exit: exit_block,
+            key: iteration_key,
+            value: iteration_value,
+        },
+    )
+}
+
+fn lower_map_range(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    key: Option[syntax::NodeId],
+    value: Option[syntax::NodeId],
+    source: RegisterId,
+    key_type: go_types::TypeId,
+    value_type: go_types::TypeId,
+    define: bool,
+    body: syntax::NodeId,
+    label: Option[string],
+) -> Result[(), string] {
+    let iteration = start_map_loop(builder, node, source, key_type, value_type, value.is_some())?;
+    builder.break_targets.push(iteration.exit);
+    builder.continue_targets.push(iteration.condition);
+    install_range_label(builder, label, iteration.exit, iteration.condition);
     renew_range_definition_locals(builder, key, value, define)?;
     let key_target = lower_range_target(builder, key)?;
     let value_target = lower_range_target(builder, value)?;
-    store_range_value(builder, node, key_target, Option::Some(iteration_key))?;
-    store_range_value(builder, node, value_target, iteration_value)?;
+    store_range_value(builder, node, key_target, Option::Some(iteration.key))?;
+    store_range_value(builder, node, value_target, iteration.value)?;
     lower_statement(builder, body)?;
     if !current_terminated(builder) {
         terminate(
             builder,
             node,
-            TerminatorKind::Jump { target: condition_block, arguments: Vec::new() },
+            TerminatorKind::Jump { target: iteration.condition, arguments: Vec::new() },
         )?
     }
     let _ = builder.break_targets.pop();
     let _ = builder.continue_targets.pop();
     remove_range_label(builder, label);
-    switch_to(builder, exit_block);
+    switch_to(builder, iteration.exit);
     Result::Ok(())
 }
 

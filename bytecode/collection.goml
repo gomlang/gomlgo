@@ -1,0 +1,155 @@
+package bytecode;
+
+use gomlgo::execution;
+use gomlgo::syntax;
+use gomlgo::types as go_types;
+
+#[derive(PartialEq, Eq)]
+enum CollectionIntrinsic {
+    SliceValues,
+    SliceAll,
+    SliceBackward,
+    MapKeys,
+    MapValues,
+    MapAll,
+}
+
+fn collection_intrinsic(import_path: string, symbol: string) -> Option[CollectionIntrinsic] {
+    match (import_path, symbol) {
+        ("slices", "Values") => Option::Some(CollectionIntrinsic::SliceValues),
+        ("slices", "All") => Option::Some(CollectionIntrinsic::SliceAll),
+        ("slices", "Backward") => Option::Some(CollectionIntrinsic::SliceBackward),
+        ("maps", "Keys") => Option::Some(CollectionIntrinsic::MapKeys),
+        ("maps", "Values") => Option::Some(CollectionIntrinsic::MapValues),
+        ("maps", "All") => Option::Some(CollectionIntrinsic::MapAll),
+        _ => Option::None,
+    }
+}
+
+fn collection_intrinsic_object(builder: FunctionBuilder, object: go_types::ObjectId) -> Option[
+    CollectionIntrinsic,
+] {
+    let value = go_types::get_object(builder.world, object)?;
+    let owner = value.owner?;
+    if owner.value < 0 || owner.value >= builder.world.packages.len() {
+        return Option::None
+    }
+    collection_intrinsic(builder.world.packages[owner.value].path, value.name)
+}
+
+fn initialize_generated_signature(builder: FunctionBuilder) -> Result[(), string] {
+    let (parameters, results) = generated_signature(builder)?;
+    for parameter in parameters {
+        append_parameter_local(builder, Option::None, parameter)?
+    }
+    for result in results {
+        append_result_local(builder, Option::None, result)?
+    }
+    Result::Ok(())
+}
+
+fn load_generated_local(builder: FunctionBuilder, node: syntax::NodeId, local: LocalId) -> Result[
+    RegisterId,
+    string,
+] {
+    let place = local_place(builder, node, local)?;
+    emit_load(builder, node, place, builder.locals[local.value].type_id)
+}
+
+fn lower_collection_function(
+    parent: FunctionBuilder,
+    node: syntax::NodeId,
+    object: go_types::ObjectId,
+    kind: CollectionIntrinsic,
+) -> Result[FunctionId, string] {
+    let origin = canonical_instance_node(parent, node).unwrap_or(node);
+    let instance = execution::require_instance(parent.index, origin)?;
+    let signature = runtime_type(parent, instance.type_id);
+    let value = parent.world.objects[object.value];
+    let owner = value.owner.ok_or("collection function has no package")?;
+    let name = "$" + parent.world.packages[owner.value].path + "." + value.name;
+    let builder = generated_builder(parent, node, signature, name, Option::None)?;
+    initialize_generated_signature(builder)?;
+    emit_iterator_factory(builder, node, kind)?;
+    parent.generated_functions.push(finish_function(builder, node)?);
+    Result::Ok(builder.function)
+}
+
+fn emit_iterator_factory(factory: FunctionBuilder, node: syntax::NodeId, kind: CollectionIntrinsic) -> Result[
+    (),
+    string,
+] {
+    if factory.parameters.len() != 1 || factory.results.len() != 1 {
+        return Result::Err("iterator constructor has an invalid signature")
+    }
+    let source = factory.parameters[0];
+    let sequence = factory.locals[factory.results[0].value].type_id;
+    let iterator = generated_builder(factory, node, sequence, "$iterate", Option::None)?;
+    let captures: Vec[LocalId] = Vec::new();
+    let local = capture_generated_local(factory, iterator, captures, source)?;
+    initialize_generated_signature(iterator)?;
+    if iterator.parameters.len() != 1 || !iterator.results.is_empty() {
+        return Result::Err("iterator has an invalid yield signature")
+    }
+    let yield_function = load_generated_local(iterator, node, iterator.parameters[0])?;
+    match kind {
+        CollectionIntrinsic::SliceValues | CollectionIntrinsic::SliceAll | CollectionIntrinsic::SliceBackward => emit_slice_iterator_loop(
+            iterator,
+            node,
+            local,
+            kind,
+            yield_function,
+        )?,
+        CollectionIntrinsic::MapKeys | CollectionIntrinsic::MapValues | CollectionIntrinsic::MapAll => emit_map_iterator_loop(
+            iterator,
+            node,
+            local,
+            kind,
+            yield_function,
+        )?,
+    }
+    factory.generated_functions.push(finish_function(iterator, node)?);
+    let target = new_register(factory, sequence);
+    emit(
+        factory,
+        node,
+        InstructionKind::MakeClosure { target, function: iterator.function, captures },
+    )?;
+    terminate(factory, node, TerminatorKind::Return { values: Vec::from_array([target]) })
+}
+
+fn emit_iterator_yield(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    arguments: Vec[RegisterId],
+    yield_function: RegisterId,
+    test: BlockId,
+    next: Vec[RegisterId],
+    exit: BlockId,
+) -> Result[(), string] {
+    let bool_type = go_types::basic_type(builder.world, "bool").ok_or("world has no bool type")?;
+    let resume = new_register(builder, bool_type);
+    emit(
+        builder,
+        node,
+        InstructionKind::Call {
+            results: Vec::from_array([resume]),
+            target: CallTarget::Dynamic(yield_function),
+            arguments,
+            variadic: false,
+        },
+    )?;
+    terminate(
+        builder,
+        node,
+        TerminatorKind::Branch {
+            condition: resume,
+            then_target: test,
+            then_arguments: next,
+            else_target: exit,
+            else_arguments: Vec::new(),
+        },
+    )?;
+    switch_to(builder, exit);
+    Result::Ok(())
+}

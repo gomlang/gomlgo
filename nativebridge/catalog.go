@@ -221,6 +221,8 @@ var catalogFunctions = map[string]map[string]any{
 		"WriteString": io.WriteString,
 	},
 	"io/fs": nil,
+	"iter":  nil,
+	"maps":  nil,
 	"math": {
 		"Abs":             math.Abs,
 		"Ceil":            math.Ceil,
