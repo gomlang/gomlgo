@@ -372,29 +372,48 @@ pub fn load_directory(config: ExecutionConfig, directory: string) -> Result[
     ExecutionLoadResult,
     string,
 ] {
-    load_directory_packages(config, directory, false)
+    load_directory_packages(config, directory, false, false)
 }
 
 pub fn load_directory_with_dependencies(config: ExecutionConfig, directory: string) -> Result[
     ExecutionLoadResult,
     string,
 ] {
-    if !config.interpret_dependencies {
-        return Result::Err("directory execution requires interpreted module dependencies")
-    }
-    load_directory_packages(config, directory, true)
+    load_directory_packages(config, directory, true, false)
 }
 
-fn load_directory_packages(config: ExecutionConfig, directory: string, allow_dependencies: bool) -> Result[
+pub fn load_host_directory(config: ExecutionConfig, directory: string, allow_dependencies: bool) -> Result[
     ExecutionLoadResult,
     string,
 ] {
+    load_directory_packages(config, directory, allow_dependencies, true)
+}
+
+fn load_directory_packages(
+    config: ExecutionConfig,
+    directory: string,
+    allow_dependencies: bool,
+    host_target: bool,
+) -> Result[ExecutionLoadResult, string] {
+    if allow_dependencies && !config.interpret_dependencies {
+        return Result::Err("directory execution requires interpreted module dependencies")
+    }
     let directory = fs::canonicalize(directory).map_err(|error| error.to_string())?;
     if !fs::is_dir(directory) {
         return Result::Err("directory execution requires a directory")
     }
-    let toolchain = discover_toolchain(config.go_binary)?;
-    let listed = list_go_directory(config, toolchain, directory)?;
+    let (toolchain, workspace) = discover_toolchain_in(config.go_binary, directory)?;
+    if host_target {
+        config.goos = toolchain.host_goos;
+        config.goarch = toolchain.host_goarch;
+    }
+    let listed = list_go_package_patterns(
+        config,
+        toolchain,
+        directory,
+        Vec::from_array(["."]),
+        Option::Some(workspace),
+    )?;
     let root = listed_package(listed.packages, listed.root_path).ok_or(
         "entry package was not listed",
     )?;

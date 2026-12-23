@@ -477,20 +477,7 @@ fn run_files(arguments: Vec[string]) -> () {
         fail("run accepts one directory or explicit Go files, not a mixture")
     }
     let loaded = if directory_mode {
-        let toolchain = match execution::discover_toolchain(load_config.go_binary) {
-            Ok(value) => value,
-            Err(message) => {
-                fail(message);
-                return
-            },
-        };
-        load_config.goos = toolchain.host_goos;
-        load_config.goarch = toolchain.host_goarch;
-        if allow_dependencies {
-            execution::load_directory_with_dependencies(load_config, files[0])
-        } else {
-            execution::load_directory(load_config, files[0])
-        }
+        execution::load_host_directory(load_config, files[0], allow_dependencies)
     } else {
         if allow_dependencies {
             fail("--allow-deps requires a package directory")
