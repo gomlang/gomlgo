@@ -3,6 +3,7 @@ package checker;
 use gomlgo::constant;
 use gomlgo::syntax;
 use gomlgo::types as go_types;
+use std::collections;
 use std::num;
 use std::unicode;
 
@@ -17,15 +18,20 @@ fn key_value_nodes(state: CheckState, node: syntax::NodeId) -> Option[
     }
 }
 
-fn struct_field_by_name(fields: Vec[go_types::StructField], name: string) -> Option[
-    go_types::StructField,
-] {
+fn struct_field_index(
+    fields: Vec[go_types::StructField],
+    indices: Option[HashMap[string, isize]],
+    name: string,
+) -> Option[isize] {
     if name == "_" {
         return Option::None
     }
-    for field in fields {
-        if field.variable.name == name {
-            return Option::Some(field)
+    if let Some(indices) = indices {
+        return indices[name]
+    }
+    for index in 0..fields.len() {
+        if fields[index].variable.name == name {
+            return Option::Some(index)
         }
     }
     Option::None
@@ -80,7 +86,7 @@ fn check_composite_element(
     target: go_types::TypeId,
     context: string,
     allow_elided: bool,
-) -> Operand {
+) -> Option[Operand] {
     let operand = match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::CompositeLit {
             type_node: None,
@@ -108,14 +114,14 @@ fn check_composite_element(
     };
     record_operand(state, node, operand);
     update_contextual_operand_fact(state, node, operand, target);
-    if operand.type_id.value == state.world.invalid.value {} else if !argument_assignable(
-        state,
-        operand,
-        target,
-    ) {
-        report_assignment_failure(state, node, operand, target, context)
+    if operand.type_id.value == state.world.invalid.value {
+        Option::None
+    } else if !argument_assignable(state, operand, target) {
+        report_assignment_failure(state, node, operand, target, context);
+        Option::None
+    } else {
+        Option::Some(operand)
     }
-    operand
 }
 
 fn check_invalid_composite_element(
@@ -279,7 +285,20 @@ fn check_struct_literal(
     let mut keyed = false;
     let mut unkeyed = false;
     let mut mixed = false;
-    let names: Vec[string] = Vec::new();
+    let used = collections::BitSet::new();
+    let indices = if fields.len() > 8 && elements.len() > 8
+        && key_value_nodes(state, elements[0]).is_some() {
+        let indices: HashMap[string, isize] = HashMap::new();
+        for i in 0..fields.len() {
+            let name = fields[i].variable.name;
+            if indices[name].is_none() {
+                indices[name] = i;
+            }
+        }
+        Option::Some(indices)
+    } else {
+        Option::None
+    };
     for index in 0..elements.len() {
         match key_value_nodes(state, elements[index]) {
             Some((key, value)) => {
@@ -295,23 +314,16 @@ fn check_struct_literal(
                 }
                 keyed = true;
                 match identifier(state, key) {
-                    Some(name) => match struct_field_by_name(fields, name) {
-                        Some(field) => if struct_field_accessible(state, field) {
-                            let mut duplicate = false;
-                            for existing in names {
-                                if existing == name {
-                                    duplicate = true;
-                                }
-                            }
-                            if duplicate {
+                    Some(name) => match struct_field_index(fields, indices, name) {
+                        Some(i) => if struct_field_accessible(state, fields[i]) {
+                            let field = fields[i];
+                            if !used.insert(i) {
                                 diagnostic(
                                     state,
                                     key,
                                     "duplicate field name " + name + " in struct literal",
                                     false,
                                 )
-                            } else {
-                                names.push(name)
                             }
                             match field.object {
                                 Some(object) => if !incomplete_named_instance(state, literal_type) {
@@ -555,84 +567,69 @@ fn check_sequence_literal(
     elements: Vec[syntax::NodeId],
 ) -> isize {
     let mut next_index = 0;
-    let mut maximum = -1;
-    let used: Vec[isize] = Vec::new();
+    let mut maximum = 0;
+    let mut prefix = 0;
+    let mut used: Option[collections::HashSet[isize]] = Option::None;
     for element in elements {
-        let mut valid_index = true;
-        let mut explicit = false;
+        let mut valid = true;
+        let mut position = element;
         let value_node = match key_value_nodes(state, element) {
             Some((key, value)) => {
-                explicit = true;
+                if used.is_none() {
+                    used = Option::Some(collections::HashSet::new());
+                }
+                position = key;
                 match constant_index(state, scope, key, true) {
-                    Some(value) => {
-                        next_index = value;
+                    Some(index) => if let Some(length) = length {
+                        if index.to_i64() >= length {
+                            report_index_out_of_bounds(state, key, index, length);
+                            valid = false;
+                        } else {
+                            next_index = index;
+                        }
+                    } else {
+                        next_index = index;
                     },
                     None => {
-                        valid_index = false;
+                        valid = false;
                     },
                 }
                 value
             },
-            None => element,
-        };
-        let mut in_bounds = true;
-        if valid_index {
-            match length {
-                Some(length) => if next_index.to_i64() >= length {
-                    match key_value_nodes(state, element) {
-                        Some((key, _)) => report_index_out_of_bounds(state, key, next_index, length),
-                        None => diagnostic(
+            None => {
+                if let Some(length) = length {
+                    if next_index.to_i64() >= length {
+                        diagnostic(
                             state,
                             element,
                             f"index {next_index} is out of bounds (>= {length})",
                             false,
-                        ),
+                        );
+                        valid = false;
                     }
-                    in_bounds = false;
-                },
-                None => {},
-            }
-        } else {
-            let mut occupied = false;
-            for existing in used {
-                if existing == next_index {
-                    occupied = true;
                 }
-            }
-            if !occupied {
-                used.push(next_index)
-            }
-            if next_index > maximum {
-                maximum = next_index;
-            }
-        }
-        if valid_index && in_bounds {
-            let mut duplicate = false;
-            for existing in used {
-                if existing == next_index {
-                    duplicate = true;
-                }
-            }
+                element
+            },
+        };
+        if valid {
+            let duplicate = if let Some(used) = used {
+                next_index < prefix || !used.insert(next_index)
+            } else {
+                prefix += 1;
+                false
+            };
             if duplicate {
                 diagnostic(
                     state,
-                    if explicit {
-                        match key_value_nodes(state, element) {
-                            Some((key, _)) => key,
-                            None => element,
-                        }
-                    } else {
-                        element
-                    },
+                    position,
                     f"duplicate index {next_index} in array or slice literal",
                     false,
                 )
-            } else {
-                used.push(next_index)
             }
-            if next_index > maximum {
-                maximum = next_index;
-            }
+        }
+        next_index += 1;
+        if next_index > maximum {
+            maximum = next_index;
         }
         let _ = check_composite_element(
             state,
@@ -642,9 +639,46 @@ fn check_sequence_literal(
             "array or slice literal",
             true,
         );
-        next_index += 1;
     }
-    maximum + 1
+    maximum
+}
+
+fn map_literal_key(state: CheckState, value: constant::ConstValue, generic: bool) -> Option[string] {
+    match value {
+        constant::ConstValue::Unknown => return Option::None,
+        constant::ConstValue::String(name) => return Option::Some(name),
+        constant::ConstValue::Bool(value) => return Option::Some(value.to_string()),
+        constant::ConstValue::Complex { real, imaginary } => if constant::component_is_zero(
+            imaginary,
+        ) {
+            return map_literal_key(state, constant::component_to_constant(real), generic)
+        },
+        _ => {},
+    }
+    if let Some(integer) = constant::constant_to_integer(value) {
+        let kind = if integer.sign < 0 {
+            go_types::BasicKind::Int64
+        } else {
+            go_types::BasicKind::Uint64
+        };
+        if !constant::constant_representable(
+            constant::ConstValue::Int(integer),
+            kind,
+            state.config.sizes,
+        ) {
+            return Option::None
+        }
+        return Option::Some(constant::integer_to_string(integer))
+    }
+    if generic {
+        let kind = match value {
+            constant::ConstValue::Complex { real: _, imaginary: _ } => go_types::BasicKind::Complex128,
+            _ => go_types::BasicKind::Float64,
+        };
+        let rounded = constant::round_constant(value, kind, state.config.sizes)?;
+        return Option::Some("f" + constant::constant_exact_string(rounded))
+    }
+    Option::Some(constant::constant_exact_string(value))
 }
 
 fn check_map_literal(
@@ -655,67 +689,65 @@ fn check_map_literal(
     value_type: go_types::TypeId,
     elements: Vec[syntax::NodeId],
 ) -> () {
-    let constant_keys: Vec[constant::ConstValue] = Vec::new();
-    let constant_key_types: Vec[go_types::TypeId] = Vec::new();
+    let generic = go_types::is_type_parameter(state.world, key_type);
+    let dynamic = !generic && go_types::is_interface(state.world, key_type);
+    let keys: collections::HashSet[string] = collections::HashSet::new();
+    let types: HashMap[string, Vec[go_types::TypeId]] = HashMap::new();
     for element in elements {
-        match key_value_nodes(state, element) {
-            Some((key, value)) => {
-                let checked_key = check_composite_element(
-                    state,
-                    scope,
-                    key,
-                    key_type,
-                    "map literal",
-                    true,
-                );
-                let key_valid = checked_key.type_id.value != state.world.invalid.value
-                    && argument_assignable(state, checked_key, key_type);
-                let mut duplicate = false;
-                match checked_key.value {
-                    Some(constant::ConstValue::Unknown) | None => {},
-                    Some(candidate) => {
-                        let candidate_type = if go_types::is_interface(state.world, key_type) {
-                            default_operand_type(state, checked_key)
-                        } else {
-                            key_type
-                        };
-                        for index in 0..constant_keys.len() {
-                            if go_types::identical(
-                                state.world,
-                                constant_key_types[index],
-                                candidate_type,
-                            )
-                                && constant::constant_equal(constant_keys[index], candidate) {
-                                duplicate = true;
-                            }
+        let Some((key, value)) = key_value_nodes(state, element) else {
+            diagnostic(state, element, "missing key in map literal", false);
+            continue
+        };
+        let Some(checked) = check_composite_element(
+            state,
+            scope,
+            key,
+            key_type,
+            "map literal",
+            true,
+        ) else {
+            continue
+        };
+        if let Some(candidate) = checked.value {
+            let key_type = if dynamic {
+                default_operand_type(state, checked)
+            } else {
+                key_type
+            };
+            let candidate = if generic {
+                candidate
+            } else {
+                binary_constant_value(state, checked, key_type).unwrap_or(candidate)
+            };
+            if let Some(name) = map_literal_key(state, candidate, generic) {
+                let duplicate = if dynamic {
+                    let bucket = types.get_or_insert_with(name, || Vec::new());
+                    let mut found = false;
+                    for existing in bucket {
+                        if go_types::identical(state.world, existing, key_type) {
+                            found = true;
+                            break
                         }
-                        if duplicate {
-                            diagnostic(
-                                state,
-                                key,
-                                "duplicate key " + constant::constant_string(candidate)
-                                    + " in map literal",
-                                false,
-                            )
-                        } else {
-                            constant_keys.push(candidate);
-                            constant_key_types.push(candidate_type);
-                        }
-                    },
-                }
-                if !duplicate && key_valid {
-                    let _ = check_composite_element(
+                    }
+                    if !found {
+                        bucket.push(key_type)
+                    }
+                    found
+                } else {
+                    !keys.insert(name)
+                };
+                if duplicate {
+                    diagnostic(
                         state,
-                        scope,
-                        value,
-                        value_type,
-                        "map literal",
-                        true,
+                        key,
+                        "duplicate key " + constant::constant_string(candidate) + " in map literal",
+                        false,
                     );
+                    continue
                 }
-            },
-            None => diagnostic(state, element, "missing key in map literal", false),
+            }
         }
+        let _ = check_composite_element(state, scope, value, value_type, "map literal", true);
     }
 }
 
