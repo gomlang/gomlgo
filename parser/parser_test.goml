@@ -394,3 +394,47 @@ fn distinguishes_parameter_names_types_and_instances() -> () {
         assert_acceptance_matches("package p\n" + declaration + "\n")
     }
 }
+
+#[test]
+fn validates_for_range_and_switch_headers() -> () {
+    for statement in[
+        "for ;i := 0; i < 4; i++ {}",
+        "for i := 0; i < 4; i++ {}",
+        "for i := 0 {}",
+        "for i++ {}",
+        "for ;; {}",
+        "for i, j := range xs {}",
+        "for i += range xs {}",
+        "i := range xs",
+        "switch ; x {}",
+        "switch x := 1 {}",
+        "switch x++ {}",
+        "switch x := y.(type) {}",
+        "switch x = y.(type) {}",
+        "switch x += y.(type) {}",
+        "switch x, y := y.(type) {}",
+        "switch x := f(); t := x.(type) {}",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + statement + " }\n")
+    }
+}
+
+#[test]
+fn requires_expressions_after_commas_and_recovers_parentheses() -> () {
+    for statement in[
+        "x, = f()",
+        "x, ; y = f()",
+        "x, @y = f()",
+        "x, y++",
+        "x, y <- z",
+        "x = a,",
+        "return a,",
+        "switch true { case x,: }",
+        "(x, y)",
+        "f(x, y,)",
+        "x, y := f()",
+    ] {
+        assert_acceptance_matches("package p\nfunc f() { " + statement + " }\n")
+    }
+    assert_acceptance_matches("package p\nfunc f((b []byte, x int64) {}\n")
+}
