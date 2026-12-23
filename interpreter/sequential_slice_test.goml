@@ -6,15 +6,20 @@ use utf8::BytesUtf8;
 
 #[test]
 fn local_slice_operations_preserve_budgets_and_deferred_store_faults() -> () {
-    compare_indexed_budgets("slice_fusion", false)
+    compare_operation_budgets("slice_fusion", SLICE_INDEX_VALUE, SLICE_INDEX_PLACE)
 }
 
 #[test]
 fn borrowed_aggregate_loads_preserve_budgets_and_value_copies() -> () {
-    compare_indexed_budgets("aggregate_load", true)
+    compare_operation_budgets("aggregate_load", BORROW_AGGREGATE, BORROW_AGGREGATE)
 }
 
-fn compare_indexed_budgets(fixture: string, aggregate: bool) -> () {
+#[test]
+fn local_append_preserves_budgets_and_slice_snapshots() -> () {
+    compare_operation_budgets("local_append", APPEND_SOURCE, APPEND_STORE)
+}
+
+fn compare_operation_budgets(fixture: string, first: isize, second: isize) -> () {
     let program = load_bytecode(fixture);
     testing::assert(!program_needs_scheduler(program));
     assert_program_matches_go(fixture, program);
@@ -27,30 +32,21 @@ fn compare_indexed_budgets(fixture: string, aggregate: bool) -> () {
             initialize_state(program, config),
             "state initialization failed",
         );
-        let mut read = false;
-        let mut write = false;
-        let mut borrowed = false;
+        let mut found_first = false;
+        let mut found_second = false;
         for blocks in state.sequential_operations {
             for operations in blocks {
                 for index in 0..operations.len() {
                     let kind = operations[index].kind;
-                    if kind == BORROW_AGGREGATE || kind == SLICE_INDEX_VALUE
-                        || kind == SLICE_INDEX_PLACE {
-                        borrowed = borrowed || kind == BORROW_AGGREGATE;
-                        read = read || kind == SLICE_INDEX_VALUE;
-                        write = write || kind == SLICE_INDEX_PLACE;
+                    if kind == first || kind == second {
+                        found_first = found_first || kind == first;
+                        found_second = found_second || kind == second;
                         operations[index] = sequential_fallback();
                     }
                 }
             }
         }
-        testing::assert(
-            if aggregate {
-                borrowed
-            } else {
-                read && write
-            },
-        );
+        testing::assert(found_first && found_second);
         let result = execute_program(state);
         let optimized = run(program, config);
         testing::assert_eq(optimized.steps, state.steps.get());
