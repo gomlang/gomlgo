@@ -16,10 +16,9 @@ fn rejects_fractional_and_non_real_integer_constants() -> () {
     testing::assert(constant_value(world, target, "Complex", "(2 + 1i)").is_err())
 }
 
-#[test]
-fn preserves_conversion_loop_signs_faults_and_instruction_limits() -> () {
-    let program = load_bytecode("conversion_loop");
-    assert_program_matches_go("conversion_loop", program);
+fn check_arithmetic_loop(name: string) -> () {
+    let program = load_bytecode(name);
+    assert_program_matches_go(name, program);
     let config = default_config();
     let complete = run(program, config);
     config.max_steps = complete.steps;
@@ -28,4 +27,40 @@ fn preserves_conversion_loop_signs_faults_and_instruction_limits() -> () {
     let limit = testing::expect_some(run(program, config).error, "missing instruction limit");
     testing::assert(limit.message.contains("instruction limit"));
     testing::assert(limit.location.is_some())
+}
+
+#[test]
+fn preserves_conversion_loop_signs_faults_and_instruction_limits() -> () {
+    check_arithmetic_loop("conversion_loop")
+}
+
+#[test]
+fn preserves_float_and_complex_arithmetic_in_loops() -> () {
+    check_arithmetic_loop("floating_loop")
+}
+
+#[test]
+fn scalar_registers_preserve_signed_zero_and_signaling_nan_bits() -> () {
+    let world = go_types::new_world();
+    let negative_zero = 1.to_u64() << 63;
+    for (name, bits) in Vec::from_array(
+        [
+            ("float32", 0x80000000.to_u64()),
+            ("float32", 0x7f800001.to_u64()),
+            ("float64", negative_zero),
+            ("float64", 0x7ff0000000000001.to_u64()),
+            ("complex64", negative_zero | 0x7f800001.to_u64()),
+            ("complex64", 0x7f80000180000000.to_u64()),
+        ],
+    ) {
+        let id = testing::expect_some(go_types::basic_type(world, name), "missing scalar type");
+        let layout = scalar_layout(world, id);
+        let code = scalar_layout_code(layout) | SCALAR_READY;
+        let decoded = testing::expect_some(scalar_code_layout(code), "missing scalar layout");
+        let value = scalar_value(decoded, bits);
+        testing::assert_eq(
+            testing::expect_ok(scalar_value_bits(layout, value), "lost scalar bits"),
+            bits,
+        )
+    }
 }
