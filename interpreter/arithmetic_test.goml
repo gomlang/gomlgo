@@ -193,3 +193,8 @@ fn preserves_complex_components_during_register_conversions() -> () {
     testing::assert_eq(real, 0x3ff0000000000000.to_u64());
     testing::assert_eq(imaginary, 0x3ff0000020000000.to_u64())
 }
+
+#[test]
+fn scalar_reads_keep_shared_places_live_for_compound_assignments() -> () {
+    check_arithmetic_loop("local_values")
+}
