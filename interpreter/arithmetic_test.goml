@@ -1,0 +1,17 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn matches_go126_for_integer_contexts_of_untyped_numeric_constants() -> () {
+    assert_matches_go("integer_constants")
+}
+
+#[test]
+fn rejects_fractional_and_non_real_integer_constants() -> () {
+    let world = go_types::new_world();
+    let target = testing::expect_some(go_types::basic_type(world, "int64"), "int64 type");
+    testing::assert(constant_value(world, target, "Float", "1/2").is_err());
+    testing::assert(constant_value(world, target, "Complex", "(2 + 1i)").is_err())
+}
