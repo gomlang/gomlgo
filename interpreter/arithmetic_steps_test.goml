@@ -87,3 +87,36 @@ fn local_arithmetic_loops_report_the_first_faulting_instruction() -> () {
 fn local_arithmetic_loops_preserve_intermediate_rounding_and_special_values() -> () {
     check_float_bits("arithmetic_round")
 }
+
+#[test]
+fn single_block_arguments_follow_go_range_and_short_circuit_rules() -> () {
+    assert_matches_go("scalar_jumps")
+}
+
+#[test]
+fn scalar_transfers_require_ready_matching_slots_and_copy_both_complex_lanes() -> () {
+    let frame = arithmetic_frame();
+    let count = frame.registers.len();
+    let wide = ScalarLayout { kind: ScalarKind::Complex, width: 128, signed: false };
+    let first = scalar_slot_code(frame.scalar, wide);
+    let second = scalar_slot_code(frame.scalar, wide);
+    frame.scalar[count] = first;
+    frame.scalar[count + 1] = second;
+    testing::assert(!transfer_scalar_register(frame, 0, 1));
+    let sign = 1.to_u64() << 63;
+    let nan = 0x7ff0000000000001.to_u64();
+    store_scalar_register_bits(frame, 0, scalar_complex_bits(frame.scalar, first, sign, nan));
+    testing::assert(transfer_scalar_register(frame, 0, 1));
+    testing::assert_eq(frame.scalar[1], sign);
+    testing::assert_eq(frame.scalar[imaginary_slot(second)], nan);
+    testing::assert_eq(frame.scalar[count + 1], second | SCALAR_READY);
+    frame.scalar[imaginary_slot(first)] = sign;
+    testing::assert_eq(frame.scalar[imaginary_slot(second)], nan);
+    frame.scalar[count] = 64.to_u64() | SCALAR_READY;
+    testing::assert(!transfer_scalar_register(frame, 0, 1));
+    frame.scalar[count + 1] = 64.to_u64() | SCALAR_FLOAT;
+    testing::assert(!transfer_scalar_register(frame, 0, 1));
+    frame.scalar[count + 1] = 64.to_u64();
+    testing::assert(transfer_scalar_register(frame, 0, 1));
+    testing::assert_eq(frame.scalar[1], sign)
+}
