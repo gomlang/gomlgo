@@ -15,76 +15,98 @@ fn type_first(kind: token::Kind) -> bool {
         || token::equal(kind, token::Kind::Lparen)
 }
 
-fn bracket_lookahead(parser: Parser) -> (bool, bool) {
-    let mut bracket_depth = 1;
-    let mut paren_depth = 0;
-    let mut brace_depth = 0;
-    let mut distance = 1;
-    loop {
-        let index = significant_index(parser, distance);
-        if index >= parser.tokens.len() {
-            return (false, false)
-        }
-        let kind = parser.tokens[index].kind;
-        match kind {
-            Lbrack => {
-                bracket_depth += 1;
-            },
-            Rbrack => {
-                bracket_depth -= 1;
-                if bracket_depth == 0 {
-                    return (false, type_first(nth(parser, distance + 1).kind))
-                }
-            },
-            Lparen => {
-                paren_depth += 1;
-            },
-            Rparen => {
-                paren_depth -= 1;
-            },
-            Lbrace => {
-                brace_depth += 1;
-            },
-            Rbrace => {
-                brace_depth -= 1;
-            },
-            Comma => if bracket_depth == 1 && paren_depth == 0 && brace_depth == 0 {
-                return (true, false)
-            },
-            Eof => return (false, false),
-            _ => (),
-        }
-        if paren_depth < 0 || brace_depth < 0 {
-            return (false, false)
-        }
-        distance += 1;
+fn contains_type_element(value: ast::Node) -> bool {
+    match value.fields {
+        ast::Fields::ParenExpr { lparen: _, x, rparen: _ } => contains_type_element(x),
+        ast::Fields::BinaryExpr { x, op_pos: _, op: _, y } => {
+            contains_type_element(x) || contains_type_element(y)
+        },
+        ast::Fields::UnaryExpr { op_pos: _, op, x: _ } => op == "~",
+        _ => match value.kind {
+            ArrayType | StructType | FuncType | InterfaceType | MapType | ChanType => true,
+            _ => false,
+        },
     }
 }
 
-fn type_parameter_list_start(parser: Parser) -> bool {
-    if !at(parser, token::Kind::Lbrack) || !token::equal(nth(parser, 1).kind, token::Kind::Ident) {
-        false
-    } else {
-        let (has_comma, _) = bracket_lookahead(parser);
-        if has_comma {
-            return true
-        }
-        let kind = nth(parser, 2).kind;
-        let pointer_element = nth(parser, 3).kind;
-        (type_first(kind) && !token::equal(kind, token::Kind::Mul)
-            && !token::equal(kind, token::Kind::Lparen))
-            || (token::equal(kind, token::Kind::Mul)
-                && (token::equal(pointer_element, token::Kind::Lbrack)
-                    || token::equal(pointer_element, token::Kind::Struct)
-                    || token::equal(pointer_element, token::Kind::Func)
-                    || token::equal(pointer_element, token::Kind::Interface)
-                    || token::equal(pointer_element, token::Kind::Map)
-                    || token::equal(pointer_element, token::Kind::Chan)
-                    || token::equal(pointer_element, token::Kind::Arrow)))
-            || token::equal(kind, token::Kind::Tilde)
-            || token::equal(kind, token::Kind::Ellipsis)
-            || token::equal(kind, token::Kind::Comma)
+fn split_type_parameter(value: ast::Node, force: bool) -> Option[(ast::Node, Option[ast::Node])] {
+    match value.fields {
+        ast::Fields::Ident(_) => Option::Some((value, Option::None)),
+        ast::Fields::BinaryExpr { x, op_pos, op, y } => {
+            if op == "*" && ast::kind_equal(x.kind, ast::Kind::Ident)
+                && (force || contains_type_element(y)) {
+                let pointer = ast::typed_node(
+                    ast::Kind::StarExpr,
+                    op_pos,
+                    y.span.end,
+                    ast::Fields::StarExpr { star: op_pos, x: y },
+                );
+                return Option::Some((x, Option::Some(pointer)))
+            }
+            if op == "|" {
+                if let Some((name, Some(left))) = split_type_parameter(
+                    x,
+                    force || contains_type_element(y),
+                ) {
+                    let union = ast::typed_node(
+                        ast::Kind::BinaryExpr,
+                        left.span.start,
+                        y.span.end,
+                        ast::Fields::BinaryExpr { x: left, op_pos, op, y },
+                    );
+                    return Option::Some((name, Option::Some(union)))
+                }
+            }
+            Option::None
+        },
+        ast::Fields::CallExpr { fun, lparen, args: Some(args), ellipsis, rparen } => {
+            if ast::kind_equal(fun.kind, ast::Kind::Ident) && args.len() == 1 && ellipsis == -1
+                && (force || contains_type_element(args[0])) {
+                let parenthesized = ast::typed_node(
+                    ast::Kind::ParenExpr,
+                    lparen,
+                    value.span.end,
+                    ast::Fields::ParenExpr { lparen, x: args[0], rparen },
+                );
+                Option::Some((fun, Option::Some(parenthesized)))
+            } else {
+                Option::None
+            }
+        },
+        _ => Option::None,
     }
+}
+
+fn parse_declared_type(parser: Parser) -> (Option[ast::Node], isize, ast::Node) {
+    let mut parameters = Option::None;
+    if at(parser, token::Kind::Lbrack) && token::equal(nth(parser, 1).kind, token::Kind::Ident) {
+        let opening = advance(parser);
+        let name = parse_ident(parser);
+        let expression = if at(parser, token::Kind::Lbrack) {
+            name
+        } else {
+            let saved_level = parser.expr_level.get();
+            parser.expr_level.set(saved_level + 1);
+            let left = parse_primary_expression(parser, name);
+            let expression = parse_binary_expression(parser, left, 1);
+            parser.expr_level.set(saved_level);
+            expression
+        };
+        let parameter = split_type_parameter(expression, at(parser, token::Kind::Comma));
+        let generic = match parameter {
+            Some((_, constraint)) => constraint.is_some() || !at(parser, token::Kind::Rbrack),
+            None => false,
+        };
+        if !generic {
+            return (Option::None, -1, close_array_length(parser, opening, Option::Some(expression)))
+        }
+        parameters = Option::Some(parse_parameter_list(parser, opening, false, parameter));
+    }
+    let assignment = match eat(parser, token::Kind::Assign) {
+        Some(value) => value.start,
+        None => -1,
+    };
+    (parameters, assignment, parse_type(parser))
 }
 
 fn parse_type_instance(parser: Parser, expression: ast::Node, embedded: bool) -> ast::Node {
@@ -219,16 +241,27 @@ fn parse_parameter_type(parser: Parser) -> ast::Node {
     }
 }
 
-fn parse_parameter(parser: Parser) -> (Option[ast::Node], Option[ast::Node]) {
-    if !at(parser, token::Kind::Ident) {
-        return (Option::None, Option::Some(parse_parameter_type(parser)))
-    }
-    let name = parse_ident(parser);
+fn parse_parameter(
+    parser: Parser,
+    initial: Option[(ast::Node, Option[ast::Node])],
+    type_parameter: bool,
+) -> (Option[ast::Node], Option[ast::Node]) {
+    let name = match initial {
+        Some((name, Some(constraint))) => return (Option::Some(name), Option::Some(constraint)),
+        Some((name, None)) => name,
+        None => if at(parser, token::Kind::Ident) {
+            parse_ident(parser)
+        } else {
+            return (Option::None, Option::Some(parse_parameter_type(parser)))
+        },
+    };
     if at(parser, token::Kind::Lbrack) {
         let (field_name, field_type) = parse_array_field_or_instance(parser, name);
         (field_name, Option::Some(field_type))
     } else if at(parser, token::Kind::Period) {
         (Option::None, Option::Some(parse_named_type(parser, name)))
+    } else if type_parameter && at(parser, token::Kind::Tilde) {
+        (Option::Some(name), Option::Some(parse_interface_term(parser, false)))
     } else if type_first(peek(parser)) || at(parser, token::Kind::Ellipsis) {
         (Option::Some(name), Option::Some(parse_parameter_type(parser)))
     } else {
@@ -245,18 +278,39 @@ fn flush_unnamed_parameters(fields: Vec[ast::Node], pending: Vec[ast::Node]) -> 
 
 fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
     let opening = expect(parser, token::Kind::Lparen);
+    parse_parameter_list(parser, opening, !result, Option::None)
+}
+
+fn parse_parameter_list(
+    parser: Parser,
+    opening: token::Token,
+    ellipsis_allowed: bool,
+    initial: Option[(ast::Node, Option[ast::Node])],
+) -> ast::Node {
+    let type_parameters = token::equal(opening.kind, token::Kind::Lbrack);
+    let closing_kind = if type_parameters {
+        token::Kind::Rbrack
+    } else {
+        token::Kind::Rparen
+    };
     let fields: Vec[ast::Node] = Vec::new();
     let mut pending: Vec[ast::Node] = Vec::new();
     let mut has_named = false;
     let mut has_ellipsis = false;
     let mut missing_name = -1;
-    while !at(parser, token::Kind::Rparen) && !eof(parser) {
-        if at(parser, token::Kind::Ident) && token::equal(nth(parser, 1).kind, token::Kind::Comma) {
+    let mut first = initial;
+    let first_offset = match initial {
+        Some((name, _)) => name.span.start,
+        None => current(parser).start,
+    };
+    while first.is_some() || (!at(parser, closing_kind) && !eof(parser)) {
+        if first.is_none() && at(parser, token::Kind::Ident)
+            && token::equal(nth(parser, 1).kind, token::Kind::Comma) {
             pending.push(ident_node(advance(parser)));
             let _ = advance(parser);
             continue
         }
-        if !type_first(peek(parser)) && !at(parser, token::Kind::Ellipsis) {
+        if first.is_none() && !type_first(peek(parser)) && !at(parser, token::Kind::Ellipsis) {
             report(parser, current(parser).start, "expected ')'");
             recover_until(
                 parser,
@@ -276,7 +330,20 @@ fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
             break
         }
         let before = cursor_position(parser);
-        let (name, parameter_type) = parse_parameter(parser);
+        let field = parse_parameter(parser, first, type_parameters);
+        first = Option::None;
+        let (name, parameter_type) = if type_parameters && at(parser, token::Kind::Or) {
+            match field {
+                (name, Some(value)) => (name, Option::Some(parse_interface_union(parser, value))),
+                (Some(value), None) => (
+                    Option::None,
+                    Option::Some(parse_interface_union(parser, value)),
+                ),
+                _ => field,
+            }
+        } else {
+            field
+        };
         if let Some(value) = name {
             pending.push(value)
         }
@@ -294,24 +361,52 @@ fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
                 fields.push(field_node(Vec::new(), Option::Some(type_value), Option::None))
             }
         }
-        if eat(parser, token::Kind::Comma).is_none() && !at(parser, token::Kind::Rparen)
-            && !eof(parser) {
+        if eat(parser, token::Kind::Comma).is_none() && !at(parser, closing_kind) && !eof(parser) {
             report(parser, current(parser).start, "missing ',' in parameter list");
             let _ = advance(parser);
         }
-        let _ = ensure_progress(parser, before, "parameter list");
-    }
-    if has_named {
-        if missing_name >= 0 {
-            report(parser, missing_name, "missing parameter name")
-        } else if !pending.is_empty() {
-            report(parser, current(parser).start, "missing parameter type")
+        if !at(parser, closing_kind) {
+            let _ = ensure_progress(parser, before, "parameter list");
         }
     }
+    if type_parameters && !has_named && missing_name >= 0 {
+        report(
+            parser,
+            first_offset,
+            if fields.len() + pending.len() == 1 {
+                "missing type parameter name or invalid array length"
+            } else {
+                "missing type parameter name"
+            },
+        )
+    } else if has_named && missing_name >= 0 {
+        report(
+            parser,
+            missing_name,
+            if type_parameters {
+                "missing type parameter name"
+            } else {
+                "missing parameter name"
+            },
+        )
+    } else if !pending.is_empty() && (type_parameters || has_named) {
+        report(
+            parser,
+            current(parser).start,
+            if type_parameters {
+                "missing type constraint"
+            } else {
+                "missing parameter type"
+            },
+        )
+    }
     flush_unnamed_parameters(fields, pending);
-    let closing = expect(parser, token::Kind::Rparen);
+    let closing = expect(parser, closing_kind);
+    if type_parameters && fields.is_empty() {
+        report(parser, closing.start, "empty type parameter list")
+    }
     let parameters = if has_ellipsis {
-        recover_ellipsis_parameters(parser, fields, !result)
+        recover_ellipsis_parameters(parser, fields, ellipsis_allowed)
     } else {
         fields
     };
@@ -379,39 +474,8 @@ fn recover_ellipsis_parameters(parser: Parser, fields: Vec[ast::Node], ellipsis_
 }
 
 fn parse_type_parameters(parser: Parser) -> Option[ast::Node] {
-    if at(parser, token::Kind::Lbrack) {
-        let opening = expect(parser, token::Kind::Lbrack);
-        let fields: Vec[ast::Node] = Vec::new();
-        while !at(parser, token::Kind::Rbrack) && !eof(parser) {
-            let before = cursor_position(parser);
-            let names: Vec[ast::Node] = Vec::from_array([parse_ident(parser)]);
-            while at(parser, token::Kind::Comma)
-                && token::equal(nth(parser, 1).kind, token::Kind::Ident) {
-                let _ = advance(parser);
-                names.push(parse_ident(parser))
-            }
-            let constraint = if at(parser, token::Kind::Ellipsis) {
-                let ellipsis = advance(parser);
-                let element = parse_type(parser);
-                report(parser, ellipsis.start, "invalid use of ...");
-                Option::Some(bad_expr(ellipsis.start, element.span.end))
-            } else if at(parser, token::Kind::Tilde) || type_first(peek(parser)) {
-                Option::Some(parse_interface_term(parser, false))
-            } else {
-                report(parser, current(parser).start, "missing type constraint");
-                Option::None
-            };
-            fields.push(field_node(names, constraint, Option::None));
-            if eat(parser, token::Kind::Comma).is_some() {} else {
-                break
-            }
-            let _ = ensure_progress(parser, before, "type parameter list");
-        }
-        let closing = expect(parser, token::Kind::Rbrack);
-        if fields.is_empty() {
-            report(parser, closing.start, "empty type parameter list")
-        }
-        Option::Some(field_list_node(opening.start, fields, closing.start))
+    if let Some(opening) = eat(parser, token::Kind::Lbrack) {
+        Option::Some(parse_parameter_list(parser, opening, false, Option::None))
     } else {
         Option::None
     }
@@ -538,7 +602,7 @@ fn parse_struct_type(parser: Parser) -> ast::Node {
 }
 
 fn parse_interface_term(parser: Parser, embedded: bool) -> ast::Node {
-    let mut left = if let Some(tilde) = eat(parser, token::Kind::Tilde) {
+    let left = if let Some(tilde) = eat(parser, token::Kind::Tilde) {
         let operand = parse_type(parser);
         ast::typed_node(
             ast::Kind::UnaryExpr,
@@ -553,6 +617,11 @@ fn parse_interface_term(parser: Parser, embedded: bool) -> ast::Node {
     } else {
         parse_type(parser)
     };
+    parse_interface_union(parser, left)
+}
+
+fn parse_interface_union(parser: Parser, first: ast::Node) -> ast::Node {
+    let mut left = first;
     while let Some(operator) = eat(parser, token::Kind::Or) {
         let right = if let Some(tilde) = eat(parser, token::Kind::Tilde) {
             let operand = parse_type(parser);

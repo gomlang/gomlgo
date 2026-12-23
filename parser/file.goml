@@ -107,16 +107,7 @@ fn parse_value_spec(parser: Parser, declaration_kind: token::Kind) -> ast::Node 
 
 fn parse_type_spec(parser: Parser) -> ast::Node {
     let name = parse_ident(parser);
-    let type_parameters = if type_parameter_list_start(parser) {
-        parse_type_parameters(parser)
-    } else {
-        Option::None
-    };
-    let assignment = match eat(parser, token::Kind::Assign) {
-        Some(value) => value.start,
-        None => -1,
-    };
-    let type_value = parse_type(parser);
+    let (type_parameters, assignment, type_value) = parse_declared_type(parser);
     declaration_node(
         parser,
         ast::Kind::TypeSpec,
