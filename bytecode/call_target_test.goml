@@ -1,0 +1,53 @@
+package bytecode;
+
+use std::fs;
+use std::path;
+use std::testing;
+
+#[test]
+fn parenthesized_static_calls_do_not_create_closures() -> () {
+    let result = lowered_fixture("call_parentheses");
+    let program = testing::expect_some(result.program, "bytecode program is missing");
+    let mut dynamic_calls = 0;
+    for block in program.functions[program.main.value].blocks {
+        for instruction in block.instructions {
+            match instruction.kind {
+                InstructionKind::Call { target: CallTarget::Dynamic(_), .. } => {
+                    dynamic_calls += 1;
+                },
+                InstructionKind::MakeClosure { .. } => testing::fail(
+                    "a parenthesized call created a closure",
+                ),
+                _ => {},
+            }
+        }
+    }
+    testing::assert_eq(dynamic_calls, 1)
+}
+
+#[test]
+fn parenthesized_panic_keeps_the_call_span() -> () {
+    let name = "call_parentheses_scheduled";
+    let result = lowered_fixture(name);
+    let program = testing::expect_some(result.program, "bytecode program is missing");
+    let source = testing::expect_ok(
+        fs::read_file_structured(path::join(execution_fixture(name), "main.go")),
+        "missing parenthesized call fixture",
+    );
+    let mut panics = 0;
+    for function in program.functions {
+        for block in function.blocks {
+            for instruction in block.instructions {
+                if let InstructionKind::Panic { .. } = instruction.kind {
+                    let location = instruction.location;
+                    testing::assert_eq(
+                        source.byte_slice(location.start, location.end),
+                        "(panic)(\"direct\")",
+                    );
+                    panics += 1;
+                }
+            }
+        }
+    }
+    testing::assert_eq(panics, 1)
+}

@@ -648,7 +648,7 @@ fn links_and_deduplicates_concrete_standard_library_generic_instances() -> () {
     testing::assert_eq(program.native_calls[1].type_argument_keys.len(), 2);
     testing::assert_eq(program.native_calls[1].type_argument_keys[0], "[]string");
     testing::assert_eq(program.native_calls[1].type_argument_keys[1], "string");
-    testing::assert_eq(native_call_instruction_count(program), 4);
+    testing::assert_eq(native_call_instruction_count(program), 5);
     let manifest = testing::expect_ok(native_manifest(program), "native manifest failed");
     testing::assert_eq(manifest.calls.len(), 2);
     testing::assert_eq(manifest.calls[0].type_argument_keys.len(), 2);

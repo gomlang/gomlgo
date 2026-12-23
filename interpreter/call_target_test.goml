@@ -1,0 +1,8 @@
+package interpreter;
+
+#[test]
+fn parenthesized_calls_and_type_conversions_match_go() -> () {
+    assert_matches_go("call_parentheses");
+    assert_matches_go("call_parentheses_scheduled");
+    assert_catalog_program_matches_go("call_parentheses_native")
+}
