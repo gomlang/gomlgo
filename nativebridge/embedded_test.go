@@ -1,10 +1,13 @@
 package nativebridge
 
 import (
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
+	"testing/iotest"
 )
 
 func TestEmbeddedFileMatching(t *testing.T) {
@@ -57,6 +60,52 @@ func TestReadEmbeddedFile(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "files", "missing", "link", "folder/raw", "escape/file", "pipe", "files/../empty", "../empty", filepath.Join(dir, "empty")} {
 		if content, err := ReadEmbeddedFile(dir, name); err == "" || content != "" {
 			t.Fatalf("unexpected read %q = %q, %q", name, content, err)
+		}
+	}
+}
+
+func TestReadEmbeddedContentsChangingSize(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		before int64
+		after  int
+	}{
+		{"empty grows", 0, 32769},
+		{"exact threshold", 32768, 32768},
+		{"grows", 32768, 98305},
+		{"shrinks", 98305, 3},
+		{"truncated", 32768, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := filepath.Join(t.TempDir(), "data")
+			file, err := os.Create(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer file.Close()
+			if err := file.Truncate(tc.before); err != nil {
+				t.Fatal(err)
+			}
+			info, err := file.Stat()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := strings.Repeat("\xff\x00\x80", (tc.after+2)/3)[:tc.after]
+			if err := os.WriteFile(name, []byte(want), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if got, message := readEmbeddedContents(file, info.Size()); message != "" || got != want {
+				t.Fatalf("got %d bytes and %q, want %d matching bytes", len(got), message, len(want))
+			}
+		})
+	}
+}
+
+func TestReadEmbeddedContentsRejectsPartialReads(t *testing.T) {
+	for _, size := range []int64{0, 32 << 10} {
+		source := io.MultiReader(strings.NewReader("partial"), iotest.ErrReader(io.ErrUnexpectedEOF))
+		if got, message := readEmbeddedContents(source, size); got != "" || message != io.ErrUnexpectedEOF.Error() {
+			t.Fatalf("size %d returned %q and %q", size, got, message)
 		}
 	}
 }
