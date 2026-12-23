@@ -325,3 +325,21 @@ fn binary_underflow_and_cancellation_retain_precision_in_later_operations() -> (
     let extreme = signed_float("1e500000000");
     testing::assert(constant_kind(constant_mul(extreme, extreme)) == ConstantKind::Unknown)
 }
+
+#[test]
+fn stored_binary_floats_preserve_the_minimum_exponent() -> () {
+    for literal in["0x.4p-2147483647", "-0x.7fp-2147483647", "0x.8p+2147483647"] {
+        let value = signed_float(literal);
+        let exact = oracle_exact(literal);
+        testing::assert_eq(constant_exact_string(value), exact);
+        let restored = testing::expect_some(
+            constant_from_exact("Float", exact),
+            "binary exponent was lost",
+        );
+        testing::assert_eq(constant_exact_string(restored), exact);
+        testing::assert(constant_equal(restored, value))
+    }
+    testing::assert(constant_from_exact("Float", "0x.8p-2147483649").is_none());
+    testing::assert(constant_from_exact("Float", "0x.8p+2147483648").is_none());
+    testing::assert(parse_float_literal("0x.8p-2147483648").is_err())
+}
