@@ -8,6 +8,8 @@ pub fn empty_world() -> World {
     World {
         types: Vec::from_array([TypeData { id: invalid, kind: TypeKind::Invalid }]),
         type_revision: Ref::new(1),
+        declaration_revision: Ref::new(1),
+        named_method_revisions: HashMap::new(),
         named_instances: HashMap::new(),
         named_instance_revisions: HashMap::new(),
         named_type_objects: Vec::from_array([-1]),
@@ -59,7 +61,7 @@ pub fn add_type(world: World, kind: TypeKind) -> TypeId {
     id
 }
 
-pub fn set_type(world: World, id: TypeId, kind: TypeKind) -> bool {
+fn replace_type(world: World, id: TypeId, kind: TypeKind) -> bool {
     if id.value >= 0 && id.value < world.types.len() {
         let object = named_type_object(kind);
         if object >= 0 && world.named_type_objects[id.value] != object {
@@ -72,6 +74,14 @@ pub fn set_type(world: World, id: TypeId, kind: TypeKind) -> bool {
     } else {
         false
     }
+}
+
+pub fn set_type(world: World, id: TypeId, kind: TypeKind) -> bool {
+    if !replace_type(world, id, kind) {
+        return false
+    }
+    world.declaration_revision.set(type_revision(world));
+    true
 }
 
 pub fn get_type(world: World, id: TypeId) -> Option[TypeData] {
@@ -248,7 +258,8 @@ pub fn set_object_type(world: World, id: ObjectId, object_type: TypeId) -> bool 
     if id.value >= 0 && id.value < world.objects.len() {
         if world.objects[id.value].type_id.value != object_type.value {
             world.objects[id.value].type_id = object_type;
-            advance_type_revision(world)
+            advance_type_revision(world);
+            world.declaration_revision.set(type_revision(world))
         }
         true
     } else {

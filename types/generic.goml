@@ -26,7 +26,7 @@ fn substitute_variables(
     arguments: Vec[TypeId],
     entries: SubstitutionEntries,
 ) -> Vec[Variable] {
-    let result: Vec[Variable] = Vec::new();
+    let result: Vec[Variable] = Vec::with_capacity(values.len());
     for value in values {
         result.push(
             Variable {
@@ -84,11 +84,15 @@ fn instantiate_method_object(
                 variadic,
             },
         }) => {
-            let signature_parameters: Vec[TypeParameter] = Vec::new();
+            let signature_parameters: Vec[TypeParameter] = Vec::with_capacity(
+                parameters.len() + receiver_type_params.len(),
+            );
             for parameter in parameters {
                 signature_parameters.push(parameter)
             }
-            let signature_arguments: Vec[TypeId] = Vec::new();
+            let signature_arguments: Vec[TypeId] = Vec::with_capacity(
+                arguments.len() + receiver_type_params.len(),
+            );
             for argument in arguments {
                 signature_arguments.push(argument)
             }
@@ -158,7 +162,7 @@ fn instantiate_method_objects(
     receiver_arguments: Vec[TypeId],
     receiver_type: TypeId,
 ) -> Vec[ObjectId] {
-    let result: Vec[ObjectId] = Vec::new();
+    let result: Vec[ObjectId] = Vec::with_capacity(methods.len());
     for method in methods {
         result.push(
             instantiate_method_object(
@@ -181,7 +185,7 @@ fn substitute_objects(
     arguments: Vec[TypeId],
     entries: SubstitutionEntries,
 ) -> Vec[ObjectId] {
-    let result: Vec[ObjectId] = Vec::new();
+    let result: Vec[ObjectId] = Vec::with_capacity(values.len());
     for value in values {
         match get_object(world, value) {
             Some(object) => result.push(
@@ -253,7 +257,7 @@ fn substitute_inner(
             },
         ),
         TypeData { id: _, kind: TypeKind::Struct { fields } } => {
-            let result: Vec[StructField] = Vec::new();
+            let result: Vec[StructField] = Vec::with_capacity(fields.len());
             for field in fields {
                 let field_type = substitute_inner(
                     world,
@@ -290,11 +294,15 @@ fn substitute_inner(
                 variadic,
             },
         } => {
-            let signature_parameters: Vec[TypeParameter] = Vec::new();
+            let signature_parameters: Vec[TypeParameter] = Vec::with_capacity(
+                parameters.len() + receiver_type_params.len(),
+            );
             for parameter in parameters {
                 signature_parameters.push(parameter)
             }
-            let signature_arguments: Vec[TypeId] = Vec::new();
+            let signature_arguments: Vec[TypeId] = Vec::with_capacity(
+                arguments.len() + receiver_type_params.len(),
+            );
             for argument in arguments {
                 signature_arguments.push(argument)
             }
@@ -399,13 +407,13 @@ fn substitute_inner(
             }
             let result = add_type(world, TypeKind::Invalid);
             let _ = entries.insert(value.value, result);
-            let result_embeddeds: Vec[TypeId] = Vec::new();
+            let result_embeddeds: Vec[TypeId] = Vec::with_capacity(embeddeds.len());
             for embedded in embeddeds {
                 result_embeddeds.push(
                     substitute_inner(world, embedded, parameters, arguments, entries),
                 )
             }
-            let _ = set_type(
+            let _ = replace_type(
                 world,
                 result,
                 TypeKind::Interface {
@@ -425,7 +433,7 @@ fn substitute_inner(
         } else {
             let result = add_type(world, TypeKind::Invalid);
             let _ = entries.insert(value.value, result);
-            let next_arguments: Vec[TypeId] = Vec::new();
+            let next_arguments: Vec[TypeId] = Vec::with_capacity(type_args.len());
             for argument in type_args {
                 next_arguments.push(
                     substitute_inner(world, argument, parameters, arguments, entries),
@@ -453,7 +461,7 @@ fn substitute_inner(
                 },
                 None => substitute_inner(world, underlying, parameters, arguments, entries),
             };
-            let _ = set_type(
+            let _ = replace_type(
                 world,
                 result,
                 TypeKind::Named {
@@ -467,7 +475,7 @@ fn substitute_inner(
             result
         },
         TypeData { id: _, kind: TypeKind::Alias { object, rhs, type_params, type_args } } => {
-            let next_arguments: Vec[TypeId] = Vec::new();
+            let next_arguments: Vec[TypeId] = Vec::with_capacity(type_args.len());
             for argument in type_args {
                 next_arguments.push(
                     substitute_inner(world, argument, parameters, arguments, entries),
@@ -484,7 +492,7 @@ fn substitute_inner(
             )
         },
         TypeData { id: _, kind: TypeKind::Union { terms } } => {
-            let result: Vec[UnionTerm] = Vec::new();
+            let result: Vec[UnionTerm] = Vec::with_capacity(terms.len());
             for term in terms {
                 result.push(
                     UnionTerm {
@@ -529,7 +537,7 @@ fn instantiate_inner(
             Option::None
         } else {
             let result = add_type(world, TypeKind::Invalid);
-            let _ = set_type(
+            let _ = replace_type(
                 world,
                 result,
                 TypeKind::Named {
@@ -551,6 +559,9 @@ fn instantiate_inner(
                     },
                 },
             );
+            if include_methods && !arguments.is_empty() {
+                world.named_method_revisions[result.value] = world.declaration_revision.get();
+            }
             Option::Some(result)
         },
         Some(TypeData { id: _, kind: TypeKind::Alias { object, rhs, type_params, type_args: _ } }) => if require_complete
@@ -614,80 +625,50 @@ pub fn instantiate_incomplete(world: World, origin: TypeId, arguments: Vec[TypeI
     instantiate_inner(world, origin, arguments, true, false)
 }
 
-fn object_name(world: World, value: ObjectId) -> string {
-    match get_object(world, value) {
-        Some(object) => object.name,
-        None => "",
-    }
-}
-
 pub fn ensure_named_instance_methods(world: World, instance: TypeId) -> () {
-    let instance_data = match type_data(world, instance) {
-        TypeData {
-            id: _,
-            kind: TypeKind::Named { object, underlying, type_params, type_args, methods },
-        } => (object, underlying, type_params, type_args, methods),
-        _ => return,
+    let TypeKind::Named { object, underlying: _, type_params, type_args, methods: _ } = type_data(
+        world,
+        instance,
+    ).kind else {
+        return;
     };
-    if instance_data.3.is_empty() {
+    if type_args.is_empty() {
         return
     }
-    let origin = match get_object(world, instance_data.0) {
-        Some(object) => object.type_id,
-        None => return,
-    };
-    let origin_data = match type_data(world, origin) {
-        TypeData {
-            id: _,
-            kind: TypeKind::Named { object: _, underlying, type_params, type_args: _, methods },
-        } => (underlying, type_params, methods),
-        _ => return,
-    };
-    let _ = set_type(
-        world,
-        instance,
-        TypeKind::Named {
-            object: instance_data.0,
-            underlying: substitute(world, origin_data.0, origin_data.1, instance_data.3),
-            type_params: instance_data.2,
-            type_args: instance_data.3,
-            methods: instance_data.4,
-        },
-    );
-    let methods = instance_data.4;
-    for method in origin_data.2 {
-        let name = object_name(world, method);
-        let mut existing_index = -1;
-        for index in 0..methods.len() {
-            if object_name(world, methods[index]) == name {
-                existing_index = index;
-            }
-        }
-        let instantiated = instantiate_method_object(
-            world,
-            method,
-            origin_data.1,
-            instance_data.3,
-            instance_data.3,
-            instance,
-        );
-        if existing_index < 0 {
-            methods.push(instantiated);
-        } else {
-            methods[existing_index] = instantiated;
+    let revision = world.declaration_revision.get();
+    if let Some(cached) = world.named_method_revisions[instance.value] {
+        if cached == revision {
+            return
         }
     }
-    let _ = set_type(
+    let Some(origin) = get_object(world, object) else {
+        return;
+    };
+    let TypeKind::Named { object: _, underlying, type_params: parameters, type_args: _, methods } = type_data(
+        world,
+        origin.type_id,
+    ).kind else {
+        return;
+    };
+    let _ = replace_type(
         world,
         instance,
         TypeKind::Named {
-            object: instance_data.0,
-            underlying: substitute(world, origin_data.0, origin_data.1, instance_data.3),
-            type_params: instance_data.2,
-            type_args: instance_data.3,
-            methods,
+            object,
+            underlying: substitute(world, underlying, parameters, type_args),
+            type_params,
+            type_args,
+            methods: instantiate_method_objects(
+                world,
+                methods,
+                parameters,
+                type_args,
+                type_args,
+                instance,
+            ),
         },
     );
+    world.named_method_revisions[instance.value] = revision;
 }
 
 fn incomplete_type_parameters(world: World, values: Vec[TypeParameter]) -> bool {
