@@ -218,3 +218,82 @@ fn streamed_tokens_preserve_long_lookahead_and_buffer_reuse() -> () {
         json::encode(ast::to_json(testing::expect_some(expected.root, "missing eager AST"))),
     );
 }
+
+fn attached_text(value: ast::Node, field: string) -> string {
+    let group = testing::expect_some(ast::get_node(value, field), "missing " + field);
+    let comments = ast::get_nodes(group, "list");
+    testing::assert_eq(comments.len(), 1);
+    ast::get_string(comments[0], "text").unwrap_or("")
+}
+
+#[test]
+fn binds_comments_to_imports_and_nested_members_only() -> () {
+    let file = assert_valid_file(
+        "// Package p.\r\npackage p\r\nimport (\r\n// Alias\r\nx \"example/p\" // Imported\r\n)\r\n"
+            + "// T\ntype T struct {\n// Field\nX int; // Trailing\n}\n"
+            + "type I interface {\n// Method\nF(\n// Parameter\nn int,\n) // Signature\n}\n"
+            + "// Function\nfunc F() {\n// Local\nvar x = 1 /* Line\ncontinued */\n}\n",
+    );
+    testing::assert_eq(attached_text(file, "doc"), "// Package p.");
+    let declarations = ast::get_nodes(file, "decls");
+    let imported = ast::get_nodes(file, "imports")[0];
+    let spec = ast::get_nodes(declarations[0], "specs")[0];
+    for value in[imported, spec] {
+        testing::assert_eq(attached_text(value, "doc"), "// Alias");
+        testing::assert_eq(attached_text(value, "comment"), "// Imported");
+    }
+    testing::assert_eq(attached_text(declarations[1], "doc"), "// T");
+    let structure = testing::expect_some(
+        ast::get_node(ast::get_nodes(declarations[1], "specs")[0], "type"),
+        "missing struct",
+    );
+    let fields = testing::expect_some(ast::get_node(structure, "fields"), "missing fields");
+    let field = ast::get_nodes(fields, "list")[0];
+    testing::assert_eq(attached_text(field, "doc"), "// Field");
+    testing::assert_eq(attached_text(field, "comment"), "// Trailing");
+    let interface_type = testing::expect_some(
+        ast::get_node(ast::get_nodes(declarations[2], "specs")[0], "type"),
+        "missing interface",
+    );
+    let methods = testing::expect_some(ast::get_node(interface_type, "methods"), "missing methods");
+    let method = ast::get_nodes(methods, "list")[0];
+    testing::assert_eq(attached_text(method, "doc"), "// Method");
+    testing::assert_eq(attached_text(method, "comment"), "// Signature");
+    let signature = testing::expect_some(ast::get_node(method, "type"), "missing signature");
+    let parameters = testing::expect_some(ast::get_node(signature, "params"), "missing params");
+    testing::assert(ast::get_node(ast::get_nodes(parameters, "list")[0], "doc").is_none());
+    testing::assert_eq(attached_text(declarations[3], "doc"), "// Function");
+    let body = testing::expect_some(ast::get_node(declarations[3], "body"), "missing body");
+    let local = testing::expect_some(
+        ast::get_node(ast::get_nodes(body, "list")[0], "decl"),
+        "missing local",
+    );
+    testing::assert_eq(attached_text(local, "doc"), "// Local");
+    testing::assert_eq(
+        attached_text(ast::get_nodes(local, "specs")[0], "comment"),
+        "/* Line\ncontinued */",
+    )
+}
+
+#[test]
+fn preserves_detached_groups_and_expression_comment_mode() -> () {
+    let file = assert_valid_file(
+        "// Detached\n\npackage p\nvar (\n// First\n// Second\nA = 1 /* one */ /* two */\n\n// Detached\n\nB = 2\n)\n",
+    );
+    testing::assert(ast::get_node(file, "doc").is_none());
+    let groups = ast::get_nodes(file, "comments");
+    testing::assert_eq(groups.len(), 4);
+    let specs = ast::get_nodes(ast::get_nodes(file, "decls")[0], "specs");
+    let leading = testing::expect_some(ast::get_node(specs[0], "doc"), "missing leading");
+    let trailing = testing::expect_some(ast::get_node(specs[0], "comment"), "missing trailing");
+    testing::assert_eq(ast::get_nodes(leading, "list").len(), 2);
+    testing::assert_eq(ast::get_nodes(trailing, "list").len(), 2);
+    testing::assert(ast::get_node(specs[1], "doc").is_none());
+    let expression = parse_expr("struct {\n// Field\nX int // Line\n}");
+    testing::assert(expression.diagnostics.is_empty());
+    let structure = testing::expect_some(expression.root, "missing expression");
+    let fields = testing::expect_some(ast::get_node(structure, "fields"), "missing fields");
+    let field = ast::get_nodes(fields, "list")[0];
+    testing::assert(ast::get_node(field, "doc").is_none());
+    testing::assert(ast::get_node(field, "comment").is_none())
+}
