@@ -172,6 +172,7 @@ pub fn constant_add(left: ConstValue, right: ConstValue) -> ConstValue {
 pub fn constant_sub(left: ConstValue, right: ConstValue) -> ConstValue {
     match (left, right) {
         (ConstValue::Int(left), ConstValue::Int(right)) => ConstValue::Int(integer_sub(left, right)),
+        (ConstValue::Rat(left), ConstValue::Rat(right)) => real_result(rational_sub(left, right)),
         _ => constant_add(left, constant_neg(right)),
     }
 }

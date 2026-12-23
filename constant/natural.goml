@@ -428,7 +428,7 @@ pub fn natural_div_rem_small(value: Natural, denominator: u32) -> Result[(Natura
     Result::Ok((normalized(result), remainder.to_u32()))
 }
 
-fn gcd_word(left: u64, right: u64) -> Natural {
+fn gcd_word(left: u64, right: u64) -> u64 {
     let mut a = left;
     let mut b = right;
     while b != 0.to_u64() {
@@ -436,7 +436,7 @@ fn gcd_word(left: u64, right: u64) -> Natural {
         a = b;
         b = remainder;
     }
-    natural_from_uint64(a)
+    a
 }
 
 fn trailing_zero_bits(value: Natural) -> isize {
@@ -471,7 +471,7 @@ fn gcd_limb(value: Natural, limb: u32) -> Natural {
         index -= 1;
         remainder = ((remainder << 32) | value.limbs[index].to_u64()) % limb.to_u64();
     }
-    gcd_word(limb.to_u64(), remainder)
+    natural_from_uint64(gcd_word(limb.to_u64(), remainder))
 }
 
 fn odd_gcd(left: Natural, right: Natural) -> Natural {
@@ -479,7 +479,7 @@ fn odd_gcd(left: Natural, right: Natural) -> Natural {
     let mut b = right;
     loop {
         if a.limbs.len() <= 2 && b.limbs.len() <= 2 {
-            return gcd_word(natural_low64(a), natural_low64(b))
+            return natural_from_uint64(gcd_word(natural_low64(a), natural_low64(b)))
         }
         let order = natural_compare(a, b);
         if order == 0 {
@@ -509,7 +509,7 @@ fn odd_gcd(left: Natural, right: Natural) -> Natural {
 
 pub fn natural_gcd(left: Natural, right: Natural) -> Natural {
     if left.limbs.len() <= 2 && right.limbs.len() <= 2 {
-        return gcd_word(natural_low64(left), natural_low64(right))
+        return natural_from_uint64(gcd_word(natural_low64(left), natural_low64(right)))
     }
     if natural_is_zero(right) {
         return natural_copy(left)

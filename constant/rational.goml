@@ -1,8 +1,23 @@
 package constant;
 
+use std::math::bits;
+
 pub struct BigRat {
     pub numerator: BigInt,
     pub denominator: Natural,
+}
+
+fn is_limb_fraction(value: BigRat) -> bool {
+    value.numerator.magnitude.limbs.len() <= 1 && value.denominator.limbs.len() == 1
+        && value.denominator.limbs[0] != 0.to_u32()
+}
+
+fn rational_from_words(sign: isize, numerator: u64, denominator: u64) -> BigRat {
+    let divisor = gcd_word(numerator, denominator);
+    BigRat {
+        numerator: integer_from_parts(sign, natural_from_uint64(numerator / divisor)),
+        denominator: natural_from_uint64(denominator / divisor),
+    }
 }
 
 pub fn rational_new(numerator: BigInt, denominator: Natural) -> Result[BigRat, string] {
@@ -13,6 +28,15 @@ pub fn rational_new(numerator: BigInt, denominator: Natural) -> Result[BigRat, s
     }
     if natural_is_one(denominator) {
         return Result::Ok(rational_from_integer(numerator))
+    }
+    if numerator.magnitude.limbs.len() <= 2 && denominator.limbs.len() <= 2 {
+        return Result::Ok(
+            rational_from_words(
+                numerator.sign,
+                natural_low64(numerator.magnitude),
+                natural_low64(denominator),
+            ),
+        )
     }
     let divisor = natural_gcd(numerator.magnitude, denominator);
     if natural_is_one(divisor) {
@@ -43,9 +67,26 @@ pub fn rational_neg(value: BigRat) -> BigRat {
 }
 
 pub fn rational_add(left: BigRat, right: BigRat) -> BigRat {
+    if is_limb_fraction(left) && is_limb_fraction(right) {
+        let left_denominator = left.denominator.limbs[0].to_u64();
+        let right_denominator = right.denominator.limbs[0].to_u64();
+        let denominator = left_denominator * right_denominator;
+        let x = natural_low64(left.numerator.magnitude) * right_denominator;
+        let y = natural_low64(right.numerator.magnitude) * left_denominator;
+        if left.numerator.sign == right.numerator.sign {
+            let (sum, carry) = bits::add64(x, y, false);
+            if !carry {
+                return rational_from_words(left.numerator.sign, sum, denominator)
+            }
+        } else if x >= y {
+            return rational_from_words(left.numerator.sign, x - y, denominator)
+        } else {
+            return rational_from_words(right.numerator.sign, y - x, denominator)
+        }
+    }
     if natural_compare(left.denominator, right.denominator) == 0 {
-        return rational_new(integer_add(left.numerator, right.numerator), left.denominator).unwrap_or(
-            rational_zero(),
+        return rational_new(integer_add(left.numerator, right.numerator), left.denominator).unwrap_or_else(
+            |_| rational_zero(),
         )
     }
     let left_scaled = integer_mul(left.numerator, integer_from_parts(1, right.denominator));
@@ -53,34 +94,66 @@ pub fn rational_add(left: BigRat, right: BigRat) -> BigRat {
     rational_new(
         integer_add(left_scaled, right_scaled),
         natural_mul(left.denominator, right.denominator),
-    ).unwrap_or(rational_zero())
+    ).unwrap_or_else(|_| rational_zero())
 }
 
 pub fn rational_sub(left: BigRat, right: BigRat) -> BigRat {
-    rational_add(left, rational_neg(right))
+    rational_add(
+        left,
+        BigRat {
+            numerator: BigInt { sign: -right.numerator.sign, magnitude: right.numerator.magnitude },
+            denominator: right.denominator,
+        },
+    )
 }
 
-pub fn rational_mul(left: BigRat, right: BigRat) -> BigRat {
+fn rational_product(left: BigRat, right: BigRat) -> Result[BigRat, string] {
+    if is_limb_fraction(left) && is_limb_fraction(right) {
+        return Result::Ok(
+            rational_from_words(
+                left.numerator.sign * right.numerator.sign,
+                natural_low64(left.numerator.magnitude) * natural_low64(right.numerator.magnitude),
+                left.denominator.limbs[0].to_u64() * right.denominator.limbs[0].to_u64(),
+            ),
+        )
+    }
     rational_new(
         integer_mul(left.numerator, right.numerator),
         natural_mul(left.denominator, right.denominator),
-    ).unwrap_or(rational_zero())
+    )
+}
+
+pub fn rational_mul(left: BigRat, right: BigRat) -> BigRat {
+    rational_product(left, right).unwrap_or_else(|_| rational_zero())
 }
 
 pub fn rational_div(left: BigRat, right: BigRat) -> Result[BigRat, string] {
     if right.numerator.sign == 0 {
         return Result::Err("division by zero")
     }
-    let sign = left.numerator.sign * right.numerator.sign;
-    let magnitude = natural_mul(left.numerator.magnitude, right.denominator);
-    let denominator = natural_mul(left.denominator, right.numerator.magnitude);
-    rational_new(integer_from_parts(sign, magnitude), denominator)
+    rational_product(
+        left,
+        BigRat {
+            numerator: BigInt { sign: right.numerator.sign, magnitude: right.denominator },
+            denominator: right.numerator.magnitude,
+        },
+    )
 }
 
 pub fn rational_compare(left: BigRat, right: BigRat) -> isize {
     if left.numerator.sign != right.numerator.sign || left.numerator.sign == 0
         || natural_compare(left.denominator, right.denominator) == 0 {
         return integer_compare(left.numerator, right.numerator)
+    }
+    if is_limb_fraction(left) && is_limb_fraction(right) {
+        let x = natural_low64(left.numerator.magnitude) * right.denominator.limbs[0].to_u64();
+        let y = natural_low64(right.numerator.magnitude) * left.denominator.limbs[0].to_u64();
+        if x > y {
+            return left.numerator.sign
+        } else if x < y {
+            return -left.numerator.sign
+        }
+        return 0
     }
     integer_compare(
         integer_mul(left.numerator, integer_from_parts(1, right.denominator)),
