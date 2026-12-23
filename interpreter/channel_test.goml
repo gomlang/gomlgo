@@ -68,3 +68,28 @@ fn grows_channel_storage_on_demand_and_checks_the_amd64_limit() -> () {
         new_channel_value(world, word, integer_value(1.to_u64() << 61, 64, false)).is_err(),
     )
 }
+
+#[test]
+fn counts_zero_sized_channel_elements_without_storing_each_send() -> () {
+    let world = go_types::new_world();
+    let element = go_types::add_type(world, go_types::TypeKind::Struct { fields: Vec::new() });
+    let channel = testing::expect_ok(
+        new_channel_value(world, element, integer_value(4096.to_u64(), 64, false)),
+        "valid channel capacity rejected",
+    );
+    let value = local_aggregate(element, Vec::new());
+    for _ in 0..4096 {
+        testing::expect_ok(channel_buffer_send(channel, value), "send");
+    }
+    testing::assert_eq(channel_length(channel), 4096);
+    testing::assert_eq(channel.values.len(), 1);
+    testing::assert(channel_buffer_send(channel, value).is_err());
+    testing::assert_eq(channel_length(channel), 4096);
+    testing::expect_ok(channel_close(channel), "close");
+    for _ in 0..4096 {
+        testing::expect_ok(channel_buffer_receive(channel), "receive");
+    }
+    testing::assert_eq(channel_length(channel), 0);
+    testing::assert_eq(channel.values.len(), 0);
+    testing::assert(channel_buffer_receive(channel).is_err())
+}
