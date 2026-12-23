@@ -149,7 +149,7 @@ fn parse_block_statement(parser: Parser) -> ast::Node {
     let left = expect(parser, token::Kind::Lbrace);
     let statements = parse_statement_list(parser, false);
     let right = expect(parser, token::Kind::Rbrace);
-    block_node(left.start, statements, right.start)
+    block_node(left.start, optional_nodes(statements), right.start)
 }
 
 fn skip_block_statement(parser: Parser) -> ast::Node {
@@ -194,7 +194,7 @@ fn skip_block_statement(parser: Parser) -> ast::Node {
     if right < 0 {
         report(parser, current(parser).start, "expected '}', found 'EOF'")
     }
-    block_node(left.start, Vec::new(), right)
+    block_node(left.start, Option::None, right)
 }
 
 fn parse_go_or_defer(parser: Parser, deferred: bool) -> ast::Node {
@@ -259,14 +259,7 @@ fn parse_return_statement(parser: Parser) -> ast::Node {
         ast::Kind::ReturnStmt,
         keyword.start,
         end,
-        ast::Fields::ReturnStmt {
-            return_pos: keyword.start,
-            results: if results.is_empty() {
-                Option::None
-            } else {
-                Option::Some(results)
-            },
-        },
+        ast::Fields::ReturnStmt { return_pos: keyword.start, results: optional_nodes(results) },
     )
 }
 
@@ -418,17 +411,9 @@ fn parse_case_clause(parser: Parser) -> ast::Node {
         end,
         ast::Fields::CaseClause {
             case_pos: keyword.start,
-            list: if expressions.is_empty() {
-                Option::None
-            } else {
-                Option::Some(expressions)
-            },
+            list: optional_nodes(expressions),
             colon: colon.start,
-            body: if body.is_empty() {
-                Option::None
-            } else {
-                Option::Some(body)
-            },
+            body: optional_nodes(body),
         },
     )
 }
@@ -490,7 +475,7 @@ fn parse_switch_statement(parser: Parser) -> ast::Node {
         }
     }
     let right = expect(parser, token::Kind::Rbrace);
-    let body = block_node(left.start, clauses, right.start);
+    let body = block_node(left.start, optional_nodes(clauses), right.start);
     let type_switch = match tag_or_guard {
         Some(value) => is_type_switch_guard(parser, value),
         None => false,
@@ -550,11 +535,7 @@ fn parse_comm_clause(parser: Parser) -> ast::Node {
             case_pos: keyword.start,
             comm: communication,
             colon: colon.start,
-            body: if body.is_empty() {
-                Option::None
-            } else {
-                Option::Some(body)
-            },
+            body: optional_nodes(body),
         },
     )
 }
@@ -572,7 +553,7 @@ fn parse_select_statement(parser: Parser) -> ast::Node {
         }
     }
     let right = expect(parser, token::Kind::Rbrace);
-    let body = block_node(left.start, clauses, right.start);
+    let body = block_node(left.start, optional_nodes(clauses), right.start);
     ast::typed_node(
         ast::Kind::SelectStmt,
         keyword.start,

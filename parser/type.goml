@@ -276,7 +276,7 @@ fn parse_parameter(
 
 fn flush_unnamed_parameters(fields: Vec[ast::Node], pending: Vec[ast::Node]) -> () {
     for name in pending {
-        fields.push(field_node(Vec::new(), Option::Some(name), Option::None))
+        fields.push(field_node(Option::None, name, Option::None))
     }
     pending.clear()
 }
@@ -284,7 +284,7 @@ fn flush_unnamed_parameters(fields: Vec[ast::Node], pending: Vec[ast::Node]) -> 
 fn parse_parameters(parser: Parser, result: bool) -> ast::Node {
     let opening = expect(parser, token::Kind::Lparen);
     if let Some(closing) = eat(parser, token::Kind::Rparen) {
-        field_list_node(opening.start, Vec::new(), closing.start)
+        field_list_node(opening.start, Option::None, closing.start)
     } else {
         parse_parameter_list(parser, opening, !result, Option::None)
     }
@@ -351,7 +351,7 @@ fn parse_parameter_list(
         } else {
             has_ellipsis = has_ellipsis || ast::kind_equal(type_value.kind, ast::Kind::Ellipsis);
             if named {
-                fields.push(field_node(pending, Option::Some(type_value), Option::None));
+                fields.push(field_node(Option::Some(pending), type_value, Option::None));
                 pending = Vec::new();
                 has_named = true;
             } else {
@@ -359,7 +359,7 @@ fn parse_parameter_list(
                     missing_name = type_value.span.start;
                 }
                 flush_unnamed_parameters(fields, pending);
-                fields.push(field_node(Vec::new(), Option::Some(type_value), Option::None))
+                fields.push(field_node(Option::None, type_value, Option::None))
             }
         }
         if eat(parser, token::Kind::Comma).is_none() && !at(parser, closing_kind) && !eof(parser) {
@@ -411,7 +411,7 @@ fn parse_parameter_list(
     } else {
         fields
     };
-    field_list_node(opening.start, parameters, closing.start)
+    field_list_node(opening.start, optional_nodes(parameters), closing.start)
 }
 
 fn recover_ellipsis_parameters(parser: Parser, fields: Vec[ast::Node], ellipsis_allowed: bool) -> Vec[
@@ -447,8 +447,8 @@ fn recover_ellipsis_parameters(parser: Parser, fields: Vec[ast::Node], ellipsis_
                             };
                             recovered_fields.push(
                                 field_node(
-                                    Vec::from_array([names[name_index]]),
-                                    Option::Some(recovered_type),
+                                    Option::Some(Vec::from_array([names[name_index]])),
+                                    recovered_type,
                                     ast::get_node(field, "tag"),
                                 ),
                             )
@@ -456,8 +456,8 @@ fn recover_ellipsis_parameters(parser: Parser, fields: Vec[ast::Node], ellipsis_
                     } else {
                         recovered_fields.push(
                             field_node(
-                                names,
-                                Option::Some(bad_expr(type_value.span.start, type_value.span.end)),
+                                optional_nodes(names),
+                                bad_expr(type_value.span.start, type_value.span.end),
                                 ast::get_node(field, "tag"),
                             ),
                         )
@@ -491,7 +491,7 @@ fn parse_signature(parser: Parser, function_position: isize, type_parameters: Op
         Option::Some(
             field_list_node(
                 -1,
-                Vec::from_array([field_node(Vec::new(), Option::Some(result_type), Option::None)]),
+                Option::Some(Vec::from_array([field_node(Option::None, result_type, Option::None)])),
                 -1,
             ),
         )
@@ -530,38 +530,38 @@ fn parse_func_type(parser: Parser) -> ast::Node {
 }
 
 fn parse_struct_field(parser: Parser) -> ast::Node {
-    let names: Vec[ast::Node] = Vec::new();
-    let mut type_value: Option[ast::Node] = Option::None;
-    if at(parser, token::Kind::Mul) {
+    let (names, type_value) = if at(parser, token::Kind::Mul) {
         let element = nth(parser, 1);
         if token::equal(element.kind, token::Kind::Lparen) {
             report(parser, element.start, "cannot parenthesize embedded type")
         } else if !token::equal(element.kind, token::Kind::Ident) {
             report(parser, element.start, "expected identifier")
-        }
-        type_value = Option::Some(parse_pointer_type(parser));
+        };
+        (Option::None, parse_pointer_type(parser))
     } else if at(parser, token::Kind::Lparen) {
         report(parser, current(parser).start, "cannot parenthesize embedded type");
-        type_value = Option::Some(parse_type(parser));
+        (Option::None, parse_type(parser))
     } else {
         let first = parse_ident(parser);
         if at(parser, token::Kind::Lbrack) {
             let (named, field_type) = parse_array_field_or_instance(parser, first);
-            if named {
-                names.push(first)
-            }
-            type_value = Option::Some(field_type);
+            let names = if named {
+                Option::Some(Vec::from_array([first]))
+            } else {
+                Option::None
+            };
+            (names, field_type)
         } else if at(parser, token::Kind::Comma) || type_first(peek(parser)) {
-            names.push(first);
+            let names = Vec::from_array([first]);
             while eat(parser, token::Kind::Comma).is_some() {
                 names.push(parse_ident(parser))
-            }
-            type_value = Option::Some(parse_type(parser));
+            };
+            (Option::Some(names), parse_type(parser))
         } else {
-            type_value = Option::Some(parse_named_type(parser, first));
+            (Option::None, parse_named_type(parser, first))
         }
-    }
-    let tag = if literal_first(peek(parser)) && at(parser, token::Kind::String) {
+    };
+    let tag = if at(parser, token::Kind::String) {
         Option::Some(basic_lit_node(advance(parser)))
     } else {
         Option::None
@@ -589,7 +589,7 @@ fn parse_struct_type(parser: Parser) -> ast::Node {
         let _ = ensure_progress(parser, before, "struct fields");
     }
     let right = expect(parser, token::Kind::Rbrace);
-    let field_list = field_list_node(left.start, fields, right.start);
+    let field_list = field_list_node(left.start, optional_nodes(fields), right.start);
     ast::typed_node(
         ast::Kind::StructType,
         keyword.start,
@@ -680,18 +680,14 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
             methods.push(
                 with_comments(
                     parser,
-                    field_node(Vec::from_array([name]), Option::Some(signature), Option::None),
+                    field_node(Option::Some(Vec::from_array([name])), signature, Option::None),
                 ),
             )
         } else if at(parser, token::Kind::Tilde) || type_first(peek(parser)) {
             methods.push(
                 with_comments(
                     parser,
-                    field_node(
-                        Vec::new(),
-                        Option::Some(parse_interface_term(parser, true)),
-                        Option::None,
-                    ),
+                    field_node(Option::None, parse_interface_term(parser, true), Option::None),
                 ),
             )
         } else {
@@ -703,7 +699,7 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
         let _ = ensure_progress(parser, before, "interface methods");
     }
     let right = expect(parser, token::Kind::Rbrace);
-    let field_list = field_list_node(left.start, methods, right.start);
+    let field_list = field_list_node(left.start, optional_nodes(methods), right.start);
     ast::typed_node(
         ast::Kind::InterfaceType,
         keyword.start,
