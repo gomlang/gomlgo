@@ -219,6 +219,8 @@ struct CheckState {
     pending_type_indices: HashMap[isize, isize],
     active_type_objects: Vec[go_types::ObjectId],
     deferred_type_validations: Vec[go_types::TypeId],
+    deferred_map_keys: Vec[syntax::NodeId],
+    checked_map_keys: collections::BitSet,
     invalid_type_objects: Vec[go_types::ObjectId],
     deferred_direct_type_cycles: Vec[go_types::ObjectId],
     deferred_type_value_cycles: Vec[TypeValueCycle],
@@ -2083,25 +2085,39 @@ fn check_direct_named_type_cycles(state: CheckState) -> () {
     }
 }
 
+fn check_map_key(state: CheckState, key: syntax::NodeId) -> () {
+    if !state.checked_map_keys.insert(key.value) {
+        return
+    }
+    match recorded_type_fact(state, key) {
+        Some(fact) => if !go_types::comparable(state.world, fact.type_id) {
+            diagnostic(
+                state,
+                key,
+                "invalid map key type " + diagnostic_type_string(state, fact.type_id)
+                    + if go_types::is_type_parameter(state.world, fact.type_id) {
+                        " (missing comparable constraint)"
+                    } else {
+                        ""
+                    },
+                false,
+            )
+        },
+        None => {},
+    }
+}
+
+fn check_pending_map_keys(state: CheckState, start: isize) -> () {
+    for index in start..state.deferred_map_keys.len() {
+        check_map_key(state, state.deferred_map_keys[index])
+    }
+    state.deferred_map_keys.truncate(start)
+}
+
 fn check_map_keys_in_type_node(state: CheckState, node: syntax::NodeId) -> () {
     match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::MapType { map_pos: _, key, value }) => {
-            match recorded_type_fact(state, key) {
-                Some(fact) => if !go_types::comparable(state.world, fact.type_id) {
-                    diagnostic(
-                        state,
-                        key,
-                        "invalid map key type " + diagnostic_type_string(state, fact.type_id)
-                            + if go_types::is_type_parameter(state.world, fact.type_id) {
-                                " (missing comparable constraint)"
-                            } else {
-                                ""
-                            },
-                        false,
-                    )
-                },
-                None => {},
-            }
+            check_map_key(state, key);
             check_map_keys_in_type_node(state, key);
             check_map_keys_in_type_node(state, value)
         },
@@ -3967,6 +3983,9 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                 resolve_type(state, scope, value),
             );
             state.type_cycle_depth -= 1;
+            if key_type.value != state.world.invalid.value {
+                state.deferred_map_keys.push(key)
+            }
             let result = go_types::add_type(
                 state.world,
                 go_types::TypeKind::Map { key: key_type, value: value_type },
@@ -6000,7 +6019,8 @@ fn check_deferred_function_body_early(
     state.deferred_function_bodies[deferred_index].diagnostics = captured;
 }
 
-fn check_deferred_function_bodies(state: CheckState) -> () {
+fn check_deferred_function_bodies(state: CheckState, type_map_count: isize) -> () {
+    let mut map_index = type_map_count;
     loop {
         let Some(selected) = pop_deferred_function_body(state) else {
             return
@@ -6010,6 +6030,11 @@ fn check_deferred_function_bodies(state: CheckState) -> () {
         }
         state.deferred_function_bodies[selected].emitted = true;
         let deferred = state.deferred_function_bodies[selected];
+        while map_index < state.deferred_map_keys.len()
+            && node_start(state, state.deferred_map_keys[map_index]) < deferred.start {
+            check_map_key(state, state.deferred_map_keys[map_index]);
+            map_index += 1;
+        }
         if deferred.body_checked {
             for diagnostic in deferred.diagnostics {
                 state.diagnostics.push(diagnostic)
@@ -6272,6 +6297,8 @@ pub fn check_package_with_requested_names(
         pending_type_indices: HashMap::new(),
         active_type_objects: Vec::new(),
         deferred_type_validations: Vec::new(),
+        deferred_map_keys: Vec::new(),
+        checked_map_keys: collections::BitSet::new(),
         invalid_type_objects: Vec::new(),
         deferred_direct_type_cycles: Vec::new(),
         deferred_type_value_cycles: Vec::new(),
@@ -6427,6 +6454,7 @@ pub fn check_package_with_requested_names(
                 remaining_alias_diagnostics.push(value)
             }
         }
+        let type_map_count = state.deferred_map_keys.len();
         let declaration_diagnostic_start = state.diagnostics.len();
         for index in 0..state.syntax.files.len() {
             check_file_declarations(state, index)
@@ -6463,6 +6491,9 @@ pub fn check_package_with_requested_names(
         check_deferred_instance_counts(state);
         let late_soft_diagnostic_start = state.diagnostics.len();
         check_deferred_type_validations(state);
+        for index in 0..type_map_count {
+            check_map_key(state, state.deferred_map_keys[index])
+        }
         check_field_method_collisions(state);
         let receiver_validation_diagnostic_start = state.diagnostics.len();
         check_receiver_validations(state);
@@ -6519,8 +6550,9 @@ pub fn check_package_with_requested_names(
             for index in 0..state.syntax.files.len() {
                 check_file_function_bodies(state, index)
             }
-            check_deferred_function_bodies(state)
+            check_deferred_function_bodies(state, type_map_count)
         }
+        check_pending_map_keys(state, 0);
         let body_diagnostics = take_diagnostics_from(state, body_diagnostic_start);
         let mut deferred_index = 0;
         for value in body_diagnostics {

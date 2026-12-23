@@ -3519,7 +3519,8 @@ fn check_statement(
     node: syntax::NodeId,
     signature: go_types::TypeId,
 ) -> bool {
-    match syntax::get_kind(state.syntax.arena, node) {
+    let map_start = state.deferred_map_keys.len();
+    let terminating = match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::EmptyStmt { semicolon: _, implicit: _ }) => false,
         Some(syntax::SyntaxKind::ExprStmt { expression }) => {
             let operand = check_expression(state, scope, expression);
@@ -3731,7 +3732,11 @@ fn check_statement(
             false
         },
         None => false,
+    };
+    if state.deferred_map_keys.len() > map_start {
+        check_pending_map_keys(state, map_start)
     }
+    terminating
 }
 
 fn local_object_used(state: CheckState, object: go_types::ObjectId) -> bool {
