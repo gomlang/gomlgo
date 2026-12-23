@@ -132,6 +132,9 @@ extern fn append_native_channel_send_value(
     value: HostValueRef,
 ) -> bool;
 
+#[go_ffi("gomlgo/nativebridge", "ChannelInvocationCanWake")]
+extern fn native_channel_invocation_can_wake(invocation: HostValueRef) -> bool;
+
 #[go_ffi("gomlgo/nativebridge", "ChannelInvocationSendsTo")]
 extern fn native_channel_invocation_sends_to(invocation: HostValueRef, channel: HostValueRef) -> bool;
 

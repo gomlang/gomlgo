@@ -224,6 +224,19 @@ func ChannelInvocationAppendSend(invocationValue any, channelValue any, sendValu
 	return true
 }
 
+func ChannelInvocationCanWake(value any) bool {
+	invocation, ok := channelInvocationValue(value)
+	if !ok {
+		return false
+	}
+	for _, item := range invocation.cases {
+		if item.Dir == reflect.SelectDefault || !item.Chan.IsNil() {
+			return true
+		}
+	}
+	return false
+}
+
 func ChannelInvocationSendsTo(invocationValue any, channelValue any) bool {
 	invocation, ok := channelInvocationValue(invocationValue)
 	channel, valid := reflectedValue(channelValue)

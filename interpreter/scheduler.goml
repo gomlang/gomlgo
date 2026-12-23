@@ -1062,8 +1062,13 @@ fn poll_scheduled_native(scheduler: Scheduler) -> Result[Option[InvocationOutcom
 
 fn has_scheduled_native(scheduler: Scheduler) -> bool {
     for goroutine in scheduler.goroutines {
-        if goroutine.native.get().is_some() || goroutine.native_channel.get().is_some() {
+        if goroutine.native.get().is_some() {
             return true
+        }
+        if let Some(pending) = goroutine.native_channel.get() {
+            if native_channel_invocation_can_wake(pending.invocation.value) {
+                return true
+            }
         }
     }
     false
