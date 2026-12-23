@@ -1,0 +1,6 @@
+package interpreter;
+
+#[test]
+fn keeps_arbitrary_bytes_in_strings_and_decodes_invalid_runes_one_byte_at_a_time() -> () {
+    assert_matches_go("raw_strings")
+}
