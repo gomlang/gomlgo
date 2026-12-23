@@ -39,7 +39,7 @@ fn literal_digit(value: byte, radix: isize) -> Option[isize] {
     }
 }
 
-fn parse_exponent(value: string) -> Result[isize, string] {
+fn parse_exponent(value: string, minimum: isize) -> Result[isize, string] {
     if value == "" {
         return Result::Err("missing exponent")
     }
@@ -54,10 +54,15 @@ fn parse_exponent(value: string) -> Result[isize, string] {
     if index >= value.byte_len() {
         return Result::Err("missing exponent")
     }
+    let limit = if sign < 0 {
+        -minimum
+    } else {
+        LITERAL_EXPONENT_LIMIT
+    };
     let mut result = 0;
     while index < value.byte_len() {
         let digit = literal_digit(value.byte_get(index), 10).ok_or("invalid exponent")?;
-        if result > LITERAL_EXPONENT_LIMIT / 10 || result * 10 + digit > LITERAL_EXPONENT_LIMIT {
+        if result > limit / 10 || result * 10 + digit > limit {
             return Result::Err("exponent is too large")
         }
         result = result * 10 + digit;
@@ -132,7 +137,10 @@ pub fn parse_integer_literal(value: string) -> Result[ConstValue, string] {
     }
 }
 
-pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
+fn parse_float_parts(value: string, minimum_exponent: isize) -> Result[
+    (Natural, isize, bool),
+    string,
+] {
     if value.byte_len() > LITERAL_LENGTH_LIMIT {
         return Result::Err("excessively long constant")
     }
@@ -142,7 +150,10 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
     let marker = exponent_marker(normalized, hexadecimal);
     let mantissa_end = marker.unwrap_or_else(|| normalized.byte_len());
     let exponent = match marker {
-        Some(index) => parse_exponent(normalized.byte_slice(index + 1, normalized.byte_len()))?,
+        Some(index) => parse_exponent(
+            normalized.byte_slice(index + 1, normalized.byte_len()),
+            minimum_exponent,
+        )?,
         None => if hexadecimal {
             return Result::Err("hexadecimal mantissa requires a binary exponent")
         } else {
@@ -163,14 +174,22 @@ pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
             10.to_u32()
         },
     )?;
-    if magnitude.limbs.is_empty() {
-        return Result::Ok(ConstValue::Rat(rational_zero()))
-    }
     let scaled_exponent = if hexadecimal {
         exponent - 4 * parts.1
     } else {
         exponent - parts.1
     };
+    Result::Ok((magnitude, scaled_exponent, hexadecimal))
+}
+
+pub fn parse_float_literal(value: string) -> Result[ConstValue, string] {
+    let (magnitude, scaled_exponent, hexadecimal) = parse_float_parts(
+        value,
+        -LITERAL_EXPONENT_LIMIT,
+    )?;
+    if natural_is_zero(magnitude) {
+        return Result::Ok(ConstValue::Rat(rational_zero()))
+    }
     let radix = if hexadecimal {
         2.to_u32()
     } else {

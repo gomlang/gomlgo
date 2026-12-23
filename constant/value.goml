@@ -191,25 +191,29 @@ fn parse_exact_rational(value: string) -> Option[BigRat] {
 }
 
 fn parse_exact_float(value: string) -> Option[ConstValue] {
-    if let Some(rational) = parse_exact_rational(value) {
-        return Option::Some(ConstValue::Rat(rational))
-    }
     let negative = value.starts_with("-");
     let literal = if negative {
         value.byte_slice(1, value.byte_len())
     } else {
         value
     };
+    if literal.starts_with("0x.") {
+        let Ok((magnitude, exponent, _)) = parse_float_parts(literal, BINARY_FLOAT_MIN_EXPONENT) else {
+            return Option::None
+        };
+        let binary = binary_float_from_natural(
+            magnitude,
+            exponent,
+            negative,
+            binary_float_default_precision(),
+        )?;
+        return Option::Some(ConstValue::LargeFloat(binary))
+    }
+    if let Some(rational) = parse_exact_rational(value) {
+        return Option::Some(ConstValue::Rat(rational))
+    }
     let Ok(parsed) = parse_float_literal(literal) else {
         return Option::None
-    };
-    let parsed = if literal.starts_with("0x.") {
-        match constant_to_binary_float(parsed, binary_float_default_precision()) {
-            Some(binary) => ConstValue::LargeFloat(binary),
-            None => parsed,
-        }
-    } else {
-        parsed
     };
     Option::Some(
         if negative {
