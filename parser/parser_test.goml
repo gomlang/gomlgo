@@ -651,3 +651,26 @@ fn enforces_variadic_call_end_and_argument_separators() -> () {
     assert_parser_diagnostics("package p\nfunc f() { g(x y) }\n");
     assert_parser_diagnostics("package p\nfunc f() { g(x\n) }\n")
 }
+
+#[test]
+fn recovers_assignment_as_equality_in_right_hand_expressions() -> () {
+    for statement in[
+        "go x = y",
+        "defer x = f()",
+        "g(x = y)",
+        "ch <- x = y",
+        "if x = y = z {}",
+        "return x + y = z * w",
+        "x, y = a, b = c",
+        "for i := range x = y {}",
+    ] {
+        assert_parser_diagnostics("package p\nfunc f() { " + statement + " }\n")
+    }
+    let parsed = parse_expr("left && x = y");
+    testing::assert_eq(parsed.diagnostics.len(), 1);
+    testing::assert_eq(parsed.diagnostics[0].offset, 10);
+    let condition = testing::expect_some(parsed.root, "missing condition");
+    testing::assert_eq(ast::get_string(condition, "op").unwrap_or(""), "&&");
+    let comparison = testing::expect_some(ast::get_node(condition, "y"), "missing comparison");
+    testing::assert_eq(ast::get_string(comparison, "op").unwrap_or(""), "==")
+}
