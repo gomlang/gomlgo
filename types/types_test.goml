@@ -986,3 +986,53 @@ fn sorts_interface_methods_by_qualified_name_without_merging_private_methods() -
     testing::assert_eq(methods[2].value, private_earlier.value);
     testing::assert_eq(methods[3].value, private_later.value)
 }
+
+#[test]
+fn refreshes_cached_selections_after_embedded_interface_replacement() -> () {
+    let world = new_world();
+    let package_id = add_package(world, "example/p", "p", world.universe, false);
+    let int_type = required_type(world, "int");
+    let first = test_interface_method(world, package_id, "A", int_type);
+    let second = test_interface_method(world, package_id, "B", int_type);
+    let inner = add_type(
+        world,
+        TypeKind::Interface {
+            methods: Vec::from_array([first]),
+            embeddeds: Vec::new(),
+            comparable: false,
+            implicit: false,
+        },
+    );
+    let outer = add_type(
+        world,
+        TypeKind::Interface {
+            methods: Vec::new(),
+            embeddeds: Vec::from_array([inner]),
+            comparable: false,
+            implicit: false,
+        },
+    );
+    testing::assert(lookup_field_or_method(world, outer, false, "A").is_some());
+    let methods = interface_methods(world, outer);
+    methods[0] = second;
+    testing::assert(lookup_field_or_method(world, outer, false, "B").is_none());
+    testing::assert(
+        set_type(
+            world,
+            inner,
+            TypeKind::Interface {
+                methods: Vec::from_array([second]),
+                embeddeds: Vec::new(),
+                comparable: false,
+                implicit: false,
+            },
+        ),
+    );
+    testing::assert(lookup_field_or_method(world, outer, false, "A").is_none());
+    let selected = testing::expect_some(
+        lookup_field_or_method(world, outer, false, "B"),
+        "missing replacement method",
+    );
+    testing::assert_eq(selected.object.value, second.value);
+    testing::assert_eq(selected.index[0], 0)
+}
