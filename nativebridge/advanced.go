@@ -356,7 +356,6 @@ func (invocation *ChannelInvocation) start() (ready, started bool) {
 		invocation.finish()
 		return true, true
 	}
-	invocation.cancel = make(chan struct{})
 	return false, true
 }
 
@@ -396,13 +395,13 @@ func (invocation *ChannelInvocation) waitForCase(queue *CompletionQueue) {
 		invocation.finish()
 		_ = queue.Submit(AsyncCompletion{Target: invocation})
 	}()
-	select {
-	case <-invocation.cancel:
+	invocation.mu.Lock()
+	if invocation.canceled || queue.Closed() {
+		invocation.mu.Unlock()
 		return
-	case <-queue.closed:
-		return
-	default:
 	}
+	invocation.cancel = make(chan struct{})
+	invocation.mu.Unlock()
 	invocation.selectCase(
 		reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(invocation.cancel)},
 		reflect.SelectCase{Dir: reflect.SelectRecv, Chan: reflect.ValueOf(queue.closed)},
