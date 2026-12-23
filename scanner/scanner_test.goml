@@ -239,3 +239,32 @@ fn ignores_ordinary_comments_and_accepts_line_directive_boundaries() -> () {
     assert_scan_diagnostics(source);
     testing::assert(scan_bytes(source).diagnostics.is_empty())
 }
+
+#[test]
+fn brace_cursor_matches_lexical_boundaries_and_diagnostics() -> () {
+    for source in[
+        bytes::Bytes::from_string("F(α2, name٤2) { if x { f('}', \"{\", `}`) }; // }\n /* { */ }\n"),
+        bytes::Bytes::from_string("{ 0b2; .0e+; \"bad\\q\"; /*line file.go:0*/ x /* {\n} */ y }\n"),
+        bytes::Bytes::from_string("{ if x { y = 1 } /* }"),
+        bytes::Bytes::from_vec(Vec::from_array([b'{', b'x', 0, 255, b'}', b'\n'])),
+    ] {
+        let expected = scan_bytes(source);
+        let cursor = new_cursor(source);
+        for value in expected.tokens {
+            if token::equal(value.kind, token::Kind::Lbrace)
+                || token::equal(value.kind, token::Kind::Rbrace)
+                || token::equal(value.kind, token::Kind::Eof) {
+                let actual = next_brace(cursor);
+                testing::assert(token::equal(actual.kind, value.kind));
+                testing::assert_eq(actual.start, value.start);
+                testing::assert_eq(actual.end, value.end);
+            }
+        }
+        let diagnostics = cursor_diagnostics(cursor);
+        testing::assert_eq(diagnostics.len(), expected.diagnostics.len());
+        for index in 0..diagnostics.len() {
+            testing::assert_eq(diagnostics[index].offset, expected.diagnostics[index].offset);
+            testing::assert_eq(diagnostics[index].message, expected.diagnostics[index].message)
+        }
+    }
+}

@@ -720,3 +720,43 @@ fn checks_select_communication_forms() -> () {
         assert_acceptance_matches("package p\nfunc f() { select { case " + clause + ": } }\n")
     }
 }
+
+#[test]
+fn skips_nested_bodies_across_token_buffers() -> () {
+    for count in[0, 18, 19, 20, 64, 256] {
+        let first = "package p\nfunc F() { " + "x++; ".repeat(count)
+            + "if x { g('}', \"{\", `}`) }; /* } */ }";
+        let source = first + "\nvar G = func() { " + "f(); ".repeat(count)
+            + "if y { h() } }\nvar Last int\n";
+        let result = parse_file_bytes_without_bodies(bytes::Bytes::from_string(source));
+        testing::assert(result.diagnostics.is_empty());
+        let file = testing::expect_some(result.root, "missing file");
+        let declarations = ast::get_nodes(file, "decls");
+        testing::assert_eq(declarations.len(), 3);
+        let body = testing::expect_some(ast::get_node(declarations[0], "body"), "missing body");
+        testing::assert_eq(body.span.end, first.byte_len());
+        testing::assert_eq(ast::get_nodes(body, "list").len(), 0);
+        let spec = ast::get_nodes(declarations[1], "specs")[0];
+        let literal = ast::get_nodes(spec, "values")[0];
+        let nested = testing::expect_some(ast::get_node(literal, "body"), "missing literal body");
+        testing::assert_eq(nested.span.end, declarations[1].span.end);
+        testing::assert_eq(ast::get_nodes(nested, "list").len(), 0)
+    }
+}
+
+#[test]
+fn skipped_bodies_preserve_scanner_errors_and_missing_braces() -> () {
+    let prefix = "package p\nfunc F() { " + "x++; ".repeat(128);
+    let malformed = parse_file_bytes_without_bodies(
+        bytes::Bytes::from_string(prefix + "0b2 }\nvar Last int\n"),
+    );
+    testing::assert_eq(malformed.diagnostics.len(), 1);
+    testing::assert_eq(malformed.diagnostics[0].offset, prefix.byte_len() + 2);
+    let file = testing::expect_some(malformed.root, "missing file");
+    testing::assert_eq(ast::get_nodes(file, "decls").len(), 2);
+    let incomplete = prefix + "if x { f() }";
+    let result = parse_file_bytes_without_bodies(bytes::Bytes::from_string(incomplete));
+    testing::assert(!result.diagnostics.is_empty());
+    testing::assert_eq(result.diagnostics[0].offset, incomplete.byte_len());
+    testing::assert_eq(result.diagnostics[0].message, "expected '}', found 'EOF'")
+}
