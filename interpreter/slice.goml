@@ -1,0 +1,115 @@
+package interpreter;
+
+use gomlgo::types as go_types;
+
+fn slice_values(memory: Memory, slice: SliceValue, count: isize) -> Result[Vec[Value], string] {
+    if count < 0 || count > slice.length {
+        return Result::Err("slice bounds out of range")
+    }
+    if count == 0 {
+        return Result::Ok(Vec::new())
+    }
+    let backing = slice.backing.ok_or("slice backing is missing")?;
+    backing_values(borrow_place(memory, backing)?, slice.offset, count)
+}
+
+fn backing_values(backing: Value, start: isize, count: isize) -> Result[Vec[Value], string] {
+    let result: Vec[Value] = Vec::with_capacity(count);
+    match backing {
+        Value::Local(LocalValue::SliceBacking(elements)) | Value::Local(LocalValue::Aggregate {
+            elements,
+            ..,
+        }) => {
+            if start < 0 || count > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in start..start + count {
+                result.push(copy_value(elements[index]))
+            }
+        },
+        Value::Local(LocalValue::BoolBacking(elements)) => {
+            if start < 0 || count > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in start..start + count {
+                result.push(Value::Local(LocalValue::Bool(elements[index])))
+            }
+        },
+        _ => return Result::Err("invalid slice backing"),
+    }
+    Result::Ok(result)
+}
+
+fn updated_backing(backing: Value, start: isize, values: Vec[Value]) -> Result[Value, string] {
+    match backing {
+        Value::Local(LocalValue::SliceBacking(elements)) => {
+            if start < 0 || values.len() > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in 0..values.len() {
+                elements[start + index] = copy_value(values[index]);
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::BoolBacking(elements)) => {
+            if start < 0 || values.len() > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            for index in 0..values.len() {
+                elements[start + index] = boolean_value(values[index])?;
+            }
+            Result::Ok(backing)
+        },
+        Value::Local(LocalValue::Aggregate { type_id, elements, .. }) => {
+            if start < 0 || values.len() > elements.len() - start {
+                return Result::Err("slice bounds out of range")
+            }
+            let updated: Vec[Value] = Vec::with_capacity(elements.len());
+            for index in 0..start {
+                updated.push(elements[index])
+            }
+            for value in values {
+                updated.push(copy_value(value))
+            }
+            for index in start + values.len()..elements.len() {
+                updated.push(elements[index])
+            }
+            Result::Ok(local_aggregate(type_id, updated))
+        },
+        _ => Result::Err("invalid slice backing"),
+    }
+}
+
+fn write_slice_values(memory: Memory, slice: SliceValue, start: isize, values: Vec[Value]) -> Result[
+    (),
+    string,
+] {
+    if start < 0 || values.len() > slice.capacity - start {
+        return Result::Err("slice bounds out of range")
+    } else if values.is_empty() {
+        return Result::Ok(())
+    }
+    let place = slice.backing.ok_or("slice backing is missing")?;
+    let backing = borrow_place(memory, place)?;
+    let updated = updated_backing(backing, slice.offset + start, values)?;
+    match updated {
+        Value::Local(LocalValue::Aggregate { .. }) => store_place(memory, place, updated),
+        _ => Result::Ok(()),
+    }
+}
+
+fn slice_from_values(memory: Memory, element_type: go_types::TypeId, values: Vec[Value]) -> Value {
+    let length = values.len();
+    let backing = allocate_cell(memory, Value::Local(LocalValue::SliceBacking(values)));
+    Value::Local(
+        LocalValue::Slice(
+            SliceValue {
+                element_type,
+                backing: Option::Some(root_place(backing)),
+                offset: 0,
+                length,
+                capacity: length,
+            },
+        ),
+    )
+}

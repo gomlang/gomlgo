@@ -3320,15 +3320,7 @@ fn size_value(state: VmState, type_id: go_types::TypeId, value: isize) -> Result
 }
 
 fn loaded_slice_values(state: VmState, value: SliceValue) -> Result[Vec[Value], string] {
-    let result: Vec[Value] = Vec::with_capacity(value.length);
-    if value.length == 0 {
-        return Result::Ok(result)
-    }
-    let backing = value.backing.ok_or("slice backing is missing")?;
-    for index in 0..value.length {
-        result.push(load_place(state.memory, index_place(backing, value.offset + index))?)
-    }
-    Result::Ok(result)
+    slice_values(state.memory, value, value.length)
 }
 
 fn string_to_slice(state: VmState, value: bytes::Bytes, type_id: go_types::TypeId) -> Result[
@@ -3343,32 +3335,22 @@ fn string_to_slice(state: VmState, value: bytes::Bytes, type_id: go_types::TypeI
         _ => return Result::Err("string conversion target is not a slice"),
     };
     let element_kind = basic_kind(state.program.world, element);
-    let elements: Vec[Value] = Vec::new();
+    let elements: Vec[Value] = Vec::with_capacity(value.len());
     if element_kind == Option::Some(go_types::BasicKind::Uint8) {
         for byte in value.to_vec() {
-            elements.push(integer_for_type(state, element, byte.to_isize())?)
+            elements.push(integer_value(byte.to_u64(), 8, false))
         }
     } else if element_kind == Option::Some(go_types::BasicKind::Int32) {
         let mut offset = 0;
         while offset < value.len() {
             let (codepoint, width) = decoded_rune(value, offset)?;
-            elements.push(integer_for_type(state, element, codepoint)?);
+            elements.push(integer_value(codepoint.to_u64(), 32, true));
             offset += width;
         }
     } else {
         return Result::Err("string conversion target is not a byte or rune slice")
     }
-    let result = make_slice(state, type_id, elements.len(), elements.len())?;
-    let Value::Local(LocalValue::Slice(slice)) = result else {
-        return Result::Err("string conversion result is not a slice")
-    };
-    if !elements.is_empty() {
-        let backing = slice.backing.ok_or("string conversion backing is missing")?;
-        for index in 0..elements.len() {
-            store_place(state.memory, index_place(backing, index), elements[index])?
-        }
-    }
-    Result::Ok(Value::Local(LocalValue::Slice(slice)))
+    Result::Ok(slice_from_values(state.memory, element, elements))
 }
 
 fn integer_to_string(bits: u64, width: isize, signed: bool) -> string {
@@ -3453,7 +3435,7 @@ fn convert_runtime_value(
     }
 }
 
-fn append_elements(state: VmState, slice: SliceValue, arguments: Vec[Value], variadic: bool) -> Result[
+fn append_elements(state: VmState, arguments: Vec[Value], variadic: bool) -> Result[
     Vec[Value],
     string,
 ] {
@@ -3471,7 +3453,7 @@ fn append_elements(state: VmState, slice: SliceValue, arguments: Vec[Value], var
         Value::Local(LocalValue::String(value)) => {
             let result: Vec[Value] = Vec::with_capacity(value.len());
             for byte in value.to_vec() {
-                result.push(integer_for_type(state, slice.element_type, byte.to_isize())?)
+                result.push(integer_value(byte.to_u64(), 8, false))
             }
             Result::Ok(result)
         },
@@ -3484,17 +3466,11 @@ fn appended_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue,
     string,
 ] {
     let length = source.length + values.len();
+    if length < source.length {
+        return Result::Err("growslice: len out of range")
+    }
     if length <= source.capacity {
-        if !values.is_empty() {
-            let backing = source.backing.ok_or("slice backing is missing")?;
-            for index in 0..values.len() {
-                store_place(
-                    state.memory,
-                    index_place(backing, source.offset + source.length + index),
-                    values[index],
-                )?
-            }
-        }
+        write_slice_values(state.memory, source, source.length, values)?;
         return Result::Ok(
             Value::Local(
                 LocalValue::Slice(
@@ -3516,20 +3492,18 @@ fn appended_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue,
     };
     while capacity < length {
         capacity *= 2;
+        if capacity <= 0 {
+            return Result::Err("growslice: len out of range")
+        }
     }
     let existing = loaded_slice_values(state, source)?;
     let result = make_slice(state, type_id, length, capacity)?;
     let Value::Local(LocalValue::Slice(slice)) = result else {
         return Result::Err("new append backing is not a slice")
     };
-    let backing = slice.backing.ok_or("new append backing is missing")?;
-    for index in 0..existing.len() {
-        store_place(state.memory, index_place(backing, index), existing[index])?
-    }
-    for index in 0..values.len() {
-        store_place(state.memory, index_place(backing, existing.len() + index), values[index])?
-    }
-    Result::Ok(Value::Local(LocalValue::Slice(slice)))
+    write_slice_values(state.memory, slice, 0, existing)?;
+    write_slice_values(state.memory, slice, source.length, values)?;
+    Result::Ok(result)
 }
 
 fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, amount: isize) -> Result[
@@ -3550,45 +3524,36 @@ fn grown_slice(state: VmState, type_id: go_types::TypeId, source: SliceValue, am
     let Value::Local(LocalValue::Slice(slice)) = result else {
         return Result::Err("new grow backing is not a slice")
     };
-    let backing = slice.backing.ok_or("new grow backing is missing")?;
-    for index in 0..existing.len() {
-        store_place(state.memory, index_place(backing, index), existing[index])?
-    }
-    Result::Ok(Value::Local(LocalValue::Slice(slice)))
-}
-
-fn copied_values(state: VmState, value: Value) -> Result[Vec[Value], string] {
-    match value {
-        Value::Local(LocalValue::Slice(value)) => loaded_slice_values(state, value),
-        Value::Local(LocalValue::String(value)) => {
-            let byte_type = go_types::basic_type(state.program.world, "byte").ok_or(
-                "world has no byte type",
-            )?;
-            let result: Vec[Value] = Vec::with_capacity(value.len());
-            for byte in value.to_vec() {
-                result.push(integer_for_type(state, byte_type, byte.to_isize())?)
-            }
-            Result::Ok(result)
-        },
-        _ => Result::Err("copy source is not a slice or string"),
-    }
+    write_slice_values(state.memory, slice, 0, existing)?;
+    Result::Ok(result)
 }
 
 fn copy_builtin(state: VmState, destination: SliceValue, source: Value) -> Result[isize, string] {
-    let values = copied_values(state, source)?;
-    let count = if destination.length < values.len() {
-        destination.length
-    } else {
-        values.len()
+    let values = match source {
+        Value::Local(LocalValue::Slice(value)) => {
+            let count = if value.length < destination.length {
+                value.length
+            } else {
+                destination.length
+            };
+            slice_values(state.memory, value, count)?
+        },
+        Value::Local(LocalValue::String(value)) => {
+            let count = if value.len() < destination.length {
+                value.len()
+            } else {
+                destination.length
+            };
+            let result: Vec[Value] = Vec::with_capacity(count);
+            for index in 0..count {
+                result.push(integer_value(value.get(index).to_u64(), 8, false))
+            }
+            result
+        },
+        _ => return Result::Err("copy source is not a slice or string"),
     };
-    if count == 0 {
-        return Result::Ok(0)
-    }
-    let backing = destination.backing.ok_or("copy destination backing is missing")?;
-    for index in 0..count {
-        store_place(state.memory, index_place(backing, destination.offset + index), values[index])?
-    }
-    Result::Ok(count)
+    write_slice_values(state.memory, destination, 0, values)?;
+    Result::Ok(values.len())
 }
 
 fn map_types(world: go_types::World, type_id: go_types::TypeId) -> Result[
@@ -3815,12 +3780,29 @@ fn clear_slice(state: VmState, value: SliceValue) -> Result[(), string] {
     if value.length == 0 {
         return Result::Ok(())
     }
-    let backing = value.backing.ok_or("slice backing is missing")?;
+    let place = value.backing.ok_or("slice backing is missing")?;
     let zero = runtime_zero_value(state, value.element_type)?;
-    for index in 0..value.length {
-        store_place(state.memory, index_place(backing, value.offset + index), zero)?
+    match borrow_place(state.memory, place)? {
+        Value::Local(LocalValue::SliceBacking(elements)) => {
+            for index in value.offset..value.offset + value.length {
+                elements[index] = copy_value(zero);
+            }
+            Result::Ok(())
+        },
+        Value::Local(LocalValue::BoolBacking(elements)) => {
+            for index in value.offset..value.offset + value.length {
+                elements[index] = false;
+            }
+            Result::Ok(())
+        },
+        _ => {
+            let values: Vec[Value] = Vec::with_capacity(value.length);
+            for _ in 0..value.length {
+                values.push(zero)
+            }
+            write_slice_values(state.memory, value, 0, values)
+        },
     }
-    Result::Ok(())
 }
 
 fn new_map_iterator(
@@ -3959,7 +3941,7 @@ fn execute_builtin(
                                 state,
                                 result_type(state, frame, results, 0)?,
                                 slice,
-                                append_elements(state, slice, arguments, variadic)?,
+                                append_elements(state, arguments, variadic)?,
                             )?,
                         ],
                     ),
@@ -4515,23 +4497,7 @@ fn aggregate_value(
                 }
                 elements[value.index] = copy_value(register(frame, value.value)?);
             }
-            let backing = allocate_cell(
-                state.memory,
-                Value::Local(LocalValue::SliceBacking(elements)),
-            );
-            Result::Ok(
-                Value::Local(
-                    LocalValue::Slice(
-                        SliceValue {
-                            element_type: element,
-                            backing: Option::Some(root_place(backing)),
-                            offset: 0,
-                            length,
-                            capacity: length,
-                        },
-                    ),
-                ),
-            )
+            Result::Ok(slice_from_values(state.memory, element, elements))
         },
         go_types::TypeData { id: _, kind: go_types::TypeKind::Array { length: _, element: _ } } | go_types::TypeData {
             id: _,
@@ -6070,6 +6036,7 @@ fn runtime_fault(message: string) -> bool {
         || message.starts_with("makechan:")
         || message.starts_with("makemap:")
         || message.starts_with("makeslice:")
+        || message.starts_with("growslice:")
 }
 
 fn runtime_fault_payload(state: VmState, message: string) -> Result[PanicPayload, string] {
