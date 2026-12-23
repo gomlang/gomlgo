@@ -734,7 +734,7 @@ fn record_operand(state: CheckState, node: syntax::NodeId, operand: Operand) -> 
             }
             if (fact.type_id.value == state.world.invalid.value
                 && operand.type_id.value != state.world.invalid.value)
-                || state.current_iota >= 0 {
+                || state.current_iota.get() >= 0 {
                 let extra = match operand.value {
                     Some(value) => type_fact_value_extra(value),
                     None => Option::None,
@@ -785,7 +785,7 @@ fn record_operand(state: CheckState, node: syntax::NodeId, operand: Operand) -> 
 }
 
 fn preserve_inherited_type_fact(state: CheckState, node: syntax::NodeId) -> () {
-    if state.current_iota < 0 {
+    if state.current_iota.get() < 0 {
         return
     }
     match recorded_type_fact(state, node) {
@@ -1083,7 +1083,9 @@ fn find_constant(state: CheckState, object: go_types::ObjectId) -> Option[consta
     let value = state.world.objects[index];
     if value.name == "iota" {
         Option::Some(
-            constant::ConstValue::Int(constant::integer_from_int64(state.current_iota.to_i64())),
+            constant::ConstValue::Int(
+                constant::integer_from_int64(state.current_iota.get().to_i64()),
+            ),
         )
     } else {
         match value.constant {
@@ -1202,7 +1204,7 @@ fn identifier_operand(
                 diagnostic(state, node, "predeclared " + name + " requires go1.18 or later", false);
                 invalid_operand(state)
             } else if object.kind == go_types::ObjectKind::Const {
-                if object.name == "iota" && state.current_iota < 0 {
+                if object.name == "iota" && state.current_iota.get() < 0 {
                     diagnostic(state, node, "cannot use iota outside constant declaration", false);
                     invalid_operand(state)
                 } else {
@@ -1308,9 +1310,9 @@ fn builtin_expression(state: CheckState, scope: go_types::ScopeId, node: syntax:
 }
 
 fn resolve_conversion_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> go_types::TypeId {
-    state.constraint_type_depth += 1;
+    increase_depth(state.constraint_type_depth);
     let result = resolve_type(state, scope, node);
-    state.constraint_type_depth -= 1;
+    decrease_depth(state.constraint_type_depth);
     result
 }
 
@@ -1342,10 +1344,10 @@ fn conversion_target(state: CheckState, scope: go_types::ScopeId, node: syntax::
                 let index = checked_object_index(state, object);
                 if index >= 0 && state.world.objects[index].kind == go_types::ObjectKind::TypeName {
                     let declared = state.world.objects[index].type_id;
-                    let previous = state.generic_type_short_diagnostic;
-                    state.generic_type_short_diagnostic = true;
+                    let previous = state.generic_type_short_diagnostic.get();
+                    state.generic_type_short_diagnostic.set(true);
                     let result = resolve_conversion_type(state, scope, node);
-                    state.generic_type_short_diagnostic = previous;
+                    state.generic_type_short_diagnostic.set(previous);
                     Option::Some(recovered_conversion_target(state, result, declared))
                 } else {
                     Option::None
@@ -1383,10 +1385,10 @@ fn conversion_target(state: CheckState, scope: go_types::ScopeId, node: syntax::
                                         && state.world.objects[member_index].kind
                                             == go_types::ObjectKind::TypeName {
                                         let declared = state.world.objects[member_index].type_id;
-                                        let previous = state.generic_type_short_diagnostic;
-                                        state.generic_type_short_diagnostic = true;
+                                        let previous = state.generic_type_short_diagnostic.get();
+                                        state.generic_type_short_diagnostic.set(true);
                                         let result = resolve_conversion_type(state, scope, node);
-                                        state.generic_type_short_diagnostic = previous;
+                                        state.generic_type_short_diagnostic.set(previous);
                                         Option::Some(
                                             recovered_conversion_target(state, result, declared),
                                         )
@@ -1434,9 +1436,9 @@ fn conversion_target(state: CheckState, scope: go_types::ScopeId, node: syntax::
             indices: _,
             rbrack: _,
         }) => {
-            state.generic_type_origin_depth += 1;
+            increase_depth(state.generic_type_origin_depth);
             let origin = conversion_target(state, scope, expression);
-            state.generic_type_origin_depth -= 1;
+            decrease_depth(state.generic_type_origin_depth);
             origin.map(|_| resolve_conversion_type(state, scope, node))
         },
         _ => Option::None,
@@ -1793,7 +1795,7 @@ fn check_conversion(
                 invalid_operand(state)
             }
         },
-        None => if state.array_length_depth > 0 && !state.active_type_objects.is_empty()
+        None => if state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty()
             && match go_types::get_type(state.world, go_types::unalias(state.world, target)) {
                 Some(go_types::TypeData {
                     id: _,
@@ -2762,7 +2764,7 @@ fn check_call(
                 }
             }
             let results = tuple_variables(state, results);
-            if results.is_empty() && state.array_length_depth > 0 {
+            if results.is_empty() && state.array_length_depth.get() > 0 {
                 let mut active_function = Option::None;
                 match function_object {
                     Some(object) => for active in state.active_function_objects {
@@ -3124,7 +3126,7 @@ fn check_unary(
             );
             return invalid_operand(state)
         }
-        if state.array_length_depth > 0 && type_contains_active_type(state, source.type_id) {
+        if state.array_length_depth.get() > 0 && type_contains_active_type(state, source.type_id) {
             let _ = state.omitted_type_fact_nodes.insert(node.value);
         }
         return Operand {
@@ -4022,7 +4024,7 @@ fn method_expression_operand(
     receiver: go_types::TypeId,
     name: string,
 ) -> Operand {
-    if state.array_length_depth > 0 && type_contains_active_type(state, receiver) {
+    if state.array_length_depth.get() > 0 && type_contains_active_type(state, receiver) {
         match syntax::get_kind(state.syntax.arena, node) {
             Some(syntax::SyntaxKind::SelectorExpr { expression, selector: _ }) => {
                 let _ = state.omitted_type_fact_nodes.insert(expression.value);
@@ -4150,7 +4152,8 @@ fn method_expression_operand(
                 );
                 return invalid_operand(state)
             }
-            let recursive = if state.array_length_depth > 0 && !state.active_type_objects.is_empty() {
+            let recursive = if state.array_length_depth.get() > 0
+                && !state.active_type_objects.is_empty() {
                 match go_types::get_type(state.world, go_types::unalias(state.world, receiver)) {
                     Some(go_types::TypeData {
                         id: _,
@@ -4433,7 +4436,7 @@ fn value_selector_operand(
                     _ => {},
                 }
             }
-            let recursive_type = if state.array_length_depth > 0
+            let recursive_type = if state.array_length_depth.get() > 0
                 && !state.active_type_objects.is_empty() {
                 match go_types::get_type(state.world, go_types::unalias(state.world, base.type_id)) {
                     Some(go_types::TypeData {

@@ -730,7 +730,7 @@ fn check_len_cap(
             && !go_types::is_type_parameter(state.world, argument.type_id) {
             return invalid_operand(state)
         }
-        if state.array_length_depth > 0 && !state.active_type_objects.is_empty() {
+        if state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty() {
             let object = state.active_type_objects[state.active_type_objects.len() - 1];
             if !invalid_type_object_seen(state, object) && !type_value_cycle_contains(state, object) {
                 state.deferred_direct_type_cycles.push(object)
@@ -2479,7 +2479,7 @@ fn check_size_align_initializer_function_body(
                 type_node,
                 signature,
                 body,
-                state.current_iota,
+                state.current_iota.get(),
             )
         },
         _ => {},
@@ -2553,11 +2553,11 @@ fn check_unsafe_size_align(
         },
         None => {},
     }
-    let cycle_depth = state.type_cycle_depth;
+    let cycle_depth = state.type_cycle_depth.get();
     let type_value_cycle_count = state.deferred_type_value_cycles.len();
-    state.type_cycle_depth = 0;
+    state.type_cycle_depth.set(0);
     let mut argument = check_expression(state, scope, arguments[0]);
-    state.type_cycle_depth = cycle_depth;
+    state.type_cycle_depth.set(cycle_depth);
     if state.deferred_type_value_cycles.len() > type_value_cycle_count {
         let mut recover = active_type_object_for_value(state, argument.type_id, false).is_none();
         for index in type_value_cycle_count..state.deferred_type_value_cycles.len() {

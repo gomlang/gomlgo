@@ -317,8 +317,8 @@ fn resolve_struct_type(
     let fields: Vec[go_types::StructField] = Vec::new();
     let declarations: HashMap[string, syntax::NodeId] = HashMap::new();
     let embedded_fields: Vec[(syntax::NodeId, go_types::TypeId)] = Vec::new();
-    state.type_cycle_depth += 1;
-    state.type_fact_recovery_depth += 1;
+    increase_depth(state.type_cycle_depth);
+    increase_depth(state.type_fact_recovery_depth);
     for field_node in field_list_nodes(state, fields_node) {
         match field_data(state, field_node) {
             Some((names, type_node, tag_node)) => {
@@ -397,8 +397,8 @@ fn resolve_struct_type(
     for embedded in embedded_fields {
         validate_embedded_field_type(state, embedded.0, embedded.1, true)
     }
-    state.type_cycle_depth -= 1;
-    state.type_fact_recovery_depth -= 1;
+    decrease_depth(state.type_cycle_depth);
+    decrease_depth(state.type_fact_recovery_depth);
     let result = go_types::add_type(state.world, go_types::TypeKind::Struct { fields });
     record_type_expression(state, node, result);
     result
@@ -707,11 +707,11 @@ fn resolve_type_parameter_constraint(
     node: syntax::NodeId,
 ) -> (go_types::TypeId, bool) {
     let deferred_instance_start = state.deferred_instances.len();
-    state.type_parameter_cycle_depth += 1;
-    state.constraint_type_depth += 1;
+    increase_depth(state.type_parameter_cycle_depth);
+    increase_depth(state.constraint_type_depth);
     let resolved_constraint = resolve_type(state, scope, node);
-    state.constraint_type_depth -= 1;
-    state.type_parameter_cycle_depth -= 1;
+    decrease_depth(state.constraint_type_depth);
+    decrease_depth(state.type_parameter_cycle_depth);
     let mut invalid_instantiation = false;
     let mut deferred_instantiation = false;
     for index in deferred_instance_start..state.deferred_instances.len() {
@@ -963,7 +963,7 @@ fn resolve_function_type(
     if !state.scope_fact_indices.contains(node.value) {
         record_scope_fact(state, node, function_scope)
     }
-    let resolved_type_params = if state.ignore_function_type_params {
+    let resolved_type_params = if state.ignore_function_type_params.get() {
         Vec::new()
     } else {
         resolve_type_parameters(state, function_scope, type_params)
@@ -1034,7 +1034,7 @@ fn resolve_function_signature(
 ) -> go_types::TypeId {
     match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::FuncType { func_pos: _, type_params, params, results }) => {
-            state.type_cycle_depth += 1;
+            increase_depth(state.type_cycle_depth);
             let diagnostic_start = state.diagnostics.len();
             let result = resolve_function_type(state, scope, node, type_params, params, results);
             let signature_diagnostics = take_diagnostics_from(state, diagnostic_start);
@@ -1051,7 +1051,7 @@ fn resolve_function_signature(
                     state.diagnostics.push(diagnostic)
                 }
             }
-            state.type_cycle_depth -= 1;
+            decrease_depth(state.type_cycle_depth);
             if record {
                 record_type_expression(state, node, result)
             }
@@ -1081,7 +1081,7 @@ fn report_interface_overlap(
     other: syntax::NodeId,
     name: string,
 ) -> () {
-    if state.defer_constraint_checks && !state.active_type_objects.is_empty() {
+    if state.defer_constraint_checks.get() && !state.active_type_objects.is_empty() {
         state.deferred_interface_overlap_diagnostics.push(
             DeferredInterfaceOverlapDiagnostic {
                 object: state.active_type_objects[state.active_type_objects.len() - 1],
@@ -1270,10 +1270,10 @@ fn resolve_interface_type(
     for field_node in field_list_nodes(state, methods_node) {
         match field_data(state, field_node) {
             Some((names, type_node, _)) => if names.is_empty() {
-                state.constraint_type_depth += 1;
+                increase_depth(state.constraint_type_depth);
                 let deferred_instance_start = state.deferred_instances.len();
                 let embedded = resolve_type(state, scope, type_node);
-                state.constraint_type_depth -= 1;
+                decrease_depth(state.constraint_type_depth);
                 let mut deferred_instantiation = false;
                 for index in deferred_instance_start..state.deferred_instances.len() {
                     if !state.deferred_instances[index].count_only {
@@ -1290,7 +1290,7 @@ fn resolve_interface_type(
                 let generic_element = interface_element_requires_generics(state, type_node);
                 if generic_element && !go_version_at_least(state, type_node, 18) {
                     invalid_type_set = true;
-                    if state.defer_constraint_checks && !state.active_type_objects.is_empty() {
+                    if state.defer_constraint_checks.get() && !state.active_type_objects.is_empty() {
                         state.deferred_interface_version_diagnostics.push(
                             DeferredInterfaceVersionDiagnostic {
                                 object: state.active_type_objects[state.active_type_objects.len()
@@ -1332,7 +1332,7 @@ fn resolve_interface_type(
                     && !generic_element
                     && !go_version_at_least(state, type_node, 18) {
                     invalid_type_set = true;
-                    if state.defer_constraint_checks && !state.active_type_objects.is_empty() {
+                    if state.defer_constraint_checks.get() && !state.active_type_objects.is_empty() {
                         state.deferred_interface_version_diagnostics.push(
                             DeferredInterfaceVersionDiagnostic {
                                 object: state.active_type_objects[state.active_type_objects.len()
@@ -1413,10 +1413,10 @@ fn resolve_interface_type(
                     }
                 }
                 if has_non_blank_name {
-                    let previous = state.ignore_function_type_params;
-                    state.ignore_function_type_params = true;
+                    let previous = state.ignore_function_type_params.get();
+                    state.ignore_function_type_params.set(true);
                     let signature = resolve_type(state, scope, type_node);
-                    state.ignore_function_type_params = previous;
+                    state.ignore_function_type_params.set(previous);
                     discard_method_type_parameters(state, signature);
                     for name_node in names {
                         let name = identifier(state, name_node).unwrap_or("");

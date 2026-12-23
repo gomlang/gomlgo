@@ -251,10 +251,10 @@ fn discard_method_type_parameters(state: CheckState, signature: go_types::TypeId
 }
 
 fn resolve_method_signature(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> go_types::TypeId {
-    let previous = state.ignore_function_type_params;
-    state.ignore_function_type_params = true;
+    let previous = state.ignore_function_type_params.get();
+    state.ignore_function_type_params.set(true);
     let result = resolve_function_signature(state, scope, node, false);
-    state.ignore_function_type_params = previous;
+    state.ignore_function_type_params.set(previous);
     result
 }
 
@@ -414,9 +414,9 @@ fn resolve_receiver(
     let origin = match unresolved_receiver_origin(state, file_scope, parts.0) {
         Some(value) => value,
         None => {
-            state.generic_type_origin_depth += 1;
+            increase_depth(state.generic_type_origin_depth);
             let value = resolve_type(state, file_scope, parts.0);
-            state.generic_type_origin_depth -= 1;
+            decrease_depth(state.generic_type_origin_depth);
             value
         },
     };

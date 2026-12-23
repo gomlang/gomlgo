@@ -161,6 +161,14 @@ struct ActiveInstantiation {
 
 type InitializationDependencies = HashMap[isize, collections::IndexSet[isize]];
 
+fn increase_depth(depth: Ref[isize]) -> () {
+    depth.set(depth.get() + 1)
+}
+
+fn decrease_depth(depth: Ref[isize]) -> () {
+    depth.set(depth.get() - 1)
+}
+
 struct CheckState {
     config: CheckConfig,
     requested_names: Option[collections::IndexSet[string]],
@@ -191,7 +199,7 @@ struct CheckState {
     preserved_type_fact_nodes: collections::BitSet,
     retained_invalid_type_fact_nodes: collections::BitSet,
     failed_inference_nodes: collections::BitSet,
-    ignore_function_type_params: bool,
+    ignore_function_type_params: Ref[bool],
     use_fact_indices: Vec[i32],
     omitted_use_fact_nodes: collections::BitSet,
     invalid_builtin_parameter_nodes: collections::BitSet,
@@ -206,7 +214,7 @@ struct CheckState {
     active_initialization_objects: Vec[go_types::ObjectId],
     initialization_dependencies: InitializationDependencies,
     function_initialization_dependencies: InitializationDependencies,
-    early_body_depth: isize,
+    early_body_depth: Ref[isize],
     early_constants: Vec[isize],
     value_cycles: Vec[ValueCycle],
     pending_types: Vec[PendingType],
@@ -228,8 +236,8 @@ struct CheckState {
     deferred_union_diagnostics: Vec[CheckDiagnostic],
     deferred_local_type_validations: Vec[go_types::TypeId],
     deferred_local_type_validation_nodes: Vec[syntax::NodeId],
-    local_type_declaration_depth: isize,
-    local_type_alias_depth: isize,
+    local_type_declaration_depth: Ref[isize],
+    local_type_alias_depth: Ref[isize],
     active_local_type_objects: Vec[go_types::ObjectId],
     deferred_local_alias_cycles: Vec[go_types::ObjectId],
     deferred_local_alias_bodies: Vec[syntax::NodeId],
@@ -240,34 +248,34 @@ struct CheckState {
     receiver_validation_nodes: Vec[syntax::NodeId],
     active_function_objects: Vec[go_types::ObjectId],
     reported_recursive_calls: collections::BitSet,
-    type_cycle_depth: isize,
-    type_fact_recovery_depth: isize,
-    array_length_depth: isize,
-    array_length_type_cycle_depth: isize,
-    named_type_depth: isize,
-    type_parameter_cycle_depth: isize,
-    generic_type_origin_depth: isize,
-    generic_type_short_diagnostic: bool,
+    type_cycle_depth: Ref[isize],
+    type_fact_recovery_depth: Ref[isize],
+    array_length_depth: Ref[isize],
+    array_length_type_cycle_depth: Ref[isize],
+    named_type_depth: Ref[isize],
+    type_parameter_cycle_depth: Ref[isize],
+    generic_type_origin_depth: Ref[isize],
+    generic_type_short_diagnostic: Ref[bool],
     generic_function_context_depth: Ref[isize],
-    generic_argument_inference_depth: isize,
+    generic_argument_inference_depth: Ref[isize],
     target_inference_context: Ref[isize],
     target_inference_description: Ref[string],
     target_inference_call: Ref[string],
-    constraint_type_depth: isize,
+    constraint_type_depth: Ref[isize],
     imports: Vec[ImportBinding],
     dot_import_indices: HashMap[isize, Vec[isize]],
-    loop_depth: isize,
-    breakable_depth: isize,
-    fallthrough_allowed: bool,
-    fallthrough_context: isize,
+    loop_depth: Ref[isize],
+    breakable_depth: Ref[isize],
+    fallthrough_allowed: Ref[bool],
+    fallthrough_context: Ref[isize],
     locals: Vec[LocalBinding],
     function_ids: Vec[isize],
     active_instantiations: Vec[ActiveInstantiation],
     next_function_id: isize,
-    initialization_depth: isize,
+    initialization_depth: Ref[isize],
     function_dependencies_enabled: bool,
     checked_function_bodies: collections::BitSet,
-    defer_constraint_checks: bool,
+    defer_constraint_checks: Ref[bool],
     deferred_instances: Vec[DeferredInstanceCheck],
     checked_deferred_instances: isize,
     deferred_type_info_expressions: Vec[DeferredTypeInfoExpression],
@@ -279,8 +287,8 @@ struct CheckState {
     partial_instances: Vec[PartialInstance],
     void_nodes: Vec[syntax::NodeId],
     void_node_indices: collections::BitSet,
-    current_iota: isize,
-    diagnostic_override: Option[syntax::NodeId],
+    current_iota: Ref[isize],
+    diagnostic_override: Ref[Option[syntax::NodeId]],
     diagnostics: Vec[CheckDiagnostic],
 }
 
@@ -570,8 +578,8 @@ fn diagnostic_at_position(
     message: string,
     soft: bool,
 ) -> () {
-    let effective_node = state.diagnostic_override.unwrap_or(node);
-    let effective_position = match state.diagnostic_override {
+    let effective_node = state.diagnostic_override.get().unwrap_or(node);
+    let effective_position = match state.diagnostic_override.get() {
         Some(_) => node_start(state, effective_node),
         None => position,
     };
@@ -959,7 +967,8 @@ fn reject_constraint_type(
     name: string,
     type_id: go_types::TypeId,
 ) -> go_types::TypeId {
-    if state.constraint_type_depth > 0 || !go_types::is_constraint_interface(state.world, type_id) {
+    if state.constraint_type_depth.get() > 0
+        || !go_types::is_constraint_interface(state.world, type_id) {
         return type_id
     }
     let invalid = type_contains_invalid(state, type_id);
@@ -1211,7 +1220,7 @@ fn type_value_cycle_contains(state: CheckState, object: go_types::ObjectId) -> b
 }
 
 fn record_type_value_cycle(state: CheckState, object: go_types::ObjectId) -> () {
-    if state.array_length_depth <= 0 || state.active_type_objects.is_empty() {
+    if state.array_length_depth.get() <= 0 || state.active_type_objects.is_empty() {
         return
     }
     let object_type = match go_types::get_object(state.world, object) {
@@ -1270,8 +1279,8 @@ fn record_active_type_dependency_cycle(
     object: go_types::ObjectId,
     value_dependency: bool,
 ) -> () {
-    if state.array_length_depth <= 0
-        || (!value_dependency && state.array_length_type_cycle_depth > 0)
+    if state.array_length_depth.get() <= 0
+        || (!value_dependency && state.array_length_type_cycle_depth.get() > 0)
         || !state.active_value_objects.is_empty() {
         return
     }
@@ -1335,7 +1344,7 @@ fn active_type_object_for_value(state: CheckState, value: go_types::TypeId, indi
 }
 
 fn record_active_value_type_cycle(state: CheckState, value: go_types::TypeId, indirect: bool) -> bool {
-    if state.array_length_depth <= 0 {
+    if state.array_length_depth.get() <= 0 {
         return false
     }
     match active_type_object_for_value(state, value, indirect) {
@@ -1352,7 +1361,7 @@ fn record_call_result_type_cycle(
     object: go_types::ObjectId,
     function: Option[go_types::ObjectId],
 ) -> bool {
-    if state.array_length_depth <= 0 {
+    if state.array_length_depth.get() <= 0 {
         return false
     }
     let mut start = -1;
@@ -2988,9 +2997,9 @@ fn evaluate_type_object(state: CheckState, object: go_types::ObjectId) -> bool {
     } else if state.pending_types[index].status == 3 {
         return false
     } else if state.pending_types[index].status == 1 {
-        if !state.pending_types[index].alias || state.type_parameter_cycle_depth > 0
-            || (state.pending_types[index].alias && state.type_cycle_depth > 0
-                && state.named_type_depth > 0) {
+        if !state.pending_types[index].alias || state.type_parameter_cycle_depth.get() > 0
+            || (state.pending_types[index].alias && state.type_cycle_depth.get() > 0
+                && state.named_type_depth.get() > 0) {
             record_active_type_dependency_cycle(state, object, false);
             return true
         } else {
@@ -3090,18 +3099,18 @@ fn evaluate_type_object(state: CheckState, object: go_types::ObjectId) -> bool {
         },
     );
     if !pending.alias {
-        state.named_type_depth += 1;
+        increase_depth(state.named_type_depth);
     }
     let constraint_definition = constraint_definition_node(state, pending.rhs);
     if constraint_definition {
-        state.constraint_type_depth += 1;
+        increase_depth(state.constraint_type_depth);
     }
     let rhs = resolve_type(state, type_scope, pending.rhs);
     if constraint_definition {
-        state.constraint_type_depth -= 1;
+        decrease_depth(state.constraint_type_depth);
     }
     if !pending.alias {
-        state.named_type_depth -= 1;
+        decrease_depth(state.named_type_depth);
     }
     if rhs.value == state.world.invalid.value {
         if pending.alias {
@@ -3384,12 +3393,13 @@ fn resolve_imported_type(
         return state.world.invalid
     }
     record_type_expression(state, node, object.type_id);
-    if state.generic_type_origin_depth == 0 && generic_parameter_count(state, object.type_id) > 0 {
+    if state.generic_type_origin_depth.get() == 0
+        && generic_parameter_count(state, object.type_id) > 0 {
         diagnostic(
             state,
             node,
             "cannot use generic type "
-                + if state.generic_type_short_diagnostic {
+                + if state.generic_type_short_diagnostic.get() {
                     name
                 } else {
                     diagnostic_type_string(state, object.type_id)
@@ -3397,7 +3407,7 @@ fn resolve_imported_type(
                 + " without instantiation",
             false,
         );
-        if state.type_cycle_depth > 0 {
+        if state.type_cycle_depth.get() > 0 {
             record_invalid_type_expression(state, node)
         } else {
             let _ = state.omitted_type_fact_nodes.insert(node.value);
@@ -3443,19 +3453,21 @@ fn resolve_array_length(state: CheckState, scope: go_types::ScopeId, length_node
         },
         None => {},
     }
-    let previous_type_cycle_depth = state.array_length_type_cycle_depth;
-    if state.array_length_depth == 0 {
-        let semantic_depth = state.type_cycle_depth - state.type_fact_recovery_depth;
-        state.array_length_type_cycle_depth = if semantic_depth > 0 {
-            semantic_depth
-        } else {
-            0
-        };
+    let previous_type_cycle_depth = state.array_length_type_cycle_depth.get();
+    if state.array_length_depth.get() == 0 {
+        let semantic_depth = state.type_cycle_depth.get() - state.type_fact_recovery_depth.get();
+        state.array_length_type_cycle_depth.set(
+            if semantic_depth > 0 {
+                semantic_depth
+            } else {
+                0
+            },
+        );
     }
-    state.array_length_depth += 1;
+    increase_depth(state.array_length_depth);
     let operand = check_expression(state, scope, length_node);
-    state.array_length_depth -= 1;
-    state.array_length_type_cycle_depth = previous_type_cycle_depth;
+    decrease_depth(state.array_length_depth);
+    state.array_length_type_cycle_depth.set(previous_type_cycle_depth);
     if node_is_void(state, length_node) {
         diagnostic(
             state,
@@ -3544,7 +3556,7 @@ fn valid_world_object(state: CheckState, object: go_types::ObjectId) -> bool {
 }
 
 fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> go_types::TypeId {
-    if state.diagnostic_override.is_none() {
+    if state.diagnostic_override.get().is_none() {
         match recorded_type_fact(state, node) {
             Some(fact) => if fact.type_expr && fact.type_id.value != state.world.invalid.value
                 && match go_types::get_type(state.world, fact.type_id) {
@@ -3596,13 +3608,13 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                             mark_dot_import_used(state, object_id);
                             record_use(state, node, object_id);
                             record_type_expression(state, node, object.type_id);
-                            if state.generic_type_origin_depth == 0
+                            if state.generic_type_origin_depth.get() == 0
                                 && generic_parameter_count(state, object.type_id) > 0 {
                                 diagnostic(
                                     state,
                                     node,
                                     "cannot use generic type "
-                                        + if state.generic_type_short_diagnostic {
+                                        + if state.generic_type_short_diagnostic.get() {
                                             name
                                         } else {
                                             diagnostic_type_string(state, object.type_id)
@@ -3610,7 +3622,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                                         + " without instantiation",
                                     false,
                                 );
-                                if state.type_cycle_depth > 0 {
+                                if state.type_cycle_depth.get() > 0 {
                                     record_invalid_type_expression(state, node)
                                 } else {
                                     let _ = state.omitted_type_fact_nodes.insert(node.value);
@@ -3643,13 +3655,13 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                                 record_invalid_type_expression(state, node);
                                 let _ = state.omitted_use_fact_nodes.insert(node.value);
                                 state.world.invalid
-                            } else if state.generic_type_origin_depth == 0
+                            } else if state.generic_type_origin_depth.get() == 0
                                 && generic_parameter_count(state, object.type_id) > 0 {
                                 diagnostic(
                                     state,
                                     node,
                                     "cannot use generic type "
-                                        + if state.generic_type_short_diagnostic {
+                                        + if state.generic_type_short_diagnostic.get() {
                                             name
                                         } else {
                                             diagnostic_type_string(state, object.type_id)
@@ -3657,7 +3669,7 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                                         + " without instantiation",
                                     false,
                                 );
-                                if state.type_cycle_depth > 0 {
+                                if state.type_cycle_depth.get() > 0 {
                                     record_invalid_type_expression(state, node)
                                 } else {
                                     let _ = state.omitted_type_fact_nodes.insert(node.value);
@@ -3788,10 +3800,10 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                                     state.deferred_direct_type_cycles.push(package_object_id)
                                 }
                             } else {
-                                let previous = state.generic_type_short_diagnostic;
-                                state.generic_type_short_diagnostic = true;
+                                let previous = state.generic_type_short_diagnostic.get();
+                                state.generic_type_short_diagnostic.set(true);
                                 let resolved = resolve_type(state, scope, expression);
-                                state.generic_type_short_diagnostic = previous;
+                                state.generic_type_short_diagnostic.set(previous);
                                 if resolved.value != state.world.invalid.value {
                                     diagnostic(
                                         state,
@@ -3862,14 +3874,14 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
             result
         },
         Some(syntax::SyntaxKind::StarExpr { star: _, expression }) => {
-            state.type_cycle_depth += 1;
+            increase_depth(state.type_cycle_depth);
             let element = recovered_constraint_type(
                 state,
                 expression,
                 resolve_type(state, scope, expression),
             );
-            state.type_cycle_depth -= 1;
-            if state.constraint_type_depth > 0 {
+            decrease_depth(state.type_cycle_depth);
+            if state.constraint_type_depth.get() > 0 {
                 if go_types::is_constraint_interface(state.world, element) {
                     report_constraint_type_use(
                         state,
@@ -3914,13 +3926,13 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
         Some(syntax::SyntaxKind::ArrayType { lbrack: _, length, element }) => {
             let result = match length {
                 None => {
-                    state.type_cycle_depth += 1;
+                    increase_depth(state.type_cycle_depth);
                     let element_type = recovered_constraint_type(
                         state,
                         element,
                         resolve_type(state, scope, element),
                     );
-                    state.type_cycle_depth -= 1;
+                    decrease_depth(state.type_cycle_depth);
                     go_types::add_type(
                         state.world,
                         go_types::TypeKind::Slice { element: element_type },
@@ -3928,13 +3940,13 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
                 },
                 Some(length_node) => {
                     let length_value = resolve_array_length(state, scope, length_node);
-                    state.type_cycle_depth += 1;
+                    increase_depth(state.type_cycle_depth);
                     let element_type = recovered_constraint_type(
                         state,
                         element,
                         resolve_type(state, scope, element),
                     );
-                    state.type_cycle_depth -= 1;
+                    decrease_depth(state.type_cycle_depth);
                     match length_value {
                         Some(length_value) => go_types::add_type(
                             state.world,
@@ -3973,14 +3985,14 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
             methods,
         ),
         Some(syntax::SyntaxKind::MapType { map_pos: _, key, value }) => {
-            state.type_cycle_depth += 1;
+            increase_depth(state.type_cycle_depth);
             let key_type = recovered_constraint_type(state, key, resolve_type(state, scope, key));
             let value_type = recovered_constraint_type(
                 state,
                 value,
                 resolve_type(state, scope, value),
             );
-            state.type_cycle_depth -= 1;
+            decrease_depth(state.type_cycle_depth);
             if key_type.value != state.world.invalid.value {
                 state.deferred_map_keys.push(key)
             }
@@ -3992,9 +4004,9 @@ fn resolve_type(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeI
             result
         },
         Some(syntax::SyntaxKind::ChanType { begin: _, arrow: _, direction, value }) => {
-            state.type_cycle_depth += 1;
+            increase_depth(state.type_cycle_depth);
             let element = recovered_constraint_type(state, value, resolve_type(state, scope, value));
-            state.type_cycle_depth -= 1;
+            decrease_depth(state.type_cycle_depth);
             let result = go_types::add_type(
                 state.world,
                 go_types::TypeKind::Chan { direction, element },
@@ -4900,7 +4912,7 @@ fn function_body(state: CheckState, object: go_types::ObjectId) -> Option[
 }
 
 fn evaluate_function_dependency(state: CheckState, object: go_types::ObjectId) -> () {
-    if state.initialization_depth <= 0 || !state.function_dependencies_enabled {
+    if state.initialization_depth.get() <= 0 || !state.function_dependencies_enabled {
         return
     }
     if let Some(dependencies) = state.function_initialization_dependencies[object.value] {
@@ -5139,19 +5151,19 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
         record_value_cycle(state, state.pending_values[index].object);
         return
     }
-    if state.early_body_depth > 0 && state.pending_values[index].constant_declaration {
+    if state.early_body_depth.get() > 0 && state.pending_values[index].constant_declaration {
         state.early_constants.push(index)
     }
     state.pending_values[index].status = 1;
     let pending = state.pending_values[index];
     state.active_value_objects.push(pending.object);
     state.active_initialization_objects.push(pending.object);
-    let previous_iota = state.current_iota;
-    let previous_diagnostic_override = state.diagnostic_override;
-    state.current_iota = pending.iota_value;
+    let previous_iota = state.current_iota.get();
+    let previous_diagnostic_override = state.diagnostic_override.get();
+    state.current_iota.set(pending.iota_value);
     if pending.inherited_initializer {
-        state.diagnostic_override = go_types::get_object(state.world, pending.object).and_then(
-            |object| object.node,
+        state.diagnostic_override.set(
+            go_types::get_object(state.world, pending.object).and_then(|object| object.node),
         );
     }
     let shared = !pending.constant_declaration && pending.value_nodes.len() == 1
@@ -5182,8 +5194,8 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
             constant::constant_kind_name(value),
             constant::constant_exact_string(value),
         );
-        state.current_iota = previous_iota;
-        state.diagnostic_override = previous_diagnostic_override;
+        state.current_iota.set(previous_iota);
+        state.diagnostic_override.set(previous_diagnostic_override);
         state.active_value_objects.pop();
         state.active_initialization_objects.pop();
         state.pending_values[index].status = 2;
@@ -5206,7 +5218,7 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
         None => {},
     }
     if !pending.value_nodes.is_empty() {
-        state.initialization_depth += 1;
+        increase_depth(state.initialization_depth);
         let direct_value = pending.value_nodes.len() > 1;
         let description = match go_types::get_object(state.world, pending.object) {
             Some(object) => object.name,
@@ -5271,7 +5283,7 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
                 operands.len(),
             )
         }
-        state.initialization_depth -= 1;
+        decrease_depth(state.initialization_depth);
         let operand_index = if direct_value {
             0
         } else {
@@ -5357,8 +5369,8 @@ fn evaluate_pending_value(state: CheckState, index: isize) -> () {
             );
         }
     }
-    state.current_iota = previous_iota;
-    state.diagnostic_override = previous_diagnostic_override;
+    state.current_iota.set(previous_iota);
+    state.diagnostic_override.set(previous_diagnostic_override);
     state.active_value_objects.pop();
     state.active_initialization_objects.pop();
     state.pending_values[index].status = 2;
@@ -5793,7 +5805,7 @@ fn check_deferred_function_body_early(
         return
     }
     let constants_start = state.early_constants.len();
-    state.early_body_depth += 1;
+    increase_depth(state.early_body_depth);
     let diagnostics_start = state.diagnostics.len();
     let uses_start = state.info.uses.len();
     check_function_body(state, signature_node, signature, body);
@@ -5807,7 +5819,7 @@ fn check_deferred_function_body_early(
             }
         }
     }
-    state.early_body_depth -= 1;
+    decrease_depth(state.early_body_depth);
     for index in constants_start..state.early_constants.len() {
         state.pending_values[state.early_constants[index]].status = 0;
     }
@@ -5844,10 +5856,10 @@ fn check_deferred_function_bodies(state: CheckState, type_map_count: isize) -> (
                 state.diagnostics.push(diagnostic)
             }
         } else {
-            let previous_iota = state.current_iota;
-            state.current_iota = deferred.iota_value;
+            let previous_iota = state.current_iota.get();
+            state.current_iota.set(deferred.iota_value);
             check_function_body(state, deferred.signature_node, deferred.signature, deferred.body);
-            state.current_iota = previous_iota;
+            state.current_iota.set(previous_iota);
         }
     }
 }
@@ -5872,11 +5884,11 @@ fn refresh_deferred_function_body_facts(state: CheckState) -> () {
             let selections_start = state.info.selections.len();
             let instances_start = state.info.instances.len();
             let init_order_start = state.info.init_order.len();
-            let previous_iota = state.current_iota;
+            let previous_iota = state.current_iota.get();
             let _ = state.checked_function_bodies.remove(deferred.body.value);
-            state.current_iota = deferred.iota_value;
+            state.current_iota.set(deferred.iota_value);
             check_function_body(state, deferred.signature_node, deferred.signature, deferred.body);
-            state.current_iota = previous_iota;
+            state.current_iota.set(previous_iota);
             while state.diagnostics.len() > diagnostics_start {
                 let _ = state.diagnostics.pop();
             }
@@ -6159,7 +6171,7 @@ fn check_prepared_package(
         preserved_type_fact_nodes: collections::BitSet::new(),
         retained_invalid_type_fact_nodes: collections::BitSet::new(),
         failed_inference_nodes: collections::BitSet::new(),
-        ignore_function_type_params: false,
+        ignore_function_type_params: Ref::new(false),
         use_fact_indices: fact_index_slots(syntax_package.arena.nodes.len()),
         omitted_use_fact_nodes: collections::BitSet::new(),
         invalid_builtin_parameter_nodes: collections::BitSet::new(),
@@ -6174,7 +6186,7 @@ fn check_prepared_package(
         active_initialization_objects: Vec::new(),
         initialization_dependencies: HashMap::new(),
         function_initialization_dependencies: HashMap::new(),
-        early_body_depth: 0,
+        early_body_depth: Ref::new(0),
         early_constants: Vec::new(),
         value_cycles: Vec::new(),
         pending_types: Vec::new(),
@@ -6196,8 +6208,8 @@ fn check_prepared_package(
         deferred_union_diagnostics: Vec::new(),
         deferred_local_type_validations: Vec::new(),
         deferred_local_type_validation_nodes: Vec::new(),
-        local_type_declaration_depth: 0,
-        local_type_alias_depth: 0,
+        local_type_declaration_depth: Ref::new(0),
+        local_type_alias_depth: Ref::new(0),
         active_local_type_objects: Vec::new(),
         deferred_local_alias_cycles: Vec::new(),
         deferred_local_alias_bodies: Vec::new(),
@@ -6208,34 +6220,34 @@ fn check_prepared_package(
         receiver_validation_nodes: Vec::new(),
         active_function_objects: Vec::new(),
         reported_recursive_calls: collections::BitSet::new(),
-        type_cycle_depth: 0,
-        type_fact_recovery_depth: 0,
-        array_length_depth: 0,
-        array_length_type_cycle_depth: 0,
-        named_type_depth: 0,
-        type_parameter_cycle_depth: 0,
-        generic_type_origin_depth: 0,
-        generic_type_short_diagnostic: false,
+        type_cycle_depth: Ref::new(0),
+        type_fact_recovery_depth: Ref::new(0),
+        array_length_depth: Ref::new(0),
+        array_length_type_cycle_depth: Ref::new(0),
+        named_type_depth: Ref::new(0),
+        type_parameter_cycle_depth: Ref::new(0),
+        generic_type_origin_depth: Ref::new(0),
+        generic_type_short_diagnostic: Ref::new(false),
         generic_function_context_depth: Ref::new(0),
-        generic_argument_inference_depth: 0,
+        generic_argument_inference_depth: Ref::new(0),
         target_inference_context: Ref::new(0),
         target_inference_description: Ref::new(""),
         target_inference_call: Ref::new(""),
-        constraint_type_depth: 0,
+        constraint_type_depth: Ref::new(0),
         imports: Vec::new(),
         dot_import_indices: HashMap::new(),
-        loop_depth: 0,
-        breakable_depth: 0,
-        fallthrough_allowed: false,
-        fallthrough_context: 0,
+        loop_depth: Ref::new(0),
+        breakable_depth: Ref::new(0),
+        fallthrough_allowed: Ref::new(false),
+        fallthrough_context: Ref::new(0),
         locals: Vec::new(),
         function_ids: Vec::new(),
         active_instantiations: Vec::new(),
         next_function_id: 0,
-        initialization_depth: 0,
+        initialization_depth: Ref::new(0),
         function_dependencies_enabled,
         checked_function_bodies: collections::BitSet::new(),
-        defer_constraint_checks: false,
+        defer_constraint_checks: Ref::new(false),
         deferred_instances: Vec::new(),
         checked_deferred_instances: 0,
         deferred_type_info_expressions: Vec::new(),
@@ -6247,8 +6259,8 @@ fn check_prepared_package(
         partial_instances: Vec::new(),
         void_nodes: Vec::new(),
         void_node_indices: collections::BitSet::new(),
-        current_iota: -1,
-        diagnostic_override: Option::None,
+        current_iota: Ref::new(-1),
+        diagnostic_override: Ref::new(Option::None),
         diagnostics,
     };
     if state.syntax.files.is_empty() {
@@ -6285,7 +6297,7 @@ fn check_prepared_package(
         }
         check_package_import_conflicts(state);
         let method_diagnostic_start = state.diagnostics.len();
-        state.defer_constraint_checks = true;
+        state.defer_constraint_checks.set(true);
         for index in 0..state.syntax.files.len() {
             prepare_file_methods(state, index)
         }
@@ -6301,11 +6313,11 @@ fn check_prepared_package(
             }
         }
         check_init_function_signatures(state);
-        state.defer_constraint_checks = false;
+        state.defer_constraint_checks.set(false);
         check_deferred_instances(state);
         let ignore_func_bodies = state.config.ignore_func_bodies;
         state.config.ignore_func_bodies = true;
-        state.defer_constraint_checks = true;
+        state.defer_constraint_checks.set(true);
         let type_diagnostic_start = state.diagnostics.len();
         for index in 0..state.syntax.files.len() {
             check_file_type_declarations(state, index, false)
@@ -6410,7 +6422,7 @@ fn check_prepared_package(
             }
         }
         let deferred_instance_diagnostic_start = state.diagnostics.len();
-        state.defer_constraint_checks = false;
+        state.defer_constraint_checks.set(false);
         check_deferred_instances(state);
         check_deferred_type_info_expressions(state);
         let deferred_instance_diagnostics = take_diagnostics_from(

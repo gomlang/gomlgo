@@ -198,7 +198,7 @@ fn check_composite_literal_elements(
             value,
             elements,
         ),
-        _ => if state.array_length_depth > 0 && !state.active_type_objects.is_empty() {
+        _ => if state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty() {
             for element in elements {
                 match key_value_nodes(state, element) {
                     Some((_, value)) => check_invalid_composite_element(state, scope, value),
@@ -822,9 +822,9 @@ fn check_composite_literal(
             let invalid_type_parameter_literal = invalid_core
                 && go_types::is_type_parameter(state.world, resolved);
             let suppress_invalid_literal = invalid_core && !invalid_type_parameter_literal;
-            let track_type_cycle = state.array_length_depth > 0
+            let track_type_cycle = state.array_length_depth.get() > 0
                 && !state.active_type_objects.is_empty();
-            if !state.config.exported_api_only || state.initialization_depth == 0 {
+            if !state.config.exported_api_only || state.initialization_depth.get() == 0 {
                 check_composite_literal_elements(
                     state,
                     scope,
@@ -852,7 +852,7 @@ fn check_composite_literal(
         },
     };
     if type_id.value == state.world.invalid.value
-        && !(state.array_length_depth > 0 && !state.active_type_objects.is_empty())
+        && !(state.array_length_depth.get() > 0 && !state.active_type_objects.is_empty())
         && !state.omitted_type_fact_nodes.contains(node.value) {
         let _ = state.retained_invalid_type_fact_nodes.insert(node.value);
     }
@@ -1576,7 +1576,7 @@ fn check_function_literal(
     body: syntax::NodeId,
 ) -> Operand {
     let signature = resolve_type(state, scope, type_node);
-    if state.local_type_alias_depth > 0 && !state.active_local_type_objects.is_empty() {
+    if state.local_type_alias_depth.get() > 0 && !state.active_local_type_objects.is_empty() {
         let object = state.active_local_type_objects[state.active_local_type_objects.len() - 1];
         state.deferred_local_alias_bodies.push(body);
         if type_contains_alias_cycle(state, signature, object, Vec::new())
@@ -1584,12 +1584,24 @@ fn check_function_literal(
             state.deferred_local_alias_cycles.push(object)
         }
     }
-    if state.initialization_depth > 0 {
-        check_deferred_function_body_early(state, type_node, signature, body, state.current_iota)
-    } else if !state.active_type_objects.is_empty() || state.local_type_declaration_depth > 0 {
-        defer_function_body(state, type_node, signature, body, state.current_iota)
+    if state.initialization_depth.get() > 0 {
+        check_deferred_function_body_early(
+            state,
+            type_node,
+            signature,
+            body,
+            state.current_iota.get(),
+        )
+    } else if !state.active_type_objects.is_empty() || state.local_type_declaration_depth.get() > 0 {
+        defer_function_body(state, type_node, signature, body, state.current_iota.get())
     } else if state.config.ignore_func_bodies {
-        check_deferred_function_body_early(state, type_node, signature, body, state.current_iota)
+        check_deferred_function_body_early(
+            state,
+            type_node,
+            signature,
+            body,
+            state.current_iota.get(),
+        )
     } else {
         check_function_body(state, type_node, signature, body)
     }

@@ -159,7 +159,7 @@ fn check_local_value_spec(
             } else {
                 type_node
             };
-            let previous_diagnostic_override = state.diagnostic_override;
+            let previous_diagnostic_override = state.diagnostic_override.get();
             let arity_reported = if constant_declaration || !effective_values.is_empty() {
                 report_value_arity(
                     state,
@@ -176,11 +176,13 @@ fn check_local_value_spec(
                 false
             };
             if inherits {
-                state.diagnostic_override = if names.is_empty() {
-                    Option::Some(node)
-                } else {
-                    Option::Some(names[0])
-                };
+                state.diagnostic_override.set(
+                    if names.is_empty() {
+                        Option::Some(node)
+                    } else {
+                        Option::Some(names[0])
+                    },
+                );
             }
             let explicit_type = effective_type.map(
                 |type_node| declaration_type(state, scope, type_node, constant_declaration),
@@ -200,7 +202,7 @@ fn check_local_value_spec(
                         Option::Some(constant::ConstValue::Unknown),
                     );
                 }
-                state.diagnostic_override = previous_diagnostic_override;
+                state.diagnostic_override.set(previous_diagnostic_override);
                 return
             }
             let operand_values = if effective_values.len() > names.len()
@@ -311,7 +313,7 @@ fn check_local_value_spec(
                     },
                 );
             }
-            state.diagnostic_override = previous_diagnostic_override;
+            state.diagnostic_override.set(previous_diagnostic_override);
         },
         _ => diagnostic(state, node, "invalid local value declaration", false),
     }
@@ -400,11 +402,11 @@ fn check_local_type_spec(state: CheckState, scope: go_types::ScopeId, node: synt
                 state.info.defs.push(ObjectFact { node: name, object: Option::Some(object) });
                 let constraint_definition = constraint_definition_node(state, type_node);
                 if constraint_definition {
-                    state.constraint_type_depth += 1;
+                    increase_depth(state.constraint_type_depth);
                 }
                 let rhs = resolve_type(state, type_scope, type_node);
                 if constraint_definition {
-                    state.constraint_type_depth -= 1;
+                    decrease_depth(state.constraint_type_depth);
                 }
                 if assign <= 0 {
                     set_interface_method_receivers(state, rhs, placeholder)
@@ -440,11 +442,11 @@ fn check_local_type_spec(state: CheckState, scope: go_types::ScopeId, node: synt
                     state.info.defs.push(ObjectFact { node: name, object: Option::Some(object) });
                     let constraint_definition = constraint_definition_node(state, type_node);
                     if constraint_definition {
-                        state.constraint_type_depth += 1;
+                        increase_depth(state.constraint_type_depth);
                     }
-                    state.local_type_declaration_depth += 1;
+                    increase_depth(state.local_type_declaration_depth);
                     if assign > 0 {
-                        state.local_type_alias_depth += 1;
+                        increase_depth(state.local_type_alias_depth);
                     }
                     state.active_local_type_objects.push(object);
                     let rhs = resolve_type(state, type_scope, type_node);
@@ -454,11 +456,11 @@ fn check_local_type_spec(state: CheckState, scope: go_types::ScopeId, node: synt
                         record_invalid_type_expression(state, type_node)
                     }
                     if assign > 0 {
-                        state.local_type_alias_depth -= 1;
+                        decrease_depth(state.local_type_alias_depth);
                     }
-                    state.local_type_declaration_depth -= 1;
+                    decrease_depth(state.local_type_declaration_depth);
                     if constraint_definition {
-                        state.constraint_type_depth -= 1;
+                        decrease_depth(state.constraint_type_depth);
                     }
                     if assign > 0
                         && (type_contains_alias_cycle(state, rhs, object, Vec::new())
@@ -527,16 +529,18 @@ fn check_local_declaration(state: CheckState, scope: go_types::ScopeId, node: sy
         Some(syntax::SyntaxKind::GenDecl { token_pos: _, token, lparen: _, specs, rparen: _ }) => if value_declaration_keyword(
             token,
         ) {
-            let previous_iota = state.current_iota;
+            let previous_iota = state.current_iota.get();
             let mut inherited_type: Option[syntax::NodeId] = Option::None;
             let mut inherited_values: Vec[syntax::NodeId] = Vec::new();
             let mut inherited_spec: Option[syntax::NodeId] = Option::None;
             for index in 0..specs.len() {
-                state.current_iota = if token == CONST_KEYWORD {
-                    index
-                } else {
-                    previous_iota
-                };
+                state.current_iota.set(
+                    if token == CONST_KEYWORD {
+                        index
+                    } else {
+                        previous_iota
+                    },
+                );
                 match syntax::get_kind(state.syntax.arena, specs[index]) {
                     Some(syntax::SyntaxKind::ValueSpec { names: _, type_node, values }) => if !values.is_empty() {
                         inherited_type = type_node;
@@ -555,7 +559,7 @@ fn check_local_declaration(state: CheckState, scope: go_types::ScopeId, node: sy
                     inherited_spec,
                 )
             }
-            state.current_iota = previous_iota;
+            state.current_iota.set(previous_iota);
         } else if token == TYPE_KEYWORD {
             let embedding_start = state.deferred_embedded_fields.len();
             let validation_start = state.deferred_local_type_validations.len();
@@ -1490,19 +1494,19 @@ fn check_branch_statement(
 ) -> bool {
     match label {
         Some(_) => state.needs_label_check.set(true),
-        None => if token == BREAK_KEYWORD && state.breakable_depth == 0 {
+        None => if token == BREAK_KEYWORD && state.breakable_depth.get() == 0 {
             diagnostic(state, node, "break not in for, switch, or select statement", false)
-        } else if token == CONTINUE_KEYWORD && state.loop_depth == 0 {
+        } else if token == CONTINUE_KEYWORD && state.loop_depth.get() == 0 {
             diagnostic(state, node, "continue not in for statement", false)
         } else if token == GOTO_KEYWORD {
             diagnostic(state, node, "goto requires a label", false)
-        } else if token == FALLTHROUGH_KEYWORD && !state.fallthrough_allowed {
+        } else if token == FALLTHROUGH_KEYWORD && !state.fallthrough_allowed.get() {
             diagnostic(
                 state,
                 node,
-                if state.fallthrough_context == 1 {
+                if state.fallthrough_context.get() == 1 {
                     "cannot fallthrough final case in switch"
-                } else if state.fallthrough_context == 2 {
+                } else if state.fallthrough_context.get() == 2 {
                     "cannot fallthrough in type switch"
                 } else {
                     "fallthrough statement out of place"
@@ -1521,10 +1525,10 @@ fn check_block(
     signature: go_types::TypeId,
 ) -> bool {
     let scope = new_node_scope(state, parent, node, go_types::ScopeKind::Block);
-    let previous_fallthrough = state.fallthrough_allowed;
-    let previous_fallthrough_context = state.fallthrough_context;
-    state.fallthrough_allowed = false;
-    state.fallthrough_context = 0;
+    let previous_fallthrough = state.fallthrough_allowed.get();
+    let previous_fallthrough_context = state.fallthrough_context.get();
+    state.fallthrough_allowed.set(false);
+    state.fallthrough_context.set(0);
     let result = match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
             let mut terminating = false;
@@ -1540,8 +1544,8 @@ fn check_block(
             false
         },
     };
-    state.fallthrough_allowed = previous_fallthrough;
-    state.fallthrough_context = previous_fallthrough_context;
+    state.fallthrough_allowed.set(previous_fallthrough);
+    state.fallthrough_context.set(previous_fallthrough_context);
     result
 }
 
@@ -1647,11 +1651,11 @@ fn check_for_statement(
         },
         None => {},
     }
-    state.loop_depth += 1;
-    state.breakable_depth += 1;
+    increase_depth(state.loop_depth);
+    increase_depth(state.breakable_depth);
     let _ = check_block(state, scope, body, signature);
-    state.breakable_depth -= 1;
-    state.loop_depth -= 1;
+    decrease_depth(state.breakable_depth);
+    decrease_depth(state.loop_depth);
     condition.is_none() && !loop_body_breaks(state, node, body)
 }
 
@@ -2355,11 +2359,11 @@ fn check_range_statement(
             default_operand_type(state, source),
         );
     }
-    state.loop_depth += 1;
-    state.breakable_depth += 1;
+    increase_depth(state.loop_depth);
+    increase_depth(state.breakable_depth);
     let _ = check_block(state, range_scope, body, signature);
-    state.breakable_depth -= 1;
-    state.loop_depth -= 1;
+    decrease_depth(state.breakable_depth);
+    decrease_depth(state.loop_depth);
     false
 }
 
@@ -2678,23 +2682,25 @@ fn check_expression_case(
             },
         }
     }
-    let previous_fallthrough = state.fallthrough_allowed;
-    let previous_fallthrough_context = state.fallthrough_context;
+    let previous_fallthrough = state.fallthrough_allowed.get();
+    let previous_fallthrough_context = state.fallthrough_context.get();
     let mut terminating = false;
     for index in 0..body.len() {
         let trailing = remaining_statements_empty(state, body, index + 1);
-        state.fallthrough_allowed = allow_fallthrough && trailing;
-        state.fallthrough_context = if !allow_fallthrough && trailing {
-            1
-        } else {
-            0
-        };
+        state.fallthrough_allowed.set(allow_fallthrough && trailing);
+        state.fallthrough_context.set(
+            if !allow_fallthrough && trailing {
+                1
+            } else {
+                0
+            },
+        );
         if check_statement(state, case_scope, body[index], signature) {
             terminating = true;
         }
     }
-    state.fallthrough_allowed = previous_fallthrough;
-    state.fallthrough_context = previous_fallthrough_context;
+    state.fallthrough_allowed.set(previous_fallthrough);
+    state.fallthrough_context.set(previous_fallthrough_context);
     (list.is_empty(), terminating)
 }
 
@@ -2785,7 +2791,7 @@ fn check_switch_statement(
     let seen_cases: Vec[SwitchCaseValue] = Vec::new();
     match syntax::get_kind(state.syntax.arena, body_node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
-            state.breakable_depth += 1;
+            increase_depth(state.breakable_depth);
             for clause_index in 0..list.len() {
                 let clause = list[clause_index];
                 let allow_fallthrough = clause_index + 1 < list.len();
@@ -2825,7 +2831,7 @@ fn check_switch_statement(
                     _ => diagnostic(state, clause, "invalid switch case", false),
                 }
             }
-            state.breakable_depth -= 1;
+            decrease_depth(state.breakable_depth);
         },
         _ => diagnostic(state, body_node, "invalid switch body", false),
     }
@@ -3046,22 +3052,24 @@ fn check_type_switch_case(
         },
         None => {},
     }
-    let previous_fallthrough = state.fallthrough_allowed;
-    let previous_fallthrough_context = state.fallthrough_context;
+    let previous_fallthrough = state.fallthrough_allowed.get();
+    let previous_fallthrough_context = state.fallthrough_context.get();
     let mut terminating = false;
     for index in 0..body.len() {
-        state.fallthrough_allowed = false;
-        state.fallthrough_context = if remaining_statements_empty(state, body, index + 1) {
-            2
-        } else {
-            0
-        };
+        state.fallthrough_allowed.set(false);
+        state.fallthrough_context.set(
+            if remaining_statements_empty(state, body, index + 1) {
+                2
+            } else {
+                0
+            },
+        );
         if check_statement(state, case_scope, body[index], signature) {
             terminating = true;
         }
     }
-    state.fallthrough_allowed = previous_fallthrough;
-    state.fallthrough_context = previous_fallthrough_context;
+    state.fallthrough_allowed.set(previous_fallthrough);
+    state.fallthrough_context.set(previous_fallthrough_context);
     (list.is_empty(), terminating)
 }
 
@@ -3134,7 +3142,7 @@ fn check_type_switch_statement(
     let guard_objects: Vec[go_types::ObjectId] = Vec::new();
     match syntax::get_kind(state.syntax.arena, body_node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
-            state.breakable_depth += 1;
+            increase_depth(state.breakable_depth);
             for clause in list {
                 match syntax::get_kind(state.syntax.arena, clause) {
                     Some(syntax::SyntaxKind::CaseClause { case_pos: _, list, colon: _, body }) => {
@@ -3173,7 +3181,7 @@ fn check_type_switch_statement(
                     _ => diagnostic(state, clause, "invalid type switch case", false),
                 }
             }
-            state.breakable_depth -= 1;
+            decrease_depth(state.breakable_depth);
         },
         _ => diagnostic(state, body_node, "invalid type switch body", false),
     }
@@ -3228,7 +3236,7 @@ fn check_select_statement(
     let mut all_terminate = true;
     match syntax::get_kind(state.syntax.arena, body_node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
-            state.breakable_depth += 1;
+            increase_depth(state.breakable_depth);
             for clause in list {
                 match syntax::get_kind(state.syntax.arena, clause) {
                     Some(syntax::SyntaxKind::CommClause {
@@ -3322,7 +3330,7 @@ fn check_select_statement(
                     _ => diagnostic(state, clause, "invalid select case", false),
                 }
             }
-            state.breakable_depth -= 1;
+            decrease_depth(state.breakable_depth);
         },
         _ => diagnostic(state, body_node, "invalid select body", false),
     }
@@ -4049,10 +4057,10 @@ fn check_function_block(
     node: syntax::NodeId,
     signature: go_types::TypeId,
 ) -> bool {
-    let previous_fallthrough = state.fallthrough_allowed;
-    let previous_fallthrough_context = state.fallthrough_context;
-    state.fallthrough_allowed = false;
-    state.fallthrough_context = 0;
+    let previous_fallthrough = state.fallthrough_allowed.get();
+    let previous_fallthrough_context = state.fallthrough_context.get();
+    state.fallthrough_allowed.set(false);
+    state.fallthrough_context.set(0);
     let result = match syntax::get_kind(state.syntax.arena, node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => check_statement_list(
             state,
@@ -4065,8 +4073,8 @@ fn check_function_block(
             false
         },
     };
-    state.fallthrough_allowed = previous_fallthrough;
-    state.fallthrough_context = previous_fallthrough_context;
+    state.fallthrough_allowed.set(previous_fallthrough);
+    state.fallthrough_context.set(previous_fallthrough_context);
     result
 }
 
@@ -4112,14 +4120,14 @@ fn check_function_body(
             );
             let outer_label_check = state.needs_label_check.get();
             state.needs_label_check.set(false);
-            let previous_loop_depth = state.loop_depth;
-            let previous_breakable_depth = state.breakable_depth;
-            let previous_fallthrough = state.fallthrough_allowed;
-            let previous_fallthrough_context = state.fallthrough_context;
-            state.loop_depth = 0;
-            state.breakable_depth = 0;
-            state.fallthrough_allowed = false;
-            state.fallthrough_context = 0;
+            let previous_loop_depth = state.loop_depth.get();
+            let previous_breakable_depth = state.breakable_depth.get();
+            let previous_fallthrough = state.fallthrough_allowed.get();
+            let previous_fallthrough_context = state.fallthrough_context.get();
+            state.loop_depth.set(0);
+            state.breakable_depth.set(0);
+            state.fallthrough_allowed.set(false);
+            state.fallthrough_context.set(0);
             let terminating = check_function_block(state, scope, body, signature);
             if state.needs_label_check.get() {
                 check_function_labels(state, body)
@@ -4133,10 +4141,10 @@ fn check_function_body(
                 diagnostic_at_position(state, body, position, "missing return", false)
             }
             report_unused_locals(state, function_id, locals_start);
-            state.loop_depth = previous_loop_depth;
-            state.breakable_depth = previous_breakable_depth;
-            state.fallthrough_allowed = previous_fallthrough;
-            state.fallthrough_context = previous_fallthrough_context;
+            state.loop_depth.set(previous_loop_depth);
+            state.breakable_depth.set(previous_breakable_depth);
+            state.fallthrough_allowed.set(previous_fallthrough);
+            state.fallthrough_context.set(previous_fallthrough_context);
             let _ = state.active_instantiations.pop();
             let _ = state.function_ids.pop();
         },

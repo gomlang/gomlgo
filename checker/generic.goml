@@ -430,7 +430,7 @@ fn identity_self_constraint_instance(
     origin: go_types::TypeId,
     arguments: Vec[go_types::TypeId],
 ) -> bool {
-    if state.type_parameter_cycle_depth <= 0 {
+    if state.type_parameter_cycle_depth.get() <= 0 {
         return false
     }
     let object = match go_types::get_type(state.world, go_types::unalias(state.world, origin)) {
@@ -514,7 +514,7 @@ fn instantiate_checked(
         );
         return state.world.invalid
     } else if parameters.len() != arguments.len() {
-        if state.defer_constraint_checks {
+        if state.defer_constraint_checks.get() {
             state.deferred_instances.push(
                 DeferredInstanceCheck { node, origin, arguments, count_only: true, emitted: false },
             )
@@ -556,7 +556,7 @@ fn instantiate_checked(
             None => state.world.invalid,
         }
     }
-    if state.type_parameter_cycle_depth > 0 || state.defer_constraint_checks {
+    if state.type_parameter_cycle_depth.get() > 0 || state.defer_constraint_checks.get() {
         state.deferred_instances.push(
             DeferredInstanceCheck {
                 node,
@@ -854,9 +854,9 @@ fn resolve_instantiated_type(
             false,
         )
     }
-    state.generic_type_origin_depth += 1;
+    increase_depth(state.generic_type_origin_depth);
     let origin = resolve_type(state, scope, expression);
-    state.generic_type_origin_depth -= 1;
+    decrease_depth(state.generic_type_origin_depth);
     let invalid_origin = origin.value == state.world.invalid.value;
     let nongeneric_origin = !invalid_origin && generic_parameter_count(state, origin) == 0;
     if nongeneric_origin {
@@ -875,7 +875,7 @@ fn resolve_instantiated_type(
     }
     let arguments: Vec[go_types::TypeId] = Vec::new();
     for argument in argument_nodes {
-        state.type_cycle_depth += 1;
+        increase_depth(state.type_cycle_depth);
         let resolved = match syntax::get_kind(state.syntax.arena, argument) {
             Some(syntax::SyntaxKind::BadExpr { from: _, to: _ }) => {
                 record_invalid_type_expression(state, argument);
@@ -884,7 +884,7 @@ fn resolve_instantiated_type(
             _ => recovered_constraint_type(state, argument, resolve_type(state, scope, argument)),
         };
         arguments.push(resolved);
-        state.type_cycle_depth -= 1;
+        decrease_depth(state.type_cycle_depth);
     }
     let result = instantiate_checked(state, node, origin, arguments);
     record_type_expression(state, node, result);
@@ -1055,12 +1055,12 @@ fn resolve_union_type(
 ) -> go_types::TypeId {
     let left_terms: Vec[go_types::UnionTerm] = Vec::new();
     let right_terms: Vec[go_types::UnionTerm] = Vec::new();
-    state.type_cycle_depth += 1;
-    state.type_fact_recovery_depth += 1;
+    increase_depth(state.type_cycle_depth);
+    increase_depth(state.type_fact_recovery_depth);
     flatten_union_terms(state, resolve_type(state, scope, left), left_terms);
     flatten_union_terms(state, resolve_type(state, scope, right), right_terms);
-    state.type_cycle_depth -= 1;
-    state.type_fact_recovery_depth -= 1;
+    decrease_depth(state.type_cycle_depth);
+    decrease_depth(state.type_fact_recovery_depth);
     if left_terms.len() == 1 && !left_terms[0].tilde {
         let _ = validate_union_term(state, left, left_terms[0], true);
     }
@@ -1284,7 +1284,7 @@ fn bind_inference(
     object: go_types::ObjectId,
     actual: go_types::TypeId,
 ) -> bool {
-    if state.generic_argument_inference_depth > 0 {
+    if state.generic_argument_inference_depth.get() > 0 {
         match go_types::get_type(state.world, go_types::unalias(state.world, actual)) {
             Some(go_types::TypeData {
                 id: _,
@@ -1811,7 +1811,7 @@ fn infer_from_argument_types(
     if generic_parameter_count(state, actual) == 0 {
         infer_from_types_mode(state, formal, actual, bindings, exact_top_level_interfaces)
     } else {
-        state.generic_argument_inference_depth += 1;
+        increase_depth(state.generic_argument_inference_depth);
         let result = infer_from_types_mode(
             state,
             formal,
@@ -1819,7 +1819,7 @@ fn infer_from_argument_types(
             bindings,
             exact_top_level_interfaces,
         );
-        state.generic_argument_inference_depth -= 1;
+        decrease_depth(state.generic_argument_inference_depth);
         result
     }
 }
@@ -2392,9 +2392,9 @@ fn infer_from_generic_argument_targets(
                 )
             }
             let target = substitute_inference_bindings(state, pair.formal, bindings);
-            state.generic_argument_inference_depth += 1;
+            increase_depth(state.generic_argument_inference_depth);
             let matched = infer_from_types(state, pair.actual, target, inner_bindings);
-            state.generic_argument_inference_depth -= 1;
+            decrease_depth(state.generic_argument_inference_depth);
             if matched {
                 match complete_inference_arguments(inner_bindings) {
                     Some(arguments) => match go_types::instantiate(
