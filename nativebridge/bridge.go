@@ -245,6 +245,12 @@ func DynamicType(value any) (string, string) {
 	if t.Kind() == reflect.Slice && t.Name() == "" && t.Elem().PkgPath() == "" && t.Elem().Name() != "" {
 		return "", "[]" + t.Elem().Name()
 	}
+	if t.Kind() == reflect.Chan && t.Name() == "" {
+		element := t.Elem()
+		if element.Name() != "" || element == reflect.TypeFor[struct{}]() || element == reflect.TypeFor[any]() {
+			return element.PkgPath(), t.String()
+		}
+	}
 	return t.PkgPath(), t.Name()
 }
 

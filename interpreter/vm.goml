@@ -203,6 +203,7 @@ struct VmState {
     native_type_indices: Vec[isize],
     native_pointer_types: HashMap[isize, Option[go_types::TypeId]],
     native_slice_types: HashMap[isize, Option[go_types::TypeId]],
+    native_channel_types: HashMap[string, Option[go_types::TypeId]],
     constant_values: HashMap[string, Vec[CachedConstant]],
     frame_slots: Vec[FrameSlots],
     false_value: Value,
@@ -5274,6 +5275,38 @@ fn native_aggregate_result(state: VmState, value: dyn HostValueMarker, type_id: 
     Result::Ok(local_aggregate(type_id, elements))
 }
 
+fn native_dynamic_channel_type(state: VmState, path: string, name: string) -> Option[
+    go_types::TypeId,
+] {
+    let key = path + " " + name;
+    if let Some(found) = state.native_channel_types[key] {
+        return found
+    }
+    let world = state.program.world;
+    for data in world.types {
+        let go_types::TypeKind::Chan { element, .. } = data.kind else {
+            continue;
+        };
+        if runtime_type_name(world, data.id) != name {
+            continue
+        }
+        if let go_types::TypeKind::Named { object, .. } = go_types::type_data(
+            world,
+            go_types::unalias(world, element),
+        ).kind {
+            if let Some(owner) = world.objects[object.value].owner {
+                if world.packages[owner.value].path != path {
+                    continue
+                }
+            }
+        }
+        state.native_channel_types[key] = Option::Some(data.id);
+        return Option::Some(data.id)
+    }
+    state.native_channel_types[key] = Option::None;
+    Option::None
+}
+
 fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_types::TypeId] {
     if name == "" {
         return Option::None
@@ -5309,6 +5342,9 @@ fn native_dynamic_type(state: VmState, path: string, name: string) -> Option[go_
         }
         cache[element.value] = Option::None;
         return Option::None
+    }
+    if name.starts_with("chan ") || name.starts_with("chan<- ") || name.starts_with("<-chan ") {
+        return native_dynamic_channel_type(state, path, name)
     }
     if path == "" {
         return go_types::basic_type(state.program.world, name)
@@ -9789,6 +9825,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
         native_type_indices: native_type_cache(program.world.types.len()),
         native_pointer_types: HashMap::new(),
         native_slice_types: HashMap::new(),
+        native_channel_types: HashMap::new(),
         constant_values: HashMap::new(),
         frame_slots: Vec::new(),
         false_value: Value::Local(LocalValue::Bool(false)),
