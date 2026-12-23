@@ -1,0 +1,40 @@
+package checker;
+
+use gomlgo::types as go_types;
+use std::testing;
+
+#[test]
+fn prepared_package_checks_preserve_diagnostics_across_worlds() -> () {
+    let input = PackageInput {
+        path: "example/p",
+        files: Vec::from_array(
+            [
+                source_file("a.go", "package p\nvar α = missing\n"),
+                source_file("b.go", "package p\nvar x = @\n"),
+            ],
+        ),
+    };
+    let prepared = prepare_package(default_config(), input);
+    let count = prepared.diagnostics.len();
+    testing::assert(count > 0);
+    let first = check_prepared_package_in_world(prepared, go_types::new_world());
+    let second = check_prepared_package_in_world(prepared, go_types::new_world());
+    testing::assert_eq(prepared.diagnostics.len(), count);
+    testing::assert(first.diagnostics.len() > count);
+    testing::assert_eq(first.diagnostics.len(), second.diagnostics.len());
+    let mut found = false;
+    for index in 0..first.diagnostics.len() {
+        let left = first.diagnostics[index];
+        let right = second.diagnostics[index];
+        testing::assert_eq(left.file, right.file);
+        testing::assert_eq(left.start, right.start);
+        testing::assert_eq(left.end, right.end);
+        testing::assert_eq(left.message, right.message);
+        if left.message == "undefined: missing" {
+            testing::assert_eq(left.file, "a.go");
+            testing::assert_eq(left.start, "package p\nvar α = ".byte_len());
+            found = true;
+        }
+    }
+    testing::assert(found)
+}

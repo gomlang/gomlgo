@@ -738,3 +738,87 @@ fn directory_headers_follow_file_selection_and_dependency_restrictions() -> () {
     testing::assert(has_diagnostic(rejected, "unsafe imports in example.org/entry"));
     testing::assert_ok(fs::remove_dir_all(directory))
 }
+
+#[test]
+fn source_reuse_checks_selected_file_names_and_order() -> () {
+    let entry = listed_test_package("root", Vec::new());
+    entry.directory = "entry";
+    entry.go_files = Vec::from_array(["main.go", "other.go"]);
+    let main = test_source("entry/main.go", "package main");
+    let other = test_source("entry/other.go", "package main");
+    testing::assert(matches_entry_sources(entry, Vec::from_array([main, other])));
+    testing::assert(!matches_entry_sources(entry, Vec::from_array([other, main])));
+    testing::assert(!matches_entry_sources(entry, Vec::from_array([main])));
+    entry.directory = "another";
+    testing::assert(!matches_entry_sources(entry, Vec::from_array([main, other])))
+}
+
+#[test]
+fn native_declarations_follow_package_names_and_explicit_imports() -> () {
+    let input = checker::PackageInput {
+        path: "example/api",
+        files: Vec::from_array(
+            [
+                test_source(
+                    "api.go",
+                    "package api\nimport (\n\"lib/types\"\na \"lib/alias\"\n. \"lib/dot\"\n_ \"lib/blank\"\n\"lib/body\"\n)\ntype T struct { Field model.Value }\nvar V = a.New()\nfunc F() int { return body.Call() }\n",
+                ),
+            ],
+        ),
+    };
+    let config = checker::default_config();
+    config.exported_api_only = true;
+    let prepared = checker::prepare_package(config, input);
+    testing::assert(prepared.diagnostics.is_empty());
+    let names: HashMap[string, string] = HashMap::new();
+    names["lib/types"] = "model";
+    names["lib/alias"] = "alias";
+    names["lib/dot"] = "dot";
+    names["lib/blank"] = "blank";
+    names["lib/body"] = "body";
+    let imports = Vec::from_array(["lib/types", "lib/alias", "lib/dot", "lib/blank", "lib/body"]);
+    let selected = testing::expect_some(
+        declaration_imports(prepared.syntax.arena, imports, names),
+        "declaration imports missing",
+    );
+    testing::assert_eq(selected.len(), 4);
+    for index in 0..selected.len() {
+        testing::assert_eq(selected[index], imports[index])
+    }
+}
+
+#[test]
+fn native_api_loading_preserves_dependency_order_and_direct_packages() -> () {
+    let file = path::join(fixture("native_api"), "main.goml.go");
+    let config = default_config();
+    config.prune_native_imports = true;
+    let loaded = testing::expect_ok(
+        load_files(config, Vec::from_array([file])),
+        "native API load failed",
+    );
+    let program = testing::expect_some(loaded.program, "missing native API program");
+    let mut omitted = false;
+    for index in 0..program.packages.len() {
+        let pkg = program.packages[index];
+        testing::assert_eq(program.initialization_order[index].value, pkg.package_id.value);
+        let complete = program.world.packages[pkg.package_id.value].complete;
+        if pkg.mode == ExecutionMode::Interpreted {
+            testing::assert(complete);
+            for dependency in pkg.dependencies {
+                testing::assert(program.world.packages[dependency.value].complete)
+            }
+        } else if !complete {
+            omitted = true;
+            testing::assert(pkg.syntax.is_none());
+            testing::assert(pkg.info.types.is_empty());
+        }
+        for dependency in pkg.dependencies {
+            let position = testing::expect_some(
+                program.package_indices[dependency.value],
+                "missing dependency",
+            );
+            testing::assert(position < index)
+        }
+    }
+    testing::assert(omitted)
+}
