@@ -2499,29 +2499,32 @@ fn check_statement_list(
     terminating
 }
 
-fn switch_case_compatible(state: CheckState, case_value: Operand, tag: Operand) -> bool {
+fn switch_case_mismatch(state: CheckState, case_value: Operand, tag: Operand) -> Option[string] {
     let nil_comparison = (basic_kind(state, case_value.type_id) == go_types::BasicKind::UntypedNil
         && go_types::is_nilable_type(state.world, tag.type_id))
         || (basic_kind(state, tag.type_id) == go_types::BasicKind::UntypedNil
             && go_types::is_nilable_type(state.world, case_value.type_id));
     if nil_comparison {
-        return true
+        return Option::None
     }
-    let mut common = binary_operand_type(state, case_value, tag);
-    if common.value == state.world.invalid.value {
-        if go_types::assignable_types(state.world, case_value.type_id, tag.type_id) {
-            common = tag.type_id;
-        } else if go_types::assignable_types(state.world, tag.type_id, case_value.type_id) {
-            common = case_value.type_id;
-        }
+    if binary_operand_type(state, case_value, tag).value == state.world.invalid.value
+        && !go_types::assignable_types(state.world, case_value.type_id, tag.type_id)
+        && !go_types::assignable_types(state.world, tag.type_id, case_value.type_id) {
+        return Option::Some(
+            "mismatched types " + diagnostic_type_string(state, case_value.type_id) + " and "
+                + diagnostic_type_string(state, tag.type_id),
+        )
     }
-    common.value != state.world.invalid.value
-        && go_types::comparable(state.world, case_value.type_id)
-        && go_types::comparable(state.world, tag.type_id)
+    if !go_types::comparable(state.world, case_value.type_id) {
+        return Option::Some(noncomparable_reason(state, case_value.type_id))
+    }
+    if !go_types::comparable(state.world, tag.type_id) {
+        return Option::Some(noncomparable_reason(state, tag.type_id))
+    }
+    Option::None
 }
 
 struct SwitchCaseValue {
-    value: constant::ConstValue,
     type_id: go_types::TypeId,
     node: syntax::NodeId,
 }
@@ -2548,7 +2551,7 @@ fn record_switch_case_value(
     node: syntax::NodeId,
     operand: Operand,
     target: go_types::TypeId,
-    seen: Vec[SwitchCaseValue],
+    seen: HashMap[string, Vec[SwitchCaseValue]],
 ) -> () {
     if basic_kind(state, operand.type_id) == go_types::BasicKind::UntypedNil {
         return
@@ -2556,10 +2559,8 @@ fn record_switch_case_value(
     let Some(value) = operand.value else {
         return
     };
-    if constant::constant_kind(value) == constant::ConstantKind::Unknown {
-        return
-    }
-    let effective_type = if go_types::is_interface(state.world, target) {
+    let dynamic = go_types::is_interface(state.world, target);
+    let effective_type = if dynamic {
         default_operand_type(state, operand)
     } else {
         target
@@ -2570,11 +2571,36 @@ fn record_switch_case_value(
         state.config.sizes,
     ) {
         Some(converted) => converted,
-        None => return,
+        None => if dynamic && constant::constant_kind(value) == constant::ConstantKind::Int
+            && (constant::constant_representable(
+                value,
+                go_types::BasicKind::Int64,
+                state.config.sizes,
+            )
+                || constant::constant_representable(
+                    value,
+                    go_types::BasicKind::Uint64,
+                    state.config.sizes,
+                )) {
+            value
+        } else {
+            return
+        },
     };
-    for previous in seen {
-        if go_types::identical(state.world, previous.type_id, effective_type)
-            && constant::constant_equal(previous.value, effective_value) {
+    let key = match effective_value {
+        constant::ConstValue::String(text) => text,
+        constant::ConstValue::Int(integer) => constant::integer_to_string(integer),
+        constant::ConstValue::Rat(_) | constant::ConstValue::LargeFloat(_) => {
+            if dynamic && !constant::constant_equal(value, effective_value) {
+                return
+            }
+            constant::constant_exact_string(effective_value)
+        },
+        _ => return,
+    };
+    let bucket = seen.get_or_insert_with(key, || Vec::new());
+    for previous in bucket {
+        if go_types::identical(state.world, previous.type_id, effective_type) {
             let typed = Operand {
                 type_id: effective_type,
                 value: Option::Some(effective_value),
@@ -2592,13 +2618,15 @@ fn record_switch_case_value(
             return
         }
     }
-    seen.push(
-        SwitchCaseValue {
-            value: constant::constant_copy(effective_value),
-            type_id: effective_type,
-            node,
-        },
-    )
+    bucket.push(SwitchCaseValue { type_id: effective_type, node })
+}
+
+fn switch_conversion_type(state: CheckState, tag: go_types::TypeId) -> go_types::TypeId {
+    if go_types::is_type_parameter(state.world, tag) {
+        tag
+    } else {
+        go_types::underlying(state.world, tag)
+    }
 }
 
 fn check_expression_case(
@@ -2607,87 +2635,75 @@ fn check_expression_case(
     clause: syntax::NodeId,
     list: Vec[syntax::NodeId],
     body: Vec[syntax::NodeId],
-    tag: Option[Operand],
+    tag: Operand,
     tag_node: Option[syntax::NodeId],
-    seen_cases: Vec[SwitchCaseValue],
+    seen_cases: HashMap[string, Vec[SwitchCaseValue]],
     signature: go_types::TypeId,
     allow_fallthrough: bool,
 ) -> (bool, bool) {
     let case_scope = new_node_scope(state, parent, clause, go_types::ScopeKind::Block);
     for expression in list {
         let value = check_expression(state, case_scope, expression);
-        if tuple_arity(state, value.type_id) > 1 {
-            diagnostic(
-                state,
-                expression,
-                "multiple-value " + operand_string(state, expression, value)
-                    + " in single-value context",
-                false,
-            );
+        if !valid_value_arity(state, expression, value, false, "value")
+            || value.type_id.value == state.world.invalid.value
+            || tag.type_id.value == state.world.invalid.value {
             continue
         }
-        match tag {
-            Some(tag) => if !switch_case_compatible(state, value, tag) {
-                if value.type_id.value != state.world.invalid.value
-                    && tag.type_id.value != state.world.invalid.value {
-                    let detail = if go_types::is_nilable_type(state.world, value.type_id)
-                        && go_types::is_nilable_type(state.world, tag.type_id)
-                        && go_types::identical(state.world, value.type_id, tag.type_id) {
-                        noncomparable_reason(state, value.type_id)
-                    } else {
-                        "mismatched types " + diagnostic_type_string(state, value.type_id) + " and "
-                            + diagnostic_type_string(state, tag.type_id)
-                    };
-                    diagnostic(
-                        state,
-                        expression,
-                        "invalid case " + expression_source_text(state, expression)
-                            + " in switch on "
-                            + match tag_node {
-                                Some(tag_node) => expression_source_text(state, tag_node),
-                                None => "true",
-                            }
-                            + " ("
-                            + detail
-                            + ")",
-                        false,
-                    )
-                }
-            } else if !go_types::is_interface(state.world, tag.type_id)
-                && report_binary_operand_overflow(state, expression, value, tag.type_id) {} else {
-                update_contextual_operand_fact(state, expression, value, tag.type_id);
-                record_switch_case_value(state, expression, value, tag.type_id, seen_cases)
-            },
-            None => if value.type_id.value != state.world.invalid.value
-                && !argument_assignable(state, value, basic_type_id(state, "bool")) {
-                if go_types::is_untyped(state.world, value.type_id) {
-                    diagnostic(
-                        state,
-                        expression,
-                        "cannot convert " + operand_string(state, expression, value)
-                            + " to type bool",
-                        false,
-                    )
-                } else {
-                    diagnostic(
-                        state,
-                        expression,
-                        "invalid case " + expression_source_text(state, expression)
-                            + " in switch on true (mismatched types "
-                            + diagnostic_type_string(state, value.type_id)
-                            + " and bool)",
-                        false,
-                    )
-                }
-            } else if value.type_id.value != state.world.invalid.value {
-                update_contextual_operand_fact(
+        if let Some(constant::ConstValue::Unknown) = value.value {
+            if go_types::is_numeric(state.world, tag.type_id) || is_boolean_type(state, tag.type_id)
+                || is_string_type(state, tag.type_id) {
+                update_operand_fact(state, expression, tag.type_id, value.value);
+                continue
+            }
+        }
+        if let Some(detail) = switch_case_mismatch(state, value, tag) {
+            if go_types::is_untyped(state.world, value.type_id) {
+                let target = switch_conversion_type(state, tag.type_id);
+                diagnostic(
                     state,
                     expression,
-                    value,
-                    basic_type_id(state, "bool"),
+                    "cannot convert " + operand_string(state, expression, value) + " to type "
+                        + diagnostic_type_string(state, target),
+                    false,
                 )
-            },
+            } else {
+                let subject = match tag_node {
+                    Some(node) => expression_source_text(state, node),
+                    None => "true",
+                };
+                diagnostic(
+                    state,
+                    expression,
+                    "invalid case " + expression_source_text(state, expression) + " in switch on "
+                        + subject
+                        + " ("
+                        + detail
+                        + ")",
+                    false,
+                )
+            }
+            continue
         }
+        if go_types::is_interface(state.world, tag.type_id)
+            && go_types::is_untyped(state.world, value.type_id)
+            && value.value.is_some() {
+            let target = default_operand_type(state, value);
+            if report_binary_operand_overflow(state, expression, value, target) {
+                let _ = state.omitted_type_fact_nodes.insert(expression.value);
+            } else {
+                update_operand_fact(state, expression, target, value.value)
+            }
+        } else if report_binary_operand_overflow(
+            state,
+            expression,
+            value,
+            switch_conversion_type(state, tag.type_id),
+        ) {
+            continue
+        } else {
+            update_contextual_operand_fact(state, expression, value, tag.type_id)
+        }
+        record_switch_case_value(state, expression, value, tag.type_id, seen_cases)
     }
     let previous_fallthrough = state.fallthrough_allowed.get();
     let previous_fallthrough_context = state.fallthrough_context.get();
@@ -2723,16 +2739,8 @@ fn remaining_statements_empty(state: CheckState, statements: Vec[syntax::NodeId]
 
 fn check_switch_tag(state: CheckState, scope: go_types::ScopeId, node: syntax::NodeId) -> Operand {
     let mut value = check_expression(state, scope, node);
-    if value.type_id.value == state.world.invalid.value {
-        return value
-    }
-    if tuple_arity(state, value.type_id) > 1 {
-        diagnostic(
-            state,
-            node,
-            "multiple-value " + operand_string(state, node, value) + " in single-value context",
-            false,
-        );
+    if !valid_value_arity(state, node, value, false, "value")
+        || value.type_id.value == state.world.invalid.value {
         return invalid_operand(state)
     } else if basic_kind(state, value.type_id) == go_types::BasicKind::UntypedNil {
         diagnostic(state, node, "use of untyped nil in switch expression", false);
@@ -2792,10 +2800,13 @@ fn check_switch_statement(
         },
         None => {},
     }
-    let tag = tag_node.map(|tag| check_switch_tag(state, switch_scope, tag));
+    let tag = match tag_node {
+        Some(tag) => check_switch_tag(state, switch_scope, tag),
+        None => builtin_operand(basic_type_id(state, "bool")),
+    };
     let mut first_default: Option[syntax::NodeId] = Option::None;
     let mut all_terminate = true;
-    let seen_cases: Vec[SwitchCaseValue] = Vec::new();
+    let seen_cases: HashMap[string, Vec[SwitchCaseValue]] = HashMap::new();
     match syntax::get_kind(state.syntax.arena, body_node) {
         Some(syntax::SyntaxKind::BlockStmt { lbrace: _, list, rbrace: _ }) => {
             increase_depth(state.breakable_depth);
