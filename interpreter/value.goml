@@ -9,6 +9,7 @@ pub type HostValueRef = dyn HostValueMarker;
 
 pub struct NativeInvocation {
     pub value: HostValueRef,
+    argument_slices: Option[Vec[(isize, SliceValue)]],
 }
 
 pub struct NativeCompletionQueue {
@@ -107,11 +108,17 @@ extern fn wait_native_completion(queue: HostValueRef) -> bool;
 extern fn close_native_completion_queue(queue: HostValueRef) -> ();
 
 fn new_native_invocation(call_id: isize, variadic: bool) -> NativeInvocation {
-    NativeInvocation { value: new_native_invocation_value(call_id, variadic) }
+    NativeInvocation {
+        value: new_native_invocation_value(call_id, variadic),
+        argument_slices: Option::None,
+    }
 }
 
 fn new_native_value_invocation(function: HostValueRef, variadic: bool) -> NativeInvocation {
-    NativeInvocation { value: new_native_value_invocation_value(function, variadic) }
+    NativeInvocation {
+        value: new_native_value_invocation_value(function, variadic),
+        argument_slices: Option::None,
+    }
 }
 
 fn new_native_completion_queue(capacity: isize) -> NativeCompletionQueue {

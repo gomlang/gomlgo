@@ -75,7 +75,6 @@ struct NativePrepared {
     variadic: bool,
     reflect_value_of: bool,
     runtime_stack: bool,
-    argument_slices: Vec[Option[SliceValue]],
 }
 
 enum RuntimePlace {
@@ -207,6 +206,7 @@ struct VmState {
     steps: Ref[i64],
     depth: Ref[isize],
     location: Ref[bytecode::SourceLocation],
+    native_calls: Vec[NativePrepared],
     native_completions: NativeCompletionQueue,
     native_callback_queue: Ref[Option[NativeCallbackQueue]],
     native_callbacks: Vec[NativeCallbackTarget],
@@ -4616,17 +4616,6 @@ fn recover_from_frame(state: VmState, frame: Frame, target_type: go_types::TypeI
     }
 }
 
-fn native_call_value(state: VmState, id: bytecode::NativeCallId) -> Result[
-    bytecode::NativeCall,
-    string,
-] {
-    if id.value < 0 || id.value >= state.program.native_calls.len() {
-        Result::Err(f"invalid native call {id.value}")
-    } else {
-        Result::Ok(state.program.native_calls[id.value])
-    }
-}
-
 fn native_type_value(state: VmState, type_id: go_types::TypeId) -> Option[bytecode::NativeType] {
     if type_id.value >= 0 && type_id.value < state.native_type_indices.len() {
         let cached = state.native_type_indices[type_id.value];
@@ -5679,25 +5668,36 @@ fn native_panic_payload(state: VmState, value: HostValueRef) -> Result[PanicPayl
     )
 }
 
+fn native_call_targets(program: bytecode::BytecodeProgram) -> Vec[NativePrepared] {
+    let targets = Vec::with_capacity(program.native_calls.len());
+    for index in 0..program.native_calls.len() {
+        let call = program.native_calls[index];
+        targets.push(
+            NativePrepared {
+                id: Option::Some(bytecode::native_call_id(index)),
+                function: Option::None,
+                parameter_types: call.parameter_types,
+                parameter_keys: call.parameter_type_keys,
+                result_types: call.result_types,
+                result_keys: call.result_type_keys,
+                variadic: call.variadic,
+                reflect_value_of: call.import_path == "reflect" && call.symbol == "ValueOf",
+                runtime_stack: call.import_path == "runtime" && call.symbol == "Stack",
+            },
+        )
+    }
+    targets
+}
+
 fn static_native_prepared(state: VmState, id: bytecode::NativeCallId) -> Result[
     NativePrepared,
     string,
 ] {
-    let call = native_call_value(state, id)?;
-    Result::Ok(
-        NativePrepared {
-            id: Option::Some(id),
-            function: Option::None,
-            parameter_types: call.parameter_types,
-            parameter_keys: call.parameter_type_keys,
-            result_types: call.result_types,
-            result_keys: call.result_type_keys,
-            variadic: call.variadic,
-            reflect_value_of: call.import_path == "reflect" && call.symbol == "ValueOf",
-            runtime_stack: call.import_path == "runtime" && call.symbol == "Stack",
-            argument_slices: Vec::new(),
-        },
-    )
+    if id.value < 0 || id.value >= state.native_calls.len() {
+        Result::Err(f"invalid native call {id.value}")
+    } else {
+        Result::Ok(state.native_calls[id.value])
+    }
 }
 
 fn dynamic_native_prepared(
@@ -5718,7 +5718,6 @@ fn dynamic_native_prepared(
             variadic,
             reflect_value_of: false,
             runtime_stack: false,
-            argument_slices: Vec::new(),
         },
     )
 }
@@ -5762,7 +5761,9 @@ fn pointer_identity_argument(value: Value) -> Option[dyn HostValueMarker] {
 
 fn native_argument_slice(value: Value) -> Option[SliceValue] {
     match value {
-        Value::Local(LocalValue::Slice(slice)) => Option::Some(copy_slice(slice)),
+        Value::Local(LocalValue::Slice(slice)) if slice.backing.is_some() => Option::Some(
+            copy_slice(slice),
+        ),
         Value::Interface { static_type: _, dynamic_type: Some(_), value: Some(value) } => {
             native_argument_slice(value.get())
         },
@@ -5800,7 +5801,14 @@ fn prepare_native_value_invocation(state: VmState, native: NativePrepared, argum
         ),
     };
     for index in 0..arguments.len() {
-        native.argument_slices.push(native_argument_slice(arguments[index]));
+        if let Some(slice) = native_argument_slice(arguments[index]) {
+            match invocation.argument_slices {
+                Some(writes) => writes.push((index, slice)),
+                None => {
+                    invocation.argument_slices = Option::Some(Vec::from_array([(index, slice)]));
+                },
+            }
+        }
         let argument = if nil_native_parameter(arguments[index], native.parameter_keys[index]) {
             new_native_nil()
         } else if native.reflect_value_of {
@@ -5842,54 +5850,38 @@ fn prepare_native_runtime_context(
     }
 }
 
-fn apply_native_slice_writebacks(
-    state: VmState,
-    native: NativePrepared,
-    invocation: NativeInvocation,
-) -> Result[(), string] {
-    for index in 0..native.argument_slices.len() {
-        match native.argument_slices[index] {
-            Some(slice) => match slice.backing {
-                Some(backing) => {
-                    let argument = native_invocation_argument(
-                        invocation.value as dyn HostValueMarker,
-                        index,
-                    );
-                    if let Some(storage) = direct_backing(state.memory, backing) {
-                        if shared_slice(
-                            argument,
-                            element_address(storage, slice.offset),
-                            slice.capacity,
-                        ) {
-                            continue
-                        }
-                    }
-                    let native_length = native_value_length(argument);
-                    let length = if native_length < slice.length {
-                        native_length
-                    } else {
-                        slice.length
-                    };
-                    let element_key = native_runtime_type_key(
-                        state.program.world,
-                        slice.element_type,
-                    )?;
-                    for element_index in 0..length {
-                        store_place(
-                            state.memory,
-                            index_place(backing, slice.offset + element_index),
-                            native_result(
-                                state,
-                                native_value_index(argument, element_index),
-                                slice.element_type,
-                                element_key,
-                            )?,
-                        )?
-                    }
-                },
-                None => {},
-            },
-            None => {},
+fn apply_native_slice_writebacks(state: VmState, invocation: NativeInvocation) -> Result[(), string] {
+    let Some(writes) = invocation.argument_slices else {
+        return Result::Ok(())
+    };
+    for (index, slice) in writes {
+        let Some(backing) = slice.backing else {
+            continue
+        };
+        let argument = native_invocation_argument(invocation.value as dyn HostValueMarker, index);
+        if let Some(storage) = direct_backing(state.memory, backing) {
+            if shared_slice(argument, element_address(storage, slice.offset), slice.capacity) {
+                continue
+            }
+        }
+        let native_length = native_value_length(argument);
+        let length = if native_length < slice.length {
+            native_length
+        } else {
+            slice.length
+        };
+        let element_key = native_runtime_type_key(state.program.world, slice.element_type)?;
+        for element_index in 0..length {
+            store_place(
+                state.memory,
+                index_place(backing, slice.offset + element_index),
+                native_result(
+                    state,
+                    native_value_index(argument, element_index),
+                    slice.element_type,
+                    element_key,
+                )?,
+            )?
         }
     }
     Result::Ok(())
@@ -5900,7 +5892,7 @@ fn finish_native_value_invocation(
     native: NativePrepared,
     invocation: NativeInvocation,
 ) -> Result[InvocationOutcome, string] {
-    apply_native_slice_writebacks(state, native, invocation)?;
+    apply_native_slice_writebacks(state, invocation)?;
     let error = native_invocation_error(invocation.value as dyn HostValueMarker);
     if error != "" {
         return Result::Err(error)
@@ -9841,6 +9833,7 @@ fn initialize_state(program: bytecode::BytecodeProgram, config: VmConfig) -> Res
                 function: bytecode::function_id(-1),
             },
         ),
+        native_calls: native_call_targets(program),
         native_completions,
         native_callback_queue: Ref::new(Option::None),
         native_callbacks: Vec::new(),
