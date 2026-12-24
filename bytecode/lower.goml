@@ -2486,8 +2486,30 @@ fn lower_composite_literal(
     builder: FunctionBuilder,
     node: syntax::NodeId,
     elements: Vec[syntax::NodeId],
+    elided: bool,
 ) -> Result[Vec[RegisterId], string] {
     let type_id = node_type(builder, node)?;
+    if elided {
+        if let Some(element) = pointer_element(builder, type_id) {
+            let value = lower_literal_value(builder, node, element, elements)?;
+            let target = new_register(builder, type_id);
+            emit(
+                builder,
+                node,
+                InstructionKind::Allocate { target, type_id: element, value: Option::Some(value) },
+            )?;
+            return Result::Ok(Vec::from_array([target]))
+        }
+    }
+    Result::Ok(Vec::from_array([lower_literal_value(builder, node, type_id, elements)?]))
+}
+
+fn lower_literal_value(
+    builder: FunctionBuilder,
+    node: syntax::NodeId,
+    type_id: go_types::TypeId,
+    elements: Vec[syntax::NodeId],
+) -> Result[RegisterId, string] {
     let underlying = go_types::underlying(builder.world, type_id);
     if !go_types::has_type(builder.world, underlying) {
         return Result::Err("composite literal has an invalid type")
@@ -2531,7 +2553,7 @@ fn lower_composite_literal(
                     _ => return Result::Err("map literal element has no key"),
                 }
             }
-            return Result::Ok(Vec::from_array([target]))
+            return Result::Ok(target)
         },
         _ => {},
     }
@@ -2624,7 +2646,7 @@ fn lower_composite_literal(
         node,
         InstructionKind::MakeAggregate { target, type_id, elements: values, length },
     )?;
-    Result::Ok(Vec::from_array([target]))
+    Result::Ok(target)
 }
 
 fn generic_function_origin(builder: FunctionBuilder, node: syntax::NodeId) -> Option[
@@ -3053,12 +3075,12 @@ fn lower_ordered_expression(builder: FunctionBuilder, node: syntax::NodeId) -> R
             Result::Ok(Vec::from_array([target]))
         },
         syntax::SyntaxKind::CompositeLit {
-            type_node: _,
+            type_node,
             lbrace: _,
             elements,
             rbrace: _,
             incomplete: _,
-        } => lower_composite_literal(builder, node, elements),
+        } => lower_composite_literal(builder, node, elements, type_node.is_none()),
         syntax::SyntaxKind::IndexListExpr { expression: _, lbrack: _, indices: _, rbrack: _ } => match lower_generic_function_value(
             builder,
             node,
