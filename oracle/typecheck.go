@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"go/ast"
 	"go/constant"
-	"go/importer"
 	"go/parser"
 	"go/scanner"
 	"go/token"
@@ -914,7 +913,7 @@ func checkPackage(input []byte, table *typeTable) typeCheckResponse {
 	config := &types.Config{
 		GoVersion: request.GoVersion, IgnoreFuncBodies: request.Config.IgnoreFuncBodies,
 		FakeImportC: request.Config.FakeImportC, DisableUnusedImportCheck: request.Config.DisableUnusedImportCheck,
-		Importer: importer.ForCompiler(importFiles, runtime.Compiler, targetLookup(request)), Sizes: sizes,
+		Importer: targetImporter(request, files, importFiles), Sizes: sizes,
 	}
 	config.Error = func(err error) { appendTypeDiagnostic(&response.Diagnostics, fset, err) }
 	pkg, _ := config.Check(request.PackagePath, fset, files, info)
