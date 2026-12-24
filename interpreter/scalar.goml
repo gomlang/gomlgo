@@ -335,25 +335,30 @@ fn scalar_source_bits(frame: Frame, id: bytecode::RegisterId, code: u64) -> Opti
     }
 }
 
+fn scalar_extreme_pair(bits: u64, next: u64, code: u64, minimum: bool) -> u64 {
+    let width = (code & 0x7f.to_u64()).to_isize();
+    if code & SCALAR_FLOAT != 0.to_u64() {
+        return float_extreme_bits(bits, next, width, minimum)
+    }
+    let less = if code & 0x80.to_u64() != 0.to_u64() {
+        signed_integer(next, width) < signed_integer(bits, width)
+    } else {
+        next < bits
+    };
+    if less == minimum {
+        next
+    } else {
+        bits
+    }
+}
+
 fn scalar_extreme_bits(frame: Frame, arguments: Vec[bytecode::RegisterId], code: u64, minimum: bool) -> Option[
     u64,
 ] {
-    let width = (code & 0x7f.to_u64()).to_isize();
     let mut bits = scalar_source_bits(frame, arguments[0], code)?;
     for index in 1..arguments.len() {
         let next = scalar_source_bits(frame, arguments[index], code)?;
-        if code & SCALAR_FLOAT != 0.to_u64() {
-            bits = float_extreme_bits(bits, next, width, minimum);
-        } else {
-            let less = if code & 0x80.to_u64() != 0.to_u64() {
-                signed_integer(next, width) < signed_integer(bits, width)
-            } else {
-                next < bits
-            };
-            if less == minimum {
-                bits = next;
-            }
-        }
+        bits = scalar_extreme_pair(bits, next, code, minimum);
     }
     Option::Some(bits)
 }

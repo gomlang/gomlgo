@@ -10,6 +10,12 @@ const ARITHMETIC_COPY: isize = 19;
 
 const ARITHMETIC_CONVERT: isize = 20;
 
+const ARITHMETIC_MIN: isize = 21;
+
+const ARITHMETIC_MAX: isize = 22;
+
+const ARITHMETIC_COMPLEX: isize = 23;
+
 struct ArithmeticStep {
     kind: isize,
     index: isize,
@@ -59,6 +65,40 @@ fn arithmetic_literal(value: Option[Value], layout: ScalarLayout) -> Option[u64]
     Option::None
 }
 
+fn arithmetic_kind(kind: ScalarKind) -> bool {
+    real_scalar_kind(kind) || kind == ScalarKind::Complex
+}
+
+fn arithmetic_immediate(
+    index: isize,
+    target: isize,
+    layout: ScalarLayout,
+    real: u64,
+    imaginary: u64,
+) -> ArithmeticStep {
+    ArithmeticStep {
+        kind: if layout.kind == ScalarKind::Complex {
+            ARITHMETIC_COMPLEX
+        } else {
+            ARITHMETIC_LITERAL
+        },
+        index,
+        target,
+        left: 0,
+        right: 0,
+        left_code: real,
+        right_code: imaginary,
+    }
+}
+
+fn arithmetic_slot_code(frame: Frame, slot: isize) -> u64 {
+    if slot < frame.registers.len() {
+        frame.scalar[frame.registers.len() + slot]
+    } else {
+        frame.scalar[frame.locals.len() + slot]
+    }
+}
+
 fn arithmetic_body(
     uses: FunctionUses,
     registers: Vec[ScalarLayout],
@@ -79,7 +119,13 @@ fn arithmetic_body(
             },
             bytecode::InstructionKind::RenewLocal { .. } | bytecode::InstructionKind::Constant {
                 ..,
-            } | bytecode::InstructionKind::Binary { .. } | bytecode::InstructionKind::Convert { .. } => {
+            } | bytecode::InstructionKind::Binary { .. } | bytecode::InstructionKind::Convert { .. } | bytecode::InstructionKind::Call {
+                target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Min),
+                ..,
+            } | bytecode::InstructionKind::Call {
+                target: bytecode::CallTarget::Builtin(bytecode::BuiltinKind::Max),
+                ..,
+            } => {
                 step_count += 1;
             },
             bytecode::InstructionKind::Load { .. } | bytecode::InstructionKind::Store { .. } => {},
@@ -100,7 +146,7 @@ fn arithmetic_body(
                     first_place = target.value;
                 }
                 if local.value < 0 || local.value >= locals.len()
-                    || !real_scalar_kind(locals[local.value].kind)
+                    || !arithmetic_kind(locals[local.value].kind)
                     || target.value != first_place + places.len()
                     || !uses_within(
                         uses.places,
@@ -117,19 +163,17 @@ fn arithmetic_body(
             },
             bytecode::InstructionKind::RenewLocal { local } => {
                 if last_load_use > index || local.value < 0 || local.value >= locals.len()
-                    || !real_scalar_kind(locals[local.value].kind) {
+                    || !arithmetic_kind(locals[local.value].kind) {
                     return Option::None
                 }
                 steps.push(
-                    ArithmeticStep {
-                        kind: ARITHMETIC_LITERAL,
+                    arithmetic_immediate(
                         index,
-                        target: base + local.value,
-                        left: 0,
-                        right: 0,
-                        left_code: 0.to_u64(),
-                        right_code: 0.to_u64(),
-                    },
+                        base + local.value,
+                        locals[local.value],
+                        0.to_u64(),
+                        0.to_u64(),
+                    ),
                 );
                 continue
             },
@@ -157,7 +201,7 @@ fn arithmetic_body(
                             target: base + local,
                             left: source,
                             right: 0,
-                            left_code: 0.to_u64(),
+                            left_code: scalar_layout_code(locals[local]),
                             right_code: 0.to_u64(),
                         },
                     );
@@ -171,13 +215,19 @@ fn arithmetic_body(
                 target,
                 ..,
             } => target.value,
+            bytecode::InstructionKind::Call { results, .. } => if results.len() == 1
+                && operations[index].kind == 73 {
+                results[0].value
+            } else {
+                return Option::None
+            },
             _ => return Option::None,
         };
         if first_register < 0 {
             first_register = target;
         }
         if target < 0 || target >= registers.len() || target != first_register + slots.len()
-            || !real_scalar_kind(registers[target].kind)
+            || !arithmetic_kind(registers[target].kind)
             || !uses_within(uses.registers, target, block.id.value, index + 1, count, false) {
             return Option::None
         }
@@ -199,23 +249,56 @@ fn arithmetic_body(
                 if operations[index].kind != 18 {
                     return Option::None
                 }
-                let bits = arithmetic_literal(
-                    constants[operations[index].source],
-                    registers[target],
-                )?;
+                let value = constants[operations[index].source];
+                let layout = registers[target];
+                if let Some(Value::Local(LocalValue::Complex { real, imaginary, width })) = value {
+                    if layout.kind != ScalarKind::Complex || layout.width != width {
+                        return Option::None
+                    }
+                    arithmetic_immediate(index, target, layout, real, imaginary)
+                } else {
+                    arithmetic_immediate(
+                        index,
+                        target,
+                        layout,
+                        arithmetic_literal(value, layout)?,
+                        0.to_u64(),
+                    )
+                }
+            },
+            bytecode::InstructionKind::Call {
+                target: bytecode::CallTarget::Builtin(kind),
+                arguments,
+                ..,
+            } => {
+                if arguments.len() != 2 || !real_scalar_kind(registers[target].kind) {
+                    return Option::None
+                }
+                let left = arithmetic_slot(slots, first_register, arguments[0].value);
+                let right = arithmetic_slot(slots, first_register, arguments[1].value);
+                if left < 0 || right < 0
+                    || scalar_layout_code(registers[arguments[0].value]) != target_code
+                    || scalar_layout_code(registers[arguments[1].value]) != target_code {
+                    return Option::None
+                }
+                let operation = match kind {
+                    bytecode::BuiltinKind::Min => ARITHMETIC_MIN,
+                    bytecode::BuiltinKind::Max => ARITHMETIC_MAX,
+                    _ => return Option::None,
+                };
                 ArithmeticStep {
-                    kind: ARITHMETIC_LITERAL,
+                    kind: operation,
                     index,
                     target,
-                    left: 0,
-                    right: 0,
-                    left_code: bits,
-                    right_code: 0.to_u64(),
+                    left,
+                    right,
+                    left_code: target_code,
+                    right_code: target_code,
                 }
             },
             bytecode::InstructionKind::Convert { source, .. } => {
                 let left = arithmetic_slot(slots, first_register, source.value);
-                if left < 0 || operations[index].kind != 70 {
+                if left < 0 || (operations[index].kind != 70 && operations[index].kind != 74) {
                     return Option::None
                 }
                 ArithmeticStep {
@@ -239,7 +322,7 @@ fn arithmetic_body(
                 let kind = sequential_binary_kind(op);
                 if kind > 11 || target_code != left_code
                     || registers[left.value].kind != registers[right.value].kind
-                    || (registers[left.value].kind == ScalarKind::Float
+                    || (registers[left.value].kind != ScalarKind::Integer
                         && (kind > 4 || right_code != left_code)) {
                     return Option::None
                 }
@@ -492,34 +575,55 @@ fn execute_arithmetic_loop(
             return ""
         }
         for step in plan.steps {
-            if step.kind == ARITHMETIC_LITERAL {
-                slots[step.target] = step.left_code;
+            if step.kind >= ARITHMETIC_LITERAL {
+                if step.kind == ARITHMETIC_LITERAL {
+                    slots[step.target] = step.left_code;
+                    continue
+                }
+                if step.kind == ARITHMETIC_COMPLEX {
+                    slots[step.target] = scalar_complex_bits(
+                        slots,
+                        arithmetic_slot_code(frame, step.target),
+                        step.left_code,
+                        step.right_code,
+                    );
+                    continue
+                }
+                let left = slots[step.left];
+                if step.kind == ARITHMETIC_COPY {
+                    if step.left_code & SCALAR_WIDE != 0.to_u64() {
+                        copy_imaginary_slot(
+                            slots,
+                            arithmetic_slot_code(frame, step.left),
+                            arithmetic_slot_code(frame, step.target),
+                        );
+                    }
+                    slots[step.target] = left;
+                } else if step.kind == ARITHMETIC_CONVERT {
+                    slots[step.target] = if step.left_code & SCALAR_COMPLEX != 0.to_u64() {
+                        convert_complex_bits(
+                            slots,
+                            arithmetic_slot_code(frame, step.left),
+                            arithmetic_slot_code(frame, step.target),
+                            left,
+                        )
+                    } else {
+                        convert_real_bits(left, step.left_code, step.right_code)
+                    };
+                } else {
+                    slots[step.target] = scalar_extreme_pair(
+                        left,
+                        slots[step.right],
+                        step.left_code,
+                        step.kind == ARITHMETIC_MIN,
+                    );
+                }
                 continue
             }
             let left = slots[step.left];
-            if step.kind == ARITHMETIC_COPY {
-                slots[step.target] = left;
-                continue
-            }
-            if step.kind == ARITHMETIC_CONVERT {
-                slots[step.target] = convert_real_bits(left, step.left_code, step.right_code);
-                continue
-            }
             let right = slots[step.right];
             let width = (step.left_code & 0x7f.to_u64()).to_isize();
-            let result = if step.left_code & SCALAR_FLOAT != 0.to_u64() {
-                float_binary_bits(
-                    sequential_binary_operation(step.kind),
-                    float_number_bits(left, width),
-                    float_number_bits(right, width),
-                    width,
-                ).map(
-                    |pair| {
-                        let (bits, _) = pair;
-                        bits
-                    },
-                )
-            } else {
+            let result = if step.left_code & (SCALAR_FLOAT | SCALAR_COMPLEX) == 0.to_u64() {
                 scalar_integer_arithmetic(
                     step.kind,
                     left,
@@ -529,6 +633,23 @@ fn execute_arithmetic_loop(
                     (step.right_code & 0x7f.to_u64()).to_isize(),
                     step.right_code & 0x80.to_u64() != 0.to_u64(),
                 ).map(|bits| normalize_integer(bits, width))
+            } else if step.left_code & SCALAR_FLOAT != 0.to_u64() {
+                float_binary_bits(
+                    sequential_binary_operation(step.kind),
+                    float_number_bits(left, width),
+                    float_number_bits(right, width),
+                    width,
+                ).map(|pair| pair.0)
+            } else {
+                scalar_complex_binary(
+                    slots,
+                    sequential_binary_operation(step.kind),
+                    arithmetic_slot_code(frame, step.left),
+                    left,
+                    arithmetic_slot_code(frame, step.right),
+                    right,
+                    arithmetic_slot_code(frame, step.target),
+                ).map(|pair| pair.0)
             };
             match result {
                 Ok(bits) => {
