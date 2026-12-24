@@ -6,6 +6,26 @@ use gomlgo::parser;
 use std::bytes;
 use std::testing;
 
+fn assert_declaration_matches(declaration: string, valid: bool) -> () {
+    let source = bytes::Bytes::from_string("package p\n" + declaration + "\n");
+    let expected = testing::expect_ok(differential::run_oracle("parse-file", source), declaration);
+    testing::assert_eq(expected.ok, valid);
+    for actual in[
+        parser::parse_file_bytes(source),
+        parser::parse_file_bytes_without_comments(source),
+    ] {
+        if let Err(message) = compare_diagnostics(declaration, actual, expected) {
+            testing::fail(message)
+        }
+        let root = testing::expect_some(actual.root, declaration);
+        if let Some(diff) = compare_ast(ast::to_json(root), expected.ast, Mode::Comments) {
+            testing::fail(
+                f"{declaration} {diff.path} expected={diff.expected} actual={diff.actual}",
+            )
+        }
+    }
+}
+
 #[test]
 fn matches_recovered_parameter_fields_and_delayed_diagnostics() -> () {
     for declaration in[
@@ -16,25 +36,22 @@ fn matches_recovered_parameter_fields_and_delayed_diagnostics() -> () {
         "func F[T any, U, ~int, V]() {}",
         "func F(x int, y, z) {}",
     ] {
-        let source = bytes::Bytes::from_string("package p\n" + declaration + "\n");
-        let expected = testing::expect_ok(
-            differential::run_oracle("parse-file", source),
-            declaration,
-        );
-        testing::assert(!expected.ok);
-        for actual in[
-            parser::parse_file_bytes(source),
-            parser::parse_file_bytes_without_comments(source),
-        ] {
-            if let Err(message) = compare_diagnostics(declaration, actual, expected) {
-                testing::fail(message)
-            }
-            let root = testing::expect_some(actual.root, declaration);
-            if let Some(diff) = compare_ast(ast::to_json(root), expected.ast, Mode::Comments) {
-                testing::fail(
-                    f"{declaration} {diff.path} expected={diff.expected} actual={diff.actual}",
-                )
-            }
-        }
+        assert_declaration_matches(declaration, false)
+    }
+}
+
+#[test]
+fn matches_nested_type_prefixes_channel_arrows_and_unary_precedence() -> () {
+    for declaration in[
+        "type T *[][n]map[[m]K]chan<- (<-chan *V)",
+        "type S map[[x]K][len([3]byte{})]map[*T][]func(*U) *V",
+        "type M map[[len([]byte{})]K]map[chan<- T][m+n]*A[B]",
+        "var _ = !^-*p.x[0]",
+        "var _ = <-chan<-chan<-chan int",
+    ] {
+        assert_declaration_matches(declaration, true)
+    }
+    for declaration in["type T (*[n]map[*K][]V", "type T []map[K][n,]*V", "var _ = <-chan<-chan<-T"] {
+        assert_declaration_matches(declaration, false)
     }
 }

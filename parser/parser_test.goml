@@ -2,6 +2,7 @@ package parser;
 
 use gomlgo::ast;
 use gomlgo::differential;
+use gomlgo::token;
 use std::bytes;
 use std::json;
 use std::testing;
@@ -1236,4 +1237,30 @@ fn keeps_later_lexical_errors_out_of_package_clause_lookahead() -> () {
     testing::assert_eq(parsed.diagnostics.len(), 2);
     testing::assert_eq(parsed.diagnostics[1].offset, prefix.byte_len());
     testing::assert_eq(parsed.diagnostics[1].message, "illegal character NUL")
+}
+
+#[test]
+fn builds_long_unary_and_type_chains_in_source_order() -> () {
+    let count = 16384;
+    let expression = parse_expr("!".repeat(count) + "x");
+    testing::assert(expression.diagnostics.is_empty());
+    let mut operand = testing::expect_some(expression.root, "missing unary chain");
+    for index in 0..count {
+        testing::assert_eq(operand.span.start, index);
+        testing::assert_eq(operand.span.end, count + 1);
+        operand = testing::expect_some(ast::get_node(operand, "x"), "missing operand");
+    }
+    testing::assert_eq(ast::get_string(operand, "name").unwrap_or(""), "x");
+    let source = bytes::Bytes::from_string("*[]".repeat(count) + "T");
+    let parser = parser_new(source);
+    let mut element = parse_type(parser);
+    testing::assert(at(parser, token::Kind::Semicolon));
+    testing::assert(parser.diagnostics.is_empty());
+    for index in 0..count {
+        testing::assert_eq(element.span.start, 3 * index);
+        let slice = testing::expect_some(ast::get_node(element, "x"), "missing pointer element");
+        testing::assert_eq(slice.span.start, 3 * index + 1);
+        element = testing::expect_some(ast::get_node(slice, "elt"), "missing slice element");
+    }
+    testing::assert_eq(ast::get_string(element, "name").unwrap_or(""), "T")
 }
