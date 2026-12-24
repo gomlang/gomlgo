@@ -9,3 +9,8 @@ fn preserves_array_snapshots_across_updates_conversions_and_ranges() -> () {
 fn aggregate_slice_operations_preserve_overlap_and_nested_values() -> () {
     assert_matches_go("aggregate_copy")
 }
+
+#[test]
+fn elided_pointer_literals_allocate_distinct_initialized_values() -> () {
+    assert_matches_go("elided_pointers")
+}
