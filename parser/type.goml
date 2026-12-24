@@ -93,7 +93,12 @@ fn parse_declared_type(parser: Parser) -> (Option[ast::Node], isize, ast::Node) 
             None => false,
         };
         if !generic {
-            return (Option::None, -1, close_array_length(parser, opening, Option::Some(expression)))
+            close_array_length(parser);
+            return (
+                Option::None,
+                -1,
+                parse_array_element(parser, opening, Option::Some(expression)),
+            )
         }
         parameters = Option::Some(parse_parameter_list(parser, opening, false, parameter));
     }
@@ -151,44 +156,66 @@ fn parse_named_type(parser: Parser, name: ast::Node) -> ast::Node {
     result
 }
 
-fn parse_array_type(parser: Parser) -> ast::Node {
+enum PrefixKind {
+    Pointer,
+    Slice,
+    Array,
+    Map,
+    Channel,
+    Parenthesized,
+}
+
+struct TypePrefix {
+    kind: PrefixKind,
+    start: isize,
+    arrow: isize,
+}
+
+fn type_prefix(kind: PrefixKind, start: isize) -> TypePrefix {
+    TypePrefix { kind, start, arrow: -1 }
+}
+
+fn parse_array_prefix(parser: Parser) -> TypePrefix {
     let left = expect(parser, token::Kind::Lbrack);
-    let length = if at(parser, token::Kind::Rbrack) {
-        Option::None
-    } else if let Some(ellipsis) = eat(parser, token::Kind::Ellipsis) {
-        Option::Some(
-            ast::typed_node(
-                ast::Kind::Ellipsis,
-                ellipsis.start,
-                ellipsis.end,
-                ast::Fields::Ellipsis { ellipsis: ellipsis.start, elt: Option::None },
-            ),
+    if eat(parser, token::Kind::Rbrack).is_some() {
+        return type_prefix(PrefixKind::Slice, left.start)
+    }
+    let length = if let Some(ellipsis) = eat(parser, token::Kind::Ellipsis) {
+        ast::typed_node(
+            ast::Kind::Ellipsis,
+            ellipsis.start,
+            ellipsis.end,
+            ast::Fields::Ellipsis { ellipsis: ellipsis.start, elt: Option::None },
         )
     } else {
         let saved_level = parser.expr_level.get();
         parser.expr_level.set(saved_level + 1);
         let length = parse_expression(parser);
         parser.expr_level.set(saved_level);
-        Option::Some(length)
+        length
     };
-    close_array_length(parser, left, length)
+    close_array_length(parser);
+    parser.prefix_arguments.push(length);
+    type_prefix(PrefixKind::Array, left.start)
 }
 
-fn close_array_length(parser: Parser, left: token::Token, length: Option[ast::Node]) -> ast::Node {
+fn close_array_length(parser: Parser) -> () {
     if let Some(comma) = eat(parser, token::Kind::Comma) {
         report(parser, comma.start, "unexpected comma; expecting ]")
     }
     let _ = expect_and_advance(parser, token::Kind::Rbrack);
-    parse_array_element(parser, left, length)
 }
 
 fn parse_array_element(parser: Parser, left: token::Token, length: Option[ast::Node]) -> ast::Node {
-    let element = parse_type(parser);
+    array_type_node(left.start, length, parse_type(parser))
+}
+
+fn array_type_node(start: isize, length: Option[ast::Node], element: ast::Node) -> ast::Node {
     ast::typed_node(
         ast::Kind::ArrayType,
-        left.start,
+        start,
         element.span.end,
-        ast::Fields::ArrayType { lbrack: left.start, len: length, elt: element },
+        ast::Fields::ArrayType { lbrack: start, len: length, elt: element },
     )
 }
 
@@ -213,17 +240,12 @@ fn parse_array_field_or_instance(parser: Parser, name: ast::Node) -> (bool, ast:
     }
 }
 
-fn parse_pointer_type(parser: Parser) -> ast::Node {
-    let star = expect(parser, token::Kind::Mul);
-    pointer_type_node(star, parse_type(parser))
-}
-
-fn pointer_type_node(star: token::Token, element: ast::Node) -> ast::Node {
+fn pointer_type_node(star: isize, element: ast::Node) -> ast::Node {
     ast::typed_node(
         ast::Kind::StarExpr,
-        star.start,
+        star,
         element.span.end,
-        ast::Fields::StarExpr { star: star.start, x: element },
+        ast::Fields::StarExpr { star: star, x: element },
     )
 }
 
@@ -573,15 +595,15 @@ fn parse_embedded_field_type(parser: Parser) -> ast::Node {
     };
     let mut field_type = parse_named_type(parser, parse_ident(parser));
     if let Some(star) = inner_star {
-        field_type = pointer_type_node(star, field_type);
+        field_type = pointer_type_node(star.start, field_type);
     }
     if let Some(left) = opening {
         if let Some(right) = eat(parser, token::Kind::Rparen) {
-            field_type = parenthesized_type_node(left, field_type, right);
+            field_type = parenthesized_type_node(left.start, field_type, right);
         }
     }
     match outer_star {
-        Some(star) => pointer_type_node(star, field_type),
+        Some(star) => pointer_type_node(star.start, field_type),
         None => field_type,
     }
 }
@@ -740,36 +762,38 @@ fn parse_interface_type(parser: Parser) -> ast::Node {
     )
 }
 
-fn parse_map_type(parser: Parser) -> ast::Node {
+fn parse_map_prefix(parser: Parser) -> TypePrefix {
     let keyword = expect(parser, token::Kind::Map);
     let _ = expect_and_advance(parser, token::Kind::Lbrack);
     let key = parse_type(parser);
     let _ = expect_and_advance(parser, token::Kind::Rbrack);
-    let value = parse_type(parser);
-    ast::typed_node(
-        ast::Kind::MapType,
-        keyword.start,
-        value.span.end,
-        ast::Fields::MapType { map_pos: keyword.start, key: key, value: value },
-    )
+    parser.prefix_arguments.push(key);
+    type_prefix(PrefixKind::Map, keyword.start)
 }
 
-fn parse_chan_type(parser: Parser) -> ast::Node {
+fn parse_chan_prefix(parser: Parser) -> TypePrefix {
     let start = current(parser).start;
     let mut arrow = -1;
-    let mut direction = 3;
     if let Some(receive) = eat(parser, token::Kind::Arrow) {
         arrow = receive.start;
-        direction = 2;
         let _ = expect_and_advance(parser, token::Kind::Chan);
     } else {
         let _ = expect(parser, token::Kind::Chan);
         if let Some(send) = eat(parser, token::Kind::Arrow) {
             arrow = send.start;
-            direction = 1;
         }
     }
-    let value = parse_type(parser);
+    TypePrefix { kind: PrefixKind::Channel, start, arrow }
+}
+
+fn channel_type_node(start: isize, arrow: isize, value: ast::Node) -> ast::Node {
+    let direction = if arrow < 0 {
+        3
+    } else if arrow == start {
+        2
+    } else {
+        1
+    };
     ast::typed_node(
         ast::Kind::ChanType,
         start,
@@ -778,35 +802,67 @@ fn parse_chan_type(parser: Parser) -> ast::Node {
     )
 }
 
-fn parse_parenthesized_type(parser: Parser) -> ast::Node {
-    let left = expect(parser, token::Kind::Lparen);
-    let type_value = parse_type(parser);
-    let right = expect_and_advance(parser, token::Kind::Rparen);
-    parenthesized_type_node(left, type_value, right)
-}
-
-fn parenthesized_type_node(left: token::Token, type_value: ast::Node, right: token::Token) -> ast::Node {
+fn parenthesized_type_node(left: isize, type_value: ast::Node, right: token::Token) -> ast::Node {
     ast::typed_node(
         ast::Kind::ParenExpr,
-        left.start,
+        left,
         right.end,
-        ast::Fields::ParenExpr { lparen: left.start, x: type_value, rparen: right.start },
+        ast::Fields::ParenExpr { lparen: left, x: type_value, rparen: right.start },
     )
 }
 
 fn parse_type(parser: Parser) -> ast::Node {
-    match peek(parser) {
+    if at(parser, token::Kind::Ident) {
+        return parse_named_type(parser, ident_node(advance(parser)))
+    }
+    let prefixes = parser.type_prefixes;
+    let base = prefixes.len();
+    loop {
+        match peek(parser) {
+            Mul => prefixes.push(type_prefix(PrefixKind::Pointer, advance(parser).start)),
+            Lparen => prefixes.push(type_prefix(PrefixKind::Parenthesized, advance(parser).start)),
+            Lbrack => prefixes.push(parse_array_prefix(parser)),
+            Map => prefixes.push(parse_map_prefix(parser)),
+            Chan | Arrow => prefixes.push(parse_chan_prefix(parser)),
+            _ => break,
+        }
+    }
+    let mut value = match peek(parser) {
         Ident => parse_named_type(parser, ident_node(advance(parser))),
-        Lbrack => parse_array_type(parser),
         Struct => parse_struct_type(parser),
-        Mul => parse_pointer_type(parser),
         Func => parse_func_type(parser),
         Interface => parse_interface_type(parser),
-        Map => parse_map_type(parser),
-        Chan | Arrow => parse_chan_type(parser),
-        Lparen => parse_parenthesized_type(parser),
         _ => missing_type(parser, "type"),
+    };
+    while prefixes.len() > base {
+        let Some(prefix) = prefixes.pop() else {
+            break
+        };
+        let start = prefix.start;
+        value = match prefix.kind {
+            PrefixKind::Pointer => pointer_type_node(start, value),
+            PrefixKind::Slice => array_type_node(start, Option::None, value),
+            PrefixKind::Array => array_type_node(start, parser.prefix_arguments.pop(), value),
+            PrefixKind::Map => {
+                let index = parser.prefix_arguments.len() - 1;
+                let key = parser.prefix_arguments[index];
+                parser.prefix_arguments.truncate(index);
+                ast::typed_node(
+                    ast::Kind::MapType,
+                    start,
+                    value.span.end,
+                    ast::Fields::MapType { map_pos: start, key, value },
+                )
+            },
+            PrefixKind::Channel => channel_type_node(start, prefix.arrow, value),
+            PrefixKind::Parenthesized => parenthesized_type_node(
+                start,
+                value,
+                expect_and_advance(parser, token::Kind::Rparen),
+            ),
+        };
     }
+    value
 }
 
 fn missing_type(parser: Parser, expected: string) -> ast::Node {

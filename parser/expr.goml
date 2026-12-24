@@ -382,59 +382,65 @@ fn parse_primary_expression(parser: Parser, initial: ast::Node, in_rhs: bool) ->
 }
 
 fn receive_channel_type(parser: Parser, arrow: isize, operand: ast::Node) -> ast::Node {
-    match operand.fields {
-        ast::Fields::ChanType { begin: _, arrow: previous, dir, value } => {
-            let element = if dir == 1 {
-                receive_channel_type(parser, previous, value)
-            } else {
-                if dir == 2 {
-                    report(parser, previous, "expected 'chan'")
+    let arrows: Vec[isize] = Vec::new();
+    let mut start = arrow;
+    let mut current = operand;
+    loop {
+        match current.fields {
+            ast::Fields::ChanType { begin: _, arrow: previous, dir, value } => {
+                if dir != 1 {
+                    if dir == 2 {
+                        report(parser, previous, "expected 'chan'")
+                    }
+                    current = channel_type_node(start, start, value);
+                    break
                 }
-                value
-            };
-            ast::typed_node(
-                ast::Kind::ChanType,
-                arrow,
-                operand.span.end,
-                ast::Fields::ChanType { begin: arrow, arrow, dir: 2, value: element },
-            )
-        },
-        _ => {
-            report(parser, arrow, "expected channel type");
-            operand
-        },
+                arrows.push(start);
+                current = value;
+                start = previous;
+            },
+            _ => {
+                report(parser, start, "expected channel type");
+                break
+            },
+        }
+    }
+    while let Some(position) = arrows.pop() {
+        current = channel_type_node(position, position, current);
+    }
+    current
+}
+
+fn unary_expression(parser: Parser, kind: token::Kind, start: isize, operand: ast::Node) -> ast::Node {
+    if token::equal(kind, token::Kind::Arrow) && ast::kind_equal(operand.kind, ast::Kind::ChanType) {
+        receive_channel_type(parser, start, operand)
+    } else if token::equal(kind, token::Kind::Mul) {
+        pointer_type_node(start, operand)
+    } else {
+        ast::typed_node(
+            ast::Kind::UnaryExpr,
+            start,
+            operand.span.end,
+            ast::Fields::UnaryExpr { op_pos: start, op: token::name(kind), x: operand },
+        )
     }
 }
 
 fn parse_unary_expression(parser: Parser, in_rhs: bool) -> ast::Node {
-    if unary_first(peek(parser)) {
-        let operator = advance(parser);
-        let operand = parse_unary_expression(parser, in_rhs);
-        if token::equal(operator.kind, token::Kind::Arrow)
-            && ast::kind_equal(operand.kind, ast::Kind::ChanType) {
-            receive_channel_type(parser, operator.start, operand)
-        } else if token::equal(operator.kind, token::Kind::Mul) {
-            ast::typed_node(
-                ast::Kind::StarExpr,
-                operator.start,
-                operand.span.end,
-                ast::Fields::StarExpr { star: operator.start, x: operand },
-            )
-        } else {
-            ast::typed_node(
-                ast::Kind::UnaryExpr,
-                operator.start,
-                operand.span.end,
-                ast::Fields::UnaryExpr {
-                    op_pos: operator.start,
-                    op: token::name((operator).kind),
-                    x: operand,
-                },
-            )
-        }
-    } else {
-        parse_primary_expression(parser, parse_operand(parser), in_rhs)
+    if !unary_first(peek(parser)) {
+        return parse_primary_expression(parser, parse_operand(parser), in_rhs)
     }
+    let first = advance(parser);
+    let operators: Vec[(token::Kind, isize)] = Vec::new();
+    while unary_first(peek(parser)) {
+        let operator = advance(parser);
+        operators.push((operator.kind, operator.start))
+    }
+    let mut operand = parse_primary_expression(parser, parse_operand(parser), in_rhs);
+    while let Some((kind, start)) = operators.pop() {
+        operand = unary_expression(parser, kind, start, operand);
+    }
+    unary_expression(parser, first.kind, first.start, operand)
 }
 
 fn precedence(kind: token::Kind, in_rhs: bool) -> isize {
