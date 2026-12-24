@@ -12,3 +12,8 @@ fn native_function_values_propagate_faults_and_exit() -> () {
     assert_native_completion_drained("native_function_faults", 0);
     assert_native_completion_drained("native_function_exit", 7)
 }
+
+#[test]
+fn native_slice_arguments_keep_positions_and_returned_aliases() -> () {
+    assert_catalog_program_matches_go("native_slice_arguments")
+}
