@@ -133,3 +133,12 @@ fn range_arithmetic_keeps_the_bound_snapshot_and_counts_the_failing_iteration() 
     );
     compare_arithmetic_steps(program, ARITHMETIC_LOOP)
 }
+
+#[test]
+fn arithmetic_loops_round_complex_intermediates_and_compare_typed_extrema() -> () {
+    let program = load_bytecode("arithmetic_rich");
+    let plans = sequential_program(program, predecoded_constants(program));
+    testing::assert_eq(plans.arithmetic_loops.len(), 3);
+    assert_program_matches_go("arithmetic_rich", program);
+    compare_arithmetic_steps(program, ARITHMETIC_LOOP)
+}
