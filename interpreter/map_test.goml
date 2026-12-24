@@ -320,3 +320,15 @@ fn integer_map_values_preserve_reads_across_updates_and_release_deleted_referenc
         _ => testing::fail("deleted slot retains map data"),
     }
 }
+
+#[test]
+fn integer_map_increment_preserves_target_effects_and_step_boundaries() -> () {
+    assert_matches_go("map_increment");
+    let program = load_bytecode("map_increment_steps");
+    assert_program_matches_go("map_increment_steps", program);
+    compare_arithmetic_steps(program, MAP_INCREMENT);
+    compare_arithmetic_steps(program, MAP_DECREMENT);
+    let absent = load_bytecode("map_increment_nil");
+    assert_program_matches_go("map_increment_nil", absent);
+    compare_arithmetic_steps(absent, MAP_INCREMENT)
+}
