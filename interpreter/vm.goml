@@ -1571,7 +1571,12 @@ fn sequential_operation(
         },
         _ => {},
     }
-    sequential_single_operation(world, function, uses, current)
+    let operation = sequential_single_operation(world, function, uses, current);
+    if operation.kind == 29 && !uses.scalar_locals.is_empty() {
+        map_increment_operation(world, function, uses, block, index, operation)
+    } else {
+        operation
+    }
 }
 
 fn sequential_prefix_operation_index(operations: Vec[SequentialOperation]) -> isize {
@@ -9469,15 +9474,21 @@ fn execute_function(
                         operation.source,
                         operation.target,
                     ),
-                    29 => execute_sequential_scalar_index(
-                        state,
-                        frame,
-                        block,
-                        instruction_index,
-                        operation.place,
-                        operation.source,
-                        operation.target,
-                    ),
+                    29 | MAP_INCREMENT | MAP_DECREMENT => {
+                        if operation.kind != 29 && apply_map_increment(state, frame, operation) {
+                            instruction_index += 4;
+                            continue
+                        }
+                        execute_sequential_scalar_index(
+                            state,
+                            frame,
+                            block,
+                            instruction_index,
+                            operation.place,
+                            operation.source,
+                            operation.target,
+                        )
+                    },
                     30 => execute_sequential_clone_local(
                         state,
                         frame,

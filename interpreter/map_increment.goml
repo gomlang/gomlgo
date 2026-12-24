@@ -1,0 +1,105 @@
+package interpreter;
+
+use gomlgo::bytecode;
+use gomlgo::types as go_types;
+
+const MAP_INCREMENT: isize = 90;
+
+const MAP_DECREMENT: isize = 91;
+
+fn map_increment_operation(
+    world: go_types::World,
+    function: bytecode::BytecodeFunction,
+    uses: FunctionUses,
+    block: bytecode::BasicBlock,
+    index: isize,
+    read: SequentialOperation,
+) -> SequentialOperation {
+    if index + 3 >= block.instructions.len() {
+        return read
+    }
+    let bytecode::InstructionKind::MapSet { map, key, value } = block.instructions[index + 3].kind else {
+        return read;
+    };
+    if map.value != read.place || key.value != read.source {
+        return read
+    }
+    let bytecode::InstructionKind::Binary { target, op, left, right } = block.instructions[index + 2].kind else {
+        return read;
+    };
+    let bytecode::InstructionKind::Constant { target: one, type_id, constant_kind, exact } = block.instructions[index
+        + 1].kind else {
+        return read;
+    };
+    if left.value != read.target || right.value != one.value || value.value != target.value
+        || constant_kind != "Int"
+        || exact != "1"
+        || !sequential_integer_register(world, function, left)
+        || !uses_within(uses.registers, left.value, block.id.value, index + 2, index + 3, false)
+        || !uses_within(uses.registers, right.value, block.id.value, index + 2, index + 3, false)
+        || !uses_within(uses.registers, target.value, block.id.value, index + 3, index + 4, false)
+        || function.register_types[left.value].value != type_id.value
+        || function.register_types[right.value].value != type_id.value
+        || function.register_types[target.value].value != type_id.value {
+        return read
+    }
+    let kind = match op {
+        bytecode::BinaryOp::Add => MAP_INCREMENT,
+        bytecode::BinaryOp::Subtract => MAP_DECREMENT,
+        _ => return read,
+    };
+    SequentialOperation { kind, place: read.place, source: read.source, target: read.target }
+}
+
+fn apply_map_increment(state: VmState, frame: Frame, operation: SequentialOperation) -> bool {
+    if !fast_steps_available(state, 4) {
+        return false
+    }
+    let Some(Value::Local(LocalValue::Map(Some(storage)))) = frame.registers[operation.place] else {
+        return false;
+    };
+    let Some(key) = integer_map_operand(frame, bytecode::register_id(operation.source)) else {
+        return false;
+    };
+    let map = storage.get();
+    if check_map_owner(state, map).is_err() {
+        return false
+    }
+    let Ok((index, _)) = map_entry_index(state, map, key, integer_map_hash(key.bits)) else {
+        return false;
+    };
+    let code = frame.scalar[frame.registers.len() + operation.target];
+    let width = (code & 0x7f.to_u64()).to_isize();
+    if width <= 1 || code & (SCALAR_FLOAT | SCALAR_COMPLEX) != 0.to_u64() {
+        return false
+    }
+    if index < 0 {
+        let bits = if operation.kind == MAP_INCREMENT {
+            1.to_u64()
+        } else {
+            integer_mask(width)
+        };
+        if map_set(state, Option::Some(storage), key, IntegerMapOperand { bits, code }).is_err() {
+            return false
+        }
+    } else {
+        let Value::Local(LocalValue::MapInteger(cell)) = map.entries[index].value.stored else {
+            return false;
+        };
+        let value = cell.get();
+        if !matching_scalar_layout(value.code, code) {
+            return false
+        }
+        let bits = normalize_integer(
+            if operation.kind == MAP_INCREMENT {
+                value.bits + 1.to_u64()
+            } else {
+                value.bits - 1.to_u64()
+            },
+            width,
+        );
+        cell.set(IntegerMapOperand { bits, code })
+    }
+    consume_fast_steps(state, 4);
+    true
+}
