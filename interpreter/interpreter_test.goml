@@ -168,23 +168,24 @@ fn reuses_released_frame_cells() -> () {
 
 #[test]
 fn excludes_native_call_waiters_from_channel_matching() -> () {
+    let state = testing::expect_ok(
+        initialize_state(load_bytecode("native_calls"), default_config()),
+        "state initialization failed",
+    );
+    let native = testing::expect_ok(
+        static_native_prepared(state, bytecode::native_call_id(0)),
+        "native target unavailable",
+    );
+    testing::assert(static_native_prepared(state, bytecode::native_call_id(-1)).is_err());
+    testing::assert(
+        static_native_prepared(state, bytecode::native_call_id(state.program.native_calls.len())).is_err(),
+    );
     let goroutine = blocked_scheduler_goroutine();
     testing::assert(scheduled_channel_waiter(goroutine));
     goroutine.native.set(
         Option::Some(
             ScheduledNativeCall {
-                native: NativePrepared {
-                    id: Option::None,
-                    function: Option::None,
-                    parameter_types: Vec::new(),
-                    parameter_keys: Vec::new(),
-                    result_types: Vec::new(),
-                    result_keys: Vec::new(),
-                    variadic: false,
-                    reflect_value_of: false,
-                    runtime_stack: false,
-                    argument_slices: Vec::new(),
-                },
+                native,
                 invocation: new_native_invocation(0, false),
                 owner: Option::None,
                 results: Vec::new(),
