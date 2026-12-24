@@ -1,0 +1,40 @@
+package checker;
+
+#[test]
+fn switch_comparisons_use_the_implicit_boolean_tag() -> () {
+    check_source_diagnostics("package p\nfunc f(a any) { switch { case a: case any(false): } }\n");
+    check_source_diagnostics(
+        "package p\ntype B bool; func f(b B){switch{case b:};switch b{case true,true:}}\n",
+    );
+    check_source_diagnostics("package p\nfunc f(){switch true {case 1:};switch 1 {case nil:}}\n")
+}
+
+#[test]
+fn switch_tags_and_cases_require_a_single_value() -> () {
+    check_source_diagnostics(
+        "package p\nfunc zero(){}; func f(){switch zero(){}; switch{case zero():}}\n",
+    );
+    check_source_diagnostics(
+        "package p\nfunc pair()(bool,bool){return true,false};func f(){switch pair(){};switch true{case pair():}}\n",
+    )
+}
+
+#[test]
+fn duplicate_cases_use_converted_values_and_interface_dynamic_types() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(a any){ switch a {case 1, \"1\", int8(1), float64(1), 1.2, 1.20:}; switch a { case 1<<65: } }\n",
+    );
+    check_source_diagnostics(
+        "package p\nfunc f(x int){switch x {case 1, 1+0i:};switch complex128(1){case 1,1:}}\n",
+    );
+    check_source_diagnostics(
+        "package p\nfunc f(a any){switch a {case 0, 1, 2: case int8(2): case 3, 2:}}\n",
+    )
+}
+
+#[test]
+fn interface_cases_check_signed_and_unsigned_duplicates_after_overflow() -> () {
+    check_source_diagnostics(
+        "package p\nfunc f(v any){switch v {case 1<<63,1<<63: case -'a'<<30,-'a'<<30: case 1<<65,1<<65: case 1e400,1e400:}}\n",
+    )
+}
